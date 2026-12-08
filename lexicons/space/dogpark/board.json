@@ -1,0 +1,19 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.board",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "literal:self",
+      "title": "Dog Park group board",
+      "description": "A Dog Park group's posts and comments, each in its author's own repo, with the group's settings, role flairs and moderation labels in the group's repo.",
+      "collections": [
+        "space.dogpark.post",
+        "space.dogpark.comment",
+        "space.dogpark.settings",
+        "space.dogpark.flair",
+        "com.atproto.label.record"
+      ]
+    }
+  }
+}

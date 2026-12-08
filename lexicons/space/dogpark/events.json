@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.events",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "literal:self",
+      "title": "Dog Park group events",
+      "description": "A Dog Park group's events, written by the group.",
+      "collections": ["space.dogpark.event", "com.atproto.label.record"]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.message",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A message in a group channel, in its author's repo in the channel space.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["text", "createdAt"],
+        "properties": {
+          "text": { "type": "string", "maxLength": 40000, "maxGraphemes": 4000 },
+          "facets": { "type": "array", "items": { "type": "ref", "ref": "space.dogpark.richtext#facet" } },
+          "media": { "type": "array", "maxLength": 10, "items": { "type": "ref", "ref": "space.dogpark.defs#mediaRef" } },
+          "embed": { "type": "ref", "ref": "space.dogpark.defs#embed" },
+          "replyTo": { "type": "string", "maxLength": 2048, "description": "Space record URI of the message this one replies to." },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

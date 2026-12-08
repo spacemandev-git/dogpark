@@ -1,0 +1,37 @@
+# Local SpacetimeDB in a container, for anyone who would rather not install the `spacetime` CLI's
+# server. It is the production image (infra/stdb), so it behaves like dogpark-stdb:
+#
+#   docker compose up -d stdb
+#   bun run dev            # sees SpacetimeDB answering on :3000 and uses it instead of starting one
+#
+#   127.0.0.1:3000  the full SpacetimeDB HTTP API (what the API and `bun run stdb:publish` use;
+#                   in production this is the private network only)
+#   127.0.0.1:3080  the public face: only the `dogpark` subscribe WebSocket and the token swap,
+#                   so you can point a client at ws://localhost:3080 to try exactly what
+#                   production exposes
+#
+# Publishing still needs the `spacetime` CLI on the host to build the module (scripts/stdb.ts).
+# Data lives in the `stdb-data` volume: `docker compose down -v` deletes it.
+
+name: dogpark
+
+services:
+  stdb:
+    build: infra/stdb
+    image: ${DOGPARK_STDB_IMAGE:-dogpark-stdb:local}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${STDB_PORT:-3000}:3000"
+      - "127.0.0.1:${STDB_PUBLIC_PORT:-3080}:8080"
+    volumes:
+      - stdb-data:/stdb
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+
+volumes:
+  stdb-data:

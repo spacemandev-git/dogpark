@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- From packages/shared/src/theme.ts (DARK). -->
+<resources>
+    <color name="ns_primary">#1D1A26</color>
+    <color name="ns_primaryDark">#1D1A26</color>
+    <color name="ns_accent">#8FD9B3</color>
+</resources>

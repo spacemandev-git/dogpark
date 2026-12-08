@@ -1,0 +1,23 @@
+<!-- The group page frame (header, join state, tabs) around the Posts, Events, Channels, Members and About tabs. -->
+<script lang="ts">
+  import { page } from '$app/state';
+  import GroupFrame from '#lib/screens/group/GroupFrame.svelte';
+  import type { LayoutProps } from './$types';
+  import GroupGate from '../GroupGate.svelte';
+  import { groupFrameData, groupPage } from '../data.svelte.ts';
+
+  let { params, children: tabBody }: LayoutProps = $props();
+  const current = $derived(groupPage(params.handle));
+  const frame = groupFrameData(() => (current.state === 'ready' ? current.did : ''));
+  const tab = $derived.by(() => {
+    const last = page.route.id?.split('/').at(-1);
+    return last === 'events' || last === 'channels' || last === 'members' || last === 'about' ? last : 'posts';
+  });
+</script>
+
+<svelte:head><title>{current.state === 'ready' ? current.view.group.name : 'Group'} · Dog Park</title></svelte:head>
+<GroupGate handle={params.handle}>
+  {#snippet children({ view })}
+    <GroupFrame {view} {tab} {...frame}>{@render tabBody()}</GroupFrame>
+  {/snippet}
+</GroupGate>

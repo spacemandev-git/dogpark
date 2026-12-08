@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:tools="http://schemas.android.com/tools"
+	package="__PACKAGE__">
+
+	<supports-screens
+		android:smallScreens="true"
+		android:normalScreens="true"
+		android:largeScreens="true"
+		android:xlargeScreens="true"/>
+
+	<uses-permission android:name="android.permission.INTERNET"/>
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+	<!-- Check-in scanner and "take a photo". Not required: the app works without a camera. -->
+	<uses-permission android:name="android.permission.CAMERA"/>
+	<uses-feature android:name="android.hardware.camera" android:required="false"/>
+	<!-- Groups with a posting area check the member's last location, only while the app is in use.
+	     Approximate is enough; precise is listed too so Android 12+ offers the choice. -->
+	<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+	<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+	<uses-feature android:name="android.hardware.location" android:required="false"/>
+	<!-- Android 13+ asks before showing notifications. -->
+	<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+	<!-- Photos are picked with the system photo picker and files with the document picker, which need no storage permission. -->
+
+	<queries>
+		<!-- Custom Tabs for sign-in, and the browser for links. -->
+		<intent>
+			<action android:name="android.support.customtabs.action.CustomTabsService"/>
+		</intent>
+		<intent>
+			<action android:name="android.intent.action.VIEW"/>
+			<category android:name="android.intent.category.BROWSABLE"/>
+			<data android:scheme="https"/>
+		</intent>
+	</queries>
+
+	<application
+		android:name="com.tns.NativeScriptApplication"
+		android:networkSecurityConfig="@xml/network_security"
+		android:allowBackup="false"
+		tools:replace="android:allowBackup"
+		android:icon="@mipmap/ic_launcher"
+		android:label="@string/app_name"
+		android:theme="@style/AppTheme"
+		android:hardwareAccelerated="true">
+
+		<activity
+			android:name="com.tns.NativeScriptActivity"
+			android:label="@string/app_name"
+			android:windowSoftInputMode="adjustResize"
+			android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|locale|uiMode"
+			android:theme="@style/LaunchScreenTheme"
+			android:hardwareAccelerated="true"
+      		android:launchMode="singleTask"
+			android:exported="true">
+
+			<meta-data android:name="SET_THEME_ON_LAUNCH" android:resource="@style/AppTheme" />
+
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
+				<category android:name="android.intent.category.LAUNCHER" />
+			</intent-filter>
+
+			<!-- dogpark://auth?code=… (sign-in callback) and dogpark://e/<token> (shared events). -->
+			<intent-filter>
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<category android:name="android.intent.category.BROWSABLE" />
+				<data android:scheme="dogpark" />
+			</intent-filter>
+
+			<!-- https://dogpark.space/e/<token>. Verified with /.well-known/assetlinks.json on dogpark.space. -->
+			<intent-filter android:autoVerify="true">
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<category android:name="android.intent.category.BROWSABLE" />
+				<data android:scheme="https" android:host="dogpark.space" android:pathPrefix="/e/" />
+			</intent-filter>
+		</activity>
+		<activity android:name="com.tns.ErrorReportActivity"/>
+	</application>
+</manifest>

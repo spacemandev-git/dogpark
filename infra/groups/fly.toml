@@ -1,0 +1,109 @@
+# dogpark-groups: the group host ("a PDS for group accounts") at groups.dogpark.space, with group
+# handles under .groups.dogpark.space.
+# Deploy from the repo root: fly deploy infra/groups --config infra/groups/fly.toml --ha=false
+#
+# ONE MACHINE, EVER. The host's SQLite database holds every group's repo, and it orders its writes
+# only within its own process (docs/deploying.md, "Upgrading"). That is enforced four ways here:
+#   - exactly one volume, `groups_data`, exists (scripts/deploy.ts creates one and only one), and a
+#     machine cannot start without a free volume;
+#   - the rolling strategy updates a machine with a volume in place: stop, then start;
+#   - deploys always pass --ha=false, so no standby machine is made;
+#   - the entrypoint refuses to start if Fly's private DNS lists another started machine of this
+#     app (single-machine.mjs).
+# Never `fly scale count 2`, `fly machine clone` or a bluegreen/canary deploy for this app.
+#
+# Operator settings that differ between deployments (HOST_ADMINS, and the start-a-group mode) are
+# set as Fly secrets by scripts/deploy.ts from infra/.secrets.env, and secrets win over [env].
+
+app = "dogpark-groups"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+# The host answers the requests under way within 30s; the console within 30s (adapter-node).
+kill_timeout = 40
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PUBLIC_URL = "https://groups.dogpark.space"
+  HANDLE_DOMAIN = ".groups.dogpark.space"
+  DATA_DIR = "/data"
+  PLC_URL = "https://plc.directory"
+  # Relays asked to crawl the host's firehose, so groups' public records reach the network.
+  PDS_CRAWLERS = "https://bsky.network"
+  # People without an account make one on Dog Park's PDS from the console's "Create one".
+  SIGNUP_PDS = "https://pds.dogpark.space"
+  # Group avatars and banners only: Dog Park's own media lives in the Tigris bucket. Caddy's
+  # request_body cap (8MB) sits above it, and run.sh gives the console the same limit.
+  BLOB_UPLOAD_LIMIT = "5242880"
+  RUST_LOG = "info"
+  RATE_LIMITS = "on"
+
+  # Who may start a group. Default: anyone signed in, which is what "Create group" in Dog Park
+  # needs: the API starts a group as the person, with `org.atgrp.internal.createGroup`
+  # (apps/api/src/atproto/live). It also means any atproto account can start a group on this host
+  # without going through Dog Park, in the console or by calling the host.
+  # To close that: GROUP_HOST_MODE=founders in infra/.secrets.env sets INVITE_REQUIRED=true as a
+  # secret, and then only founders (people an operator adds, or who redeem an invite code in the
+  # console) can start a group, in Dog Park too. Dog Park vouching for its own people
+  # (FOUNDER_ISSUERS and an admission it signs) is not built; see infra/README.md.
+  INVITE_REQUIRED = "false"
+
+  # How the host shows itself (docs/reference/config.md, "How it shows itself"). Colours from
+  # packages/shared/src/theme.ts: primaryStrong in light and dark, on the green-tinted palette.
+  SERVICE_NAME = "Dog Park Groups"
+  HOME_URL = "https://dogpark.space"
+  CONTACT_EMAIL = "hello@dogpark.space"
+  PRIMARY_COLOR = "#2F8F65"
+  PRIMARY_COLOR_DARK = "#8FD9B3"
+  PALETTE = "sage"
+  # LOGO_URL, PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL and SUPPORT_URL are left unset until those
+  # pages exist on dogpark.space: the host fetches the logo at start and links the others.
+
+[deploy]
+  strategy = "rolling"
+  max_unavailable = 1
+
+[[mounts]]
+  # host.sqlite, the blobs, and host-secrets.json (the PLC rotation key of every group).
+  source = "groups_data"
+  destination = "/data"
+  initial_size = "5gb"
+  snapshot_retention = 30
+  scheduled_snapshots = true
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 1000
+
+  [[http_service.checks]]
+    # The host itself, through Caddy.
+    grace_period = "60s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/xrpc/_health"
+
+  [[http_service.checks]]
+    # The console, through Caddy: a file its build writes, answered without the host.
+    grace_period = "60s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/_app/version.json"
+    [http_service.checks.headers]
+      Host = "groups.dogpark.space"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

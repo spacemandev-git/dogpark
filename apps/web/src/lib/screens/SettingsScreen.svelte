@@ -1,0 +1,298 @@
+<!--
+  Settings: profile (name, bio, picture), the last location groups with an area check (whether it
+  is shared and when it was updated, never the coordinates), push notifications on this device, encrypted chat (change passphrase, what's protected), theme, sign out, and sign out of
+  every device.
+-->
+<script lang="ts">
+  import { LIMITS } from '@dogpark/shared';
+  import Banner from '../ui/Banner.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Modal from '../ui/Modal.svelte';
+  import ProgressBar from '../ui/ProgressBar.svelte';
+  import RadioGroup from '../ui/RadioGroup.svelte';
+  import TextArea from '../ui/TextArea.svelte';
+  import TextField from '../ui/TextField.svelte';
+  import Toggle from '../ui/Toggle.svelte';
+  import ImagePicker from '../components/ImagePicker.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
+  import type { ThemeChoice } from '../theme/preference.svelte.ts';
+  import { afterSend } from '../send.ts';
+  import { timeAgo } from '../format.ts';
+  import type { ChatKeyState, SendResult, Viewer } from '../types.ts';
+
+  /** `unavailable`: this Dog Park server has no web push key configured. */
+  type PushState = 'unsupported' | 'unavailable' | 'denied' | 'off' | 'on';
+
+  interface Props {
+    viewer: Viewer;
+    savingProfile?: boolean;
+    /** Which location action is under way. */
+    locationBusy?: 'update' | 'forget' | null;
+    /** Why the last location action did not work. */
+    locationError?: string | null;
+    now?: number;
+    push: PushState;
+    keyState: ChatKeyState;
+    theme: ThemeChoice;
+    passphraseError?: string | null;
+    /** Key derivation progress, 0 to 1, while the passphrase changes. */
+    passphraseProgress?: number | null;
+    pushBusy?: boolean;
+    signingOut?: boolean;
+    /** Says what is wrong with a new passphrase; without it a simple length rule applies. */
+    checkPassphrase?: (passphrase: string) => { ok: boolean; message: string };
+    onsaveprofile: (profile: { displayName: string; bio: string; avatar: File | null }) => void;
+    /** Asks the browser where it is (it may prompt) and saves it. */
+    onupdatelocation: () => void;
+    onforgetlocation: () => void;
+    onpush: (on: boolean) => void;
+    /** Answers false (or a promise of false) when the change failed, which keeps the dialog open. */
+    onchangepassphrase: (current: string, next: string) => SendResult;
+    ontheme: (choice: ThemeChoice) => void;
+    /** `forgetChatKey` also removes the chat key from this browser, for a shared computer. */
+    onsignout: (options: { forgetChatKey: boolean }) => void;
+    /** Ends every session of this account, this browser's included. */
+    onsignouteverywhere?: (options: { forgetChatKey: boolean }) => void;
+    signingOutEverywhere?: boolean;
+    /** Why signing out everywhere failed; the person is still signed in. */
+    signOutEverywhereError?: string | null;
+  }
+
+  let {
+    viewer,
+    savingProfile = false,
+    locationBusy = null,
+    locationError = null,
+    now,
+    push,
+    keyState,
+    theme,
+    passphraseError = null,
+    passphraseProgress = null,
+    pushBusy = false,
+    signingOut = false,
+    checkPassphrase,
+    onsaveprofile,
+    onupdatelocation,
+    onforgetlocation,
+    onpush,
+    onchangepassphrase,
+    ontheme,
+    onsignout,
+    onsignouteverywhere,
+    signingOutEverywhere = false,
+    signOutEverywhereError = null,
+  }: Props = $props();
+
+  // svelte-ignore state_referenced_locally
+  const u = viewer.user;
+  let displayName = $state(u.displayName);
+  let bio = $state(u.bio);
+  let avatar = $state<File | null>(null);
+  let passOpen = $state(false);
+  let signOutOpen = $state(false);
+  let forgetChatKey = $state(true);
+  // An error comes back while the dialog is open; one passed in from the start shows it open.
+  // svelte-ignore state_referenced_locally
+  let everywhereOpen = $state(!!signOutEverywhereError || signingOutEverywhere);
+  let everywhereForget = $state(true);
+  let current = $state('');
+  let next = $state('');
+  let confirm = $state('');
+  const nextCheck = $derived(checkPassphrase ? checkPassphrase(next) : { ok: next.length >= 16 || (next.trim().split(/\s+/).length >= 4 && next.length >= 12), message: 'Use at least 16 characters, or four or more words.' });
+  const nextOk = $derived(nextCheck.ok);
+  // svelte-ignore state_referenced_locally
+  let themeChoice = $state<ThemeChoice>(theme);
+</script>
+
+<PageHeader title="Settings" />
+
+<div class="stack sections">
+  <section class="card stack" aria-labelledby="set-profile">
+    <h2 id="set-profile" class="section-title">Profile</h2>
+    <p class="muted small">Signed in as @{u.handle}</p>
+    <form
+      class="stack"
+      onsubmit={(e) => {
+        e.preventDefault();
+        if (displayName.trim()) onsaveprofile({ displayName: displayName.trim(), bio: bio.trim(), avatar });
+      }}
+    >
+      <ImagePicker label="Profile picture" shape="square" bind:file={avatar} currentUrl={u.avatarUrl} />
+      <TextField label="Name" bind:value={displayName} maxlength={LIMITS.displayNameMax} error={!displayName.trim() ? 'Your name can’t be empty.' : null} />
+      <TextArea label="Bio" bind:value={bio} maxlength={LIMITS.bioMax} rows={3} hint="A line or two about you. Shown on your profile." />
+      <div><Button type="submit" variant="primary" loading={savingProfile}>Save profile</Button></div>
+    </form>
+  </section>
+
+  <section class="card stack" aria-labelledby="set-location">
+    <h2 id="set-location" class="section-title">Location</h2>
+    <p class="small muted">
+      Some groups only let people nearby post, comment or chat. Dog Park checks your last location against those groups’ areas and for
+      nothing else. It’s rounded to about 100 metres and never shown to anyone. When this browser allows it, Dog Park updates it by
+      itself each time you open the app, unless you choose “Forget my location”, which stops that until you share it again.
+    </p>
+    <p class="status" role="status">
+      {#if viewer.location}
+        <span class="dot on" aria-hidden="true"></span> Shared · last updated {timeAgo(viewer.location.at, now)}
+      {:else}
+        <span class="dot" aria-hidden="true"></span> Not shared. Groups with an area treat you as outside it.
+      {/if}
+    </p>
+    {#if locationError}<Banner tone="warning">{locationError}</Banner>{/if}
+    <div class="row wrap">
+      <Button icon="pin" variant={viewer.location ? 'secondary' : 'primary'} loading={locationBusy === 'update'} disabled={!!locationBusy} onclick={onupdatelocation}>
+        {viewer.location ? 'Update now' : 'Share my location'}
+      </Button>
+      {#if viewer.location}
+        <Button variant="ghost" icon="trash" loading={locationBusy === 'forget'} disabled={!!locationBusy} onclick={onforgetlocation}>Forget my location</Button>
+      {/if}
+    </div>
+  </section>
+
+  <section class="card stack" aria-labelledby="set-push">
+    <h2 id="set-push" class="section-title">Notifications</h2>
+    {#if push === 'unsupported'}
+      <p class="muted">This browser can't receive push notifications. You'll still see them in Notifications.</p>
+    {:else if push === 'unavailable'}
+      <p class="muted">Push notifications aren't turned on for this Dog Park server yet. You'll still see everything in Notifications.</p>
+    {:else if push === 'denied'}
+      <Banner tone="warning" title="Notifications are blocked">Allow notifications for this site in your browser's settings, then come back here.</Banner>
+    {:else}
+      <Toggle label="Push notifications on this device" description="Mentions, replies, invites, event updates and new chat messages. Chat previews never include message text." checked={push === 'on'} disabled={pushBusy} onchange={onpush} />
+    {/if}
+  </section>
+
+  <section class="card stack" aria-labelledby="set-chat">
+    <h2 id="set-chat" class="section-title">Encrypted chat</h2>
+    {#if keyState === 'notSetUp'}
+      <p>Encrypted chat isn't set up yet.</p>
+      <div><Button variant="primary" href="/onboarding?step=chat">Set up encrypted chat</Button></div>
+    {:else}
+      <p class="small">
+        Your chats are end-to-end encrypted. Your recovery passphrase unlocks them on a new device. We keep a copy of your key that only that passphrase opens.
+      </p>
+      {#if keyState === 'locked'}<Banner tone="info">This device is locked. <a href="/chats/unlock">Unlock it</a> to read chats here.</Banner>{/if}
+      <div class="row">
+        <Button icon="key" onclick={() => (passOpen = true)} disabled={keyState !== 'ready'}>Change passphrase</Button>
+        <Button variant="ghost" href="/chats" icon="shield">Safety numbers are in each chat</Button>
+      </div>
+    {/if}
+  </section>
+
+  <section class="card stack" aria-labelledby="set-theme">
+    <h2 id="set-theme" class="section-title">Appearance</h2>
+    <RadioGroup
+      legend="Theme"
+      columns={3}
+      bind:value={themeChoice}
+      onchange={ontheme}
+      options={[
+        { value: 'system', label: 'Match system', icon: 'monitor' },
+        { value: 'light', label: 'Light', icon: 'sun' },
+        { value: 'dark', label: 'Dark', icon: 'moon' },
+      ]}
+    />
+  </section>
+
+  <section class="card stack" aria-labelledby="set-account">
+    <h2 id="set-account" class="section-title">Account</h2>
+    <p class="small muted">Signing out removes your session from this browser.</p>
+    <div><Button variant="danger" icon="signOut" loading={signingOut} onclick={() => (keyState === 'ready' ? (signOutOpen = true) : onsignout({ forgetChatKey: false }))}>Sign out</Button></div>
+    {#if onsignouteverywhere}
+      <p class="small muted">Lost a phone, or signed in somewhere you shouldn't have stayed? You can sign out of every browser and phone at once.</p>
+      <div><Button variant="secondary" icon="signOut" onclick={() => (everywhereOpen = true)}>Sign out of all devices</Button></div>
+    {/if}
+  </section>
+</div>
+
+<Modal bind:open={signOutOpen} title="Sign out?" size="sm">
+  <Checkbox
+    label="Remove my chat key from this browser"
+    description="Do this on a computer other people use. You'll need your recovery passphrase to read chats here again."
+    bind:checked={forgetChatKey}
+  />
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (signOutOpen = false)}>Cancel</Button>
+    <Button variant="danger" icon="signOut" loading={signingOut} onclick={() => onsignout({ forgetChatKey })}>Sign out</Button>
+  {/snippet}
+</Modal>
+
+<Modal
+  bind:open={everywhereOpen}
+  title="Sign out of all devices?"
+  description="This ends every session of your account: on every browser and phone, this one included. Phones stop receiving notifications until you sign in on them again."
+  size="sm"
+>
+  <div class="stack">
+    <p class="small">
+      Your chats stay encrypted. A device that kept its chat key can read them again after you sign in there; anywhere else, your recovery passphrase
+      unlocks them.
+    </p>
+    {#if keyState === 'ready'}
+      <Checkbox
+        label="Remove my chat key from this browser"
+        description="Do this on a computer other people use. You'll need your recovery passphrase to read chats here again."
+        bind:checked={everywhereForget}
+      />
+    {/if}
+    {#if signOutEverywhereError}<Banner tone="danger" title="You're still signed in">{signOutEverywhereError}</Banner>{/if}
+  </div>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (everywhereOpen = false)}>Cancel</Button>
+    <Button variant="danger" icon="signOut" loading={signingOutEverywhere} onclick={() => onsignouteverywhere?.({ forgetChatKey: keyState === 'ready' && everywhereForget })}>Sign out everywhere</Button>
+  {/snippet}
+</Modal>
+
+<Modal bind:open={passOpen} title="Change recovery passphrase" description="Your key is re-encrypted with the new passphrase on this device. Your chats stay as they are.">
+  <form
+    id="pass-form"
+    class="stack"
+    onsubmit={(e) => {
+      e.preventDefault();
+      if (current && nextOk && next === confirm)
+        afterSend(onchangepassphrase(current, next), () => {
+          passOpen = false;
+          current = next = confirm = '';
+        });
+    }}
+  >
+    <TextField label="Current passphrase" type="password" bind:value={current} autocomplete="current-password" error={passphraseError} />
+    <TextField label="New passphrase" type="password" bind:value={next} autocomplete="new-password" error={next && !nextOk ? nextCheck.message : null} />
+    <TextField label="Type the new one again" type="password" bind:value={confirm} autocomplete="new-password" error={confirm && confirm !== next ? 'The two don’t match.' : null} />
+    {#if passphraseProgress !== null}<ProgressBar value={passphraseProgress} label="Re-encrypting your key" />{/if}
+  </form>
+  {#snippet footer()}
+    <Button variant="ghost" onclick={() => (passOpen = false)}>Cancel</Button>
+    <Button variant="primary" type="submit" form="pass-form" loading={passphraseProgress !== null} disabled={!current || !nextOk || next !== confirm}>Change passphrase</Button>
+  {/snippet}
+</Modal>
+
+<style>
+  .card {
+    padding: var(--space-xl);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    font-weight: var(--weight-bold);
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--ink-faint);
+  }
+  .dot.on {
+    background: var(--success);
+  }
+  .wrap {
+    flex-wrap: wrap;
+  }
+</style>

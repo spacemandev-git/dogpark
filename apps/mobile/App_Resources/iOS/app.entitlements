@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Push through APNs (FCM forwards to it). Use "production" for App Store and TestFlight builds. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- https://dogpark.space/e/<token> opens the app. Needs /.well-known/apple-app-site-association on dogpark.space. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:dogpark.space</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "experimentalDecorators": true,
+    "resolveJsonModule": true,
+    "types": ["svelte"],
+    "baseUrl": ".",
+    "paths": {
+      "~/*": ["app/*"],
+      "@dogpark/shared": ["../../packages/shared/src/index.ts"],
+      "@dogpark/shared/theme": ["../../packages/shared/src/theme.ts"],
+      "@dogpark/stdb": ["../../packages/stdb/src/index.ts"],
+      "@dogpark/crypto": ["../../packages/crypto/src/index.ts"],
+      "@dogpark/client-core": ["../../packages/client-core/src/index.ts"]
+    }
+  },
+  "files": ["references.d.ts", "node_modules/@nativescript-community/svelte-native/jsx/shims.d.ts"],
+  "include": ["app/**/*.ts", "app/**/*.svelte"],
+  "exclude": ["node_modules", "platforms", "app/**/*.test.ts"]
+}

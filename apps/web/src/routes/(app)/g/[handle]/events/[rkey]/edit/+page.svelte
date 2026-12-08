@@ -1,0 +1,50 @@
+<!-- Edit or cancel an event. -->
+<script lang="ts">
+  import { goto } from '$app/navigation';
+  import EventEditorScreen from '#lib/screens/events/EventEditorScreen.svelte';
+  import NoPermission from '#lib/screens/admin/NoPermission.svelte';
+  import { act } from '#lib/data/act.ts';
+  import { dp } from '#lib/data/client.ts';
+  import { eventPath } from '#lib/paths.ts';
+  import EventMissing from '../EventMissing.svelte';
+  import type { PageProps } from './$types';
+  import GroupGate from '../../../GroupGate.svelte';
+  import { eventAdminData, eventEditor, eventInput } from '../../data.svelte.ts';
+
+  let { params }: PageProps = $props();
+</script>
+
+<svelte:head><title>Edit event · Dog Park</title></svelte:head>
+<GroupGate handle={params.handle}>
+  {#snippet children({ did, view })}
+    {#key `${did}/${params.rkey}`}
+      {@const data = eventAdminData(did, () => view, params.rkey)}
+      {#if !data.event}
+        <EventMissing status={data.status} />
+      {:else if !data.isEventAdmin}
+        <NoPermission power="manageEvents" />
+      {:else}
+        {@const uri = data.event.uri}
+        {@const back = eventPath(view.group.handle, uri)}
+        {@const editor = eventEditor(async (draft) => {
+          await dp.events.edit(uri, await eventInput(draft));
+          await goto(back);
+        })}
+        <!-- Keyed on the URI only, so live updates to the event do not reset the form being edited. -->
+        <EventEditorScreen
+          groups={[view.group]}
+          event={data.event}
+          backHref={back}
+          saving={editor.saving}
+          error={editor.error}
+          onsave={editor.onsave}
+          oncancelevent={() => {
+            void act(() => dp.events.cancel(uri), 'The event is cancelled. Attendees will see it marked as cancelled.').then((done) => {
+              if (done !== undefined) void goto(back);
+            });
+          }}
+        />
+      {/if}
+    {/key}
+  {/snippet}
+</GroupGate>

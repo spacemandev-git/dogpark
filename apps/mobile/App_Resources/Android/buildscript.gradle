@@ -1,0 +1,11 @@
+// Project-level build script additions. @nativescript/firebase-core pins the Google Services
+// plugin at 4.3.15, which fails the build when google-services.json is absent. 4.4 can be told to
+// carry on (see app.gradle), so a build without the owner's Firebase file still works, push disabled.
+repositories {
+  google()
+  mavenCentral()
+}
+
+dependencies {
+  classpath 'com.google.gms:google-services:4.4.2'
+}

@@ -1,0 +1,56 @@
+# The public face of dogpark-stdb. Fly terminates TLS for db.dogpark.space and sends the requests
+# here, to :8080. Everything not matched below gets 404, so nobody outside the private network can
+# publish, delete or rename a database, run SQL, call a reducer over HTTP, or read logs.
+#
+# What the TypeScript SDK (spacetimedb 2.17.0, src/sdk/ws.ts) calls when it connects:
+#   POST /v1/identity/websocket-token          swaps the long token for a short one (with a CORS
+#                                              preflight from the browser, hence OPTIONS)
+#   GET  /v1/database/<name>/subscribe?token=  the WebSocket
+# Only the `dogpark` database is reachable by name; addressing a database by identity is refused.
+
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# Fly's proxy connects from the private network and appends the client to X-Forwarded-For.
+		trusted_proxies static private_ranges
+	}
+	log {
+		output stdout
+		format json
+		level WARN
+	}
+}
+
+:8080 {
+	# Fly's health check, and anyone's: answers only if SpacetimeDB answers.
+	handle /healthz {
+		rewrite * /v1/ping
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	@token {
+		method POST OPTIONS
+		path /v1/identity/websocket-token
+	}
+	handle @token {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	@subscribe {
+		method GET
+		path /v1/database/{$STDB_DATABASE:dogpark}/subscribe
+	}
+	handle @subscribe {
+		reverse_proxy 127.0.0.1:3000 {
+			# Subscriptions live for hours; never cut one for being quiet (SpacetimeDB pings every 15s).
+			stream_timeout 0
+			stream_close_delay 5s
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

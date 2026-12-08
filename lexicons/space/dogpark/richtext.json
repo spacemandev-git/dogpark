@@ -1,0 +1,41 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.richtext",
+  "description": "Rich text facets: mentions and links marked by UTF-8 byte range, the shape app.bsky.richtext.facet uses.",
+  "defs": {
+    "facet": {
+      "type": "object",
+      "required": ["index", "features"],
+      "properties": {
+        "index": { "type": "ref", "ref": "#byteSlice" },
+        "features": {
+          "type": "array",
+          "minLength": 1,
+          "maxLength": 1,
+          "items": { "type": "union", "refs": ["#mention", "#link"] }
+        }
+      }
+    },
+    "byteSlice": {
+      "type": "object",
+      "description": "A range of the text in UTF-8 bytes: start inclusive, end exclusive.",
+      "required": ["byteStart", "byteEnd"],
+      "properties": {
+        "byteStart": { "type": "integer", "minimum": 0 },
+        "byteEnd": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "mention": {
+      "type": "object",
+      "description": "A mention of an account.",
+      "required": ["did"],
+      "properties": { "did": { "type": "string", "format": "did" } }
+    },
+    "link": {
+      "type": "object",
+      "description": "A link to an http or https URL.",
+      "required": ["uri"],
+      "properties": { "uri": { "type": "string", "format": "uri", "maxLength": 2048 } }
+    }
+  }
+}

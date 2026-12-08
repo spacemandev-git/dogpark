@@ -1,0 +1,16 @@
+{
+  "name": "@dogpark/stdb",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./service": "./src/service.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": { "typecheck": "tsc -p tsconfig.json", "test": "bun test" },
+  "dependencies": {
+    "@dogpark/shared": "workspace:*",
+    "spacetimedb": "2.17.0"
+  }
+}

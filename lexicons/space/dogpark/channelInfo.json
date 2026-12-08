@@ -1,0 +1,20 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.channelInfo",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A channel's name and description, written by the group in the channel space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["name", "createdAt"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 640, "maxGraphemes": 64 },
+          "description": { "type": "string", "maxLength": 20000, "maxGraphemes": 2000 },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

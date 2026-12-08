@@ -1,0 +1,368 @@
+/**
+ * The reconciler against the in-memory gateway and index: what it indexes, what it leaves alone,
+ * and that a pass which reads slowly never puts older state over what a route wrote meanwhile.
+ * (`scripts/atproto-dev/e2e.ts` checks it against real servers.)
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { NSID, SELF, tid, type SpaceRef } from '@dogpark/shared';
+import type { ServiceIndex } from '@dogpark/stdb';
+import type { Gateway } from '../atproto/gateway.ts';
+import { createHarness, type Harness, type TestUser } from '../testing/harness.ts';
+import { createReconciler } from './reconciler.ts';
+
+const board = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.boardSpace, skey: SELF });
+const events = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.eventsSpace, skey: SELF });
+const members = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.atgrpMembers, skey: SELF });
+
+/** The Mission, San Francisco, with a 5 km area around it; Oakland is about 13 km away. */
+const MISSION = { latitude: 37.76, longitude: -122.42 };
+const OAKLAND = { latitude: 37.8, longitude: -122.27 };
+const AREA = { center: MISSION, radiusMeters: 5000, unit: 'km' as const };
+
+const EVENT = { name: 'Saturday pack walk', startsAt: '2026-06-06T17:00:00.000Z', timezone: 'America/Los_Angeles', showAttendees: true, shareable: true };
+
+/** Counts the index writes made while `run` runs. */
+async function writesDuring(h: Harness, run: () => Promise<void>): Promise<string[]> {
+  const made: string[] = [];
+  const index = h.index as unknown as Record<string, unknown>;
+  const restore: [string, unknown][] = [];
+  for (const name of Object.keys(index)) {
+    const original = index[name];
+    if (typeof original !== 'function' || !/^(put|delete|set|notify|checkIn|undo)/.test(name)) continue;
+    restore.push([name, original]);
+    index[name] = (...args: unknown[]) => {
+      made.push(name);
+      return (original as (...a: unknown[]) => unknown).apply(h.index, args);
+    };
+  }
+  try {
+    await run();
+  } finally {
+    for (const [name, original] of restore) index[name] = original;
+  }
+  return made;
+}
+
+/**
+ * A gateway whose first read of one kind waits until `release` is called: the window in which a
+ * route can write the rows the pass is about to write. With `stale` the read has already looked
+ * at the source when it waits, so it answers with what was there before; without, it looks after.
+ */
+function slowGateway(h: Harness, what: 'group' | 'space', stale = true, index: ServiceIndex = h.index) {
+  let reached!: () => void;
+  let release!: () => void;
+  const reading = new Promise<void>((resolve) => (reached = resolve));
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let used = false;
+  let reads = 0;
+  const once = async () => {
+    if (used) return;
+    used = true;
+    reached();
+    await held;
+  };
+  const gateway: Gateway = Object.create(h.gateway) as Gateway;
+  if (what === 'group') {
+    gateway.readGroup = async (groupDid) => {
+      reads++;
+      if (!stale) await once();
+      const state = await h.gateway.readGroup(groupDid);
+      await once();
+      return state;
+    };
+  } else {
+    gateway.readSpace = async function* (space) {
+      reads++;
+      if (!stale) await once();
+      const records = [];
+      for await (const record of h.gateway.readSpace(space)) records.push(record);
+      await once();
+      yield* records;
+    };
+  }
+  return { reconciler: createReconciler({ ...h.deps, gateway, index }), reading, release, reads: () => reads };
+}
+
+/**
+ * The index as the real one behaves: a write is sent when it is called and shows in the reads a
+ * moment later, and `whenSettled` waits for the writes on their way. (The in-memory index applies
+ * a write as it is called, so it has no such moment.) `sent` names the writes made through it.
+ */
+function lagging(index: ServiceIndex) {
+  let inFlight = 0;
+  const waiters: (() => void)[] = [];
+  const sent: string[] = [];
+  const lagged = Object.create(index) as ServiceIndex;
+  const methods = index as unknown as Record<string, unknown>;
+  for (const name of Object.keys(methods)) {
+    const original = methods[name];
+    if (typeof original !== 'function' || !/^(put|delete|set|notify|checkIn|undo)/.test(name)) continue;
+    (lagged as unknown as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+      sent.push(name);
+      inFlight++;
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await (original as (...a: unknown[]) => Promise<void>).apply(index, args);
+      } finally {
+        inFlight--;
+        if (inFlight === 0) for (const waiter of waiters.splice(0)) waiter();
+      }
+    };
+  }
+  lagged.whenSettled = <T>(step: () => T | Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      const attempt = () => {
+        if (inFlight > 0) {
+          waiters.push(attempt);
+          return;
+        }
+        try {
+          resolve(step());
+        } catch (error) {
+          reject(error);
+        }
+      };
+      attempt();
+    });
+  return { index: lagged, sent };
+}
+
+async function setup(): Promise<{ h: Harness; owner: TestUser; member: TestUser; groupDid: string }> {
+  const h = await createHarness();
+  const owner = await h.user('olive');
+  const member = await h.user('milo', { location: MISSION });
+  const groupDid = await h.group(owner);
+  await h.join(member, groupDid);
+  return { h, owner, member, groupDid };
+}
+
+describe('what a pass writes', () => {
+  test('nothing, when routes wrote everything the group holds', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const role = await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Greeter', color: 'mint', emoji: '👋', powers: ['moderate'], canAssign: [] } });
+    expect(role.status).toBe(200);
+    expect((await h.request('PUT', `/api/groups/${groupDid}/members/roles`, { token: owner.token, body: { memberDid: member.did, roles: [role.body.roleId] } })).status).toBe(200);
+    expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area: AREA } })).status).toBe(200);
+    const post = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Anyone at Holly Park today?' } });
+    expect((await h.request('POST', '/api/comments', { token: owner.token, body: { postUri: post.body.uri, text: 'On my way.' } })).status).toBe(200);
+    const channel = await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'lost-and-found' } });
+    expect((await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: channel.body.channelId, text: 'Found a red leash.' } })).status).toBe(200);
+    expect((await h.request('POST', '/api/events', { token: owner.token, body: { groupDid, ...EVENT } })).status).toBe(200);
+
+    const reconciler = createReconciler(h.deps);
+    const channelSpace: SpaceRef = { authority: groupDid, type: NSID.channelSpace, skey: (channel.body.channelId as string).split('/').pop()! };
+    const writes = await writesDuring(h, async () => {
+      await reconciler.reconcileGroup(groupDid);
+      for (const space of [board(groupDid), events(groupDid), channelSpace, members(groupDid)]) await reconciler.reconcileSpace(space);
+    });
+    // The reconciler and the routes must agree on every column, or each pass would rewrite rows
+    // and every subscriber would be sent them again.
+    expect(writes).toEqual([]);
+  });
+
+  test('what another app wrote, edited and deleted', async () => {
+    const { h, member, groupDid } = await setup();
+    const reconciler = createReconciler(h.deps);
+    const rkey = tid();
+    const record = { $type: NSID.post, text: 'Written by another app', createdAt: new Date(h.clock.now).toISOString() };
+    const written = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey, record });
+    expect(await h.index.getPost(written.uri)).toBeUndefined();
+
+    await reconciler.reconcileSpace(board(groupDid));
+    expect((await h.index.getPost(written.uri))?.text).toBe('Written by another app');
+
+    await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey, record: { ...record, text: 'Edited by another app' } });
+    await reconciler.reconcileSpace(board(groupDid));
+    const edited = await h.index.getPost(written.uri);
+    expect(edited?.text).toBe('Edited by another app');
+    expect(edited?.editedAt).toBeGreaterThan(0);
+
+    await h.gateway.deleteRecord({ actor: member.did, ref: { ...board(groupDid), repo: member.did, collection: NSID.post, rkey } });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(written.uri)).toBeUndefined();
+  });
+
+  test('what an author outside the area wrote elsewhere is not indexed, and the group\'s managers are exempt', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const reconciler = createReconciler(h.deps);
+    // Indexed before the area was set, and kept after: the area is checked on first sight only.
+    const early = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record: { $type: NSID.post, text: 'Before the area', createdAt: new Date(h.clock.now).toISOString() } });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(early.uri)).toBeDefined();
+
+    expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area: AREA } })).status).toBe(200);
+    expect((await h.request('PUT', '/api/me/location', { token: member.token, body: OAKLAND })).status).toBe(200);
+    const channel = await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'walks' } });
+    const channelSpace: SpaceRef = { authority: groupDid, type: NSID.channelSpace, skey: (channel.body.channelId as string).split('/').pop()! };
+    const at = new Date(h.clock.now).toISOString();
+    const post = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record: { $type: NSID.post, text: 'From Oakland', createdAt: at } });
+    const comment = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.comment, rkey: tid(), record: { $type: NSID.comment, text: 'Me too', post: early.uri, createdAt: at } });
+    const message = await h.gateway.putRecord({ actor: member.did, space: channelSpace, collection: NSID.message, rkey: tid(), record: { $type: NSID.message, text: 'Hi', createdAt: at } });
+    // The owner holds manageGroup and has shared no location at all.
+    const owners = await h.gateway.putRecord({ actor: owner.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record: { $type: NSID.post, text: 'From the owner', createdAt: at } });
+    await reconciler.reconcileSpace(board(groupDid));
+    await reconciler.reconcileSpace(channelSpace);
+    expect(await h.index.getPost(post.uri)).toBeUndefined();
+    expect(await h.index.getComment(comment.uri)).toBeUndefined();
+    expect(await h.index.getChannelMessage(message.uri)).toBeUndefined();
+    expect(await h.index.getPost(owners.uri)).toBeDefined();
+    expect(await h.index.getPost(early.uri)).toBeDefined();
+
+    // Back inside the area, the same records are indexed on the next pass.
+    expect((await h.request('PUT', '/api/me/location', { token: member.token, body: MISSION })).status).toBe(200);
+    await reconciler.reconcileSpace(board(groupDid));
+    await reconciler.reconcileSpace(channelSpace);
+    expect(await h.index.getPost(post.uri)).toBeDefined();
+    expect(await h.index.getComment(comment.uri)).toBeDefined();
+    expect(await h.index.getChannelMessage(message.uri)).toBeDefined();
+  });
+
+  test('an area in a settings record another app wrote reaches the group row', async () => {
+    const { h, owner, groupDid } = await setup();
+    const reconciler = createReconciler(h.deps);
+    const record = { $type: NSID.settings, visibility: 'public', listed: true, area: { latitude: '37.76', longitude: '-122.42', radiusMeters: 8000, unit: 'mi' }, updatedAt: new Date(h.clock.now).toISOString() };
+    await h.gateway.putSettings({ actor: owner.did, groupDid, record: record as never });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(JSON.parse(h.index.getGroup(groupDid)!.area)).toEqual({ center: MISSION, radiusMeters: 8000, unit: 'mi' });
+    await h.gateway.putSettings({ actor: owner.did, groupDid, record: { ...record, area: { latitude: 'x' } } as never });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(h.index.getGroup(groupDid)!.area).toBe('');
+  });
+
+  test('a member removed and a role changed at the host', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const reconciler = createReconciler(h.deps);
+    await h.gateway.putRole({ actor: owner.did, groupDid, role: { roleId: 'walker', displayName: 'Walker', description: '', permissions: [], canAssign: [] } });
+    await h.gateway.setMemberRoles({ actor: owner.did, groupDid, memberDid: member.did, roles: ['walker'] });
+    await reconciler.reconcileGroup(groupDid);
+    expect(h.index.getRole(groupDid, 'walker')?.name).toBe('Walker');
+    expect(JSON.parse(h.index.getMembership(groupDid, member.did)!.roles)).toContain('walker');
+
+    await h.gateway.removeMember({ actor: owner.did, groupDid, memberDid: member.did });
+    await h.gateway.deleteRole({ actor: owner.did, groupDid, roleId: 'walker' });
+    await reconciler.reconcileGroup(groupDid);
+    expect(h.index.getMembership(groupDid, member.did)).toBeUndefined();
+    expect(h.index.getRole(groupDid, 'walker')).toBeUndefined();
+    expect(h.index.getMembership(groupDid, owner.did)).toBeDefined();
+  });
+});
+
+describe('a route writing while a pass reads', () => {
+  test('roles given to a member are not taken back by what the pass read before', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const role = await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Greeter', color: 'mint', powers: ['moderate'], canAssign: [] } });
+    const { reconciler, reading, release } = slowGateway(h, 'group');
+
+    const pass = reconciler.reconcileGroup(groupDid);
+    await reading; // the pass has the group's state from before the change
+    expect((await h.request('PUT', `/api/groups/${groupDid}/members/roles`, { token: owner.token, body: { memberDid: member.did, roles: [role.body.roleId] } })).status).toBe(200);
+    release();
+    await pass;
+
+    expect(JSON.parse(h.index.getMembership(groupDid, member.did)!.roles)).toContain(role.body.roleId);
+  });
+
+  test('someone who joined is not removed by what the pass read before', async () => {
+    const { h, groupDid } = await setup();
+    const late = await h.user('pepper');
+    const { reconciler, reading, release } = slowGateway(h, 'group');
+
+    const pass = reconciler.reconcileGroup(groupDid);
+    await reading;
+    await h.join(late, groupDid);
+    release();
+    await pass;
+
+    expect(h.index.getMembership(groupDid, late.did)).toBeDefined();
+  });
+
+  test('an area set meanwhile is not put back to the old one', async () => {
+    const { h, owner, groupDid } = await setup();
+    const { reconciler, reading, release } = slowGateway(h, 'space');
+
+    const pass = reconciler.reconcileSpace(board(groupDid));
+    await reading; // the pass has the settings record from before the change
+    expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area: AREA } })).status).toBe(200);
+    release();
+    await pass;
+
+    expect(JSON.parse(h.index.getGroup(groupDid)!.area)).toEqual(AREA);
+  });
+
+  test('an event made meanwhile is not deleted, and keeps its RSVPs', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const { reconciler, reading, release } = slowGateway(h, 'space');
+
+    const pass = reconciler.reconcileSpace(events(groupDid));
+    await reading; // the pass has an events space with nothing in it
+    const created = await h.request('POST', '/api/events', { token: owner.token, body: { groupDid, ...EVENT } });
+    expect(created.status).toBe(200);
+    expect((await h.request('POST', '/api/events/rsvp', { token: member.token, body: { eventUri: created.body.uri, status: 'going' } })).status).toBe(200);
+    release();
+    await pass;
+
+    expect(h.index.getEvent(created.body.uri)).toBeDefined();
+    expect(h.index.getRsvp(created.body.uri, member.did)?.status).toBe('going');
+    expect(h.index.getTicket(created.body.uri, member.did)).toBeDefined();
+  });
+
+  test('an edit made through Dog Park meanwhile is not undone', async () => {
+    const { h, member, groupDid } = await setup();
+    const post = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Frist post' } });
+    const { reconciler, reading, release } = slowGateway(h, 'space');
+
+    const pass = reconciler.reconcileSpace(board(groupDid));
+    await reading;
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri: post.body.uri, text: 'First post' } })).status).toBe(200);
+    release();
+    await pass;
+
+    expect((await h.index.getPost(post.body.uri))?.text).toBe('First post');
+  });
+
+  test('a row both a route and the host changed is left to the route, and the pass runs again', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const role = await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Greeter', color: 'mint', powers: [], canAssign: [] } });
+    // This pass notes the index, waits, and only then reads the host: it reads the newest state.
+    const { reconciler, reading, release, reads } = slowGateway(h, 'group', false);
+
+    const pass = reconciler.reconcileGroup(groupDid);
+    await reading;
+    // A route gives Milo a role, and another app renames the group, both while the pass waits.
+    await h.request('PUT', `/api/groups/${groupDid}/members/roles`, { token: owner.token, body: { memberDid: member.did, roles: [role.body.roleId] } });
+    await h.gateway.updateGroup({ actor: owner.did, groupDid, name: 'Renamed elsewhere' });
+    release();
+    await pass;
+
+    // Milo's row differed from what the pass noted and from what it read, so it went round again.
+    expect(reads()).toBe(2);
+    expect(JSON.parse(h.index.getMembership(groupDid, member.did)!.roles)).toContain(role.body.roleId);
+    expect(h.index.getGroup(groupDid)?.name).toBe('Renamed elsewhere');
+  });
+
+  test('a write a route has sent, which the index does not show yet, is not written over', async () => {
+    const { h, owner, groupDid } = await setup();
+    const made = await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Greeter', color: 'mint', emoji: '👋', powers: ['moderate'], canAssign: [] } });
+    const roleId: string = made.body.roleId;
+    const { id: _id, ...row } = h.index.getRole(groupDid, roleId)!;
+    // The role as it stands between a route's write to the group host and its write to the index.
+    await h.index.deleteRole(groupDid, roleId);
+    const { index, sent } = lagging(h.index);
+    const { reconciler, reading, release, reads } = slowGateway(h, 'group', true, index);
+
+    const pass = reconciler.reconcileGroup(groupDid);
+    await reading;
+    // The pass has noted an index without the role and read a host with it. Now the route's own
+    // write goes out, flair and all, and the pass moves on before the index shows it.
+    const routeWrite = index.putRole(row);
+    expect(h.index.getRole(groupDid, roleId)).toBeUndefined();
+    release();
+    await Promise.all([pass, routeWrite]);
+
+    // The pass waited for that write, saw the row was no longer as noted, and wrote nothing of its own.
+    expect(sent.filter((name) => name === 'putRole')).toHaveLength(1);
+    expect(h.index.getRole(groupDid, roleId)).toMatchObject({ color: 'mint', emoji: '👋' });
+    expect(reads()).toBe(2);
+  });
+});

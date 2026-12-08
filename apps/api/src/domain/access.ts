@@ -1,0 +1,130 @@
+/**
+ * Who may do what, decided from the index: memberships, the powers their roles carry, event hosts.
+ * Routes check these before calling the gateway; the group host checks again for group-authored
+ * writes, so these checks are about clear errors and about index-only actions (RSVPs, check-ins).
+ */
+
+import {
+  areaDecisionMessage,
+  BUILTIN_ROLES,
+  checkArea,
+  parseAreaColumn,
+  parseLocationColumn,
+  permissionsToPowers,
+  POWERS,
+  type Power,
+} from '@dogpark/shared';
+import type { ChannelRow, EventRow, GroupRow, MembershipRow, ServiceIndexReads } from '@dogpark/stdb';
+import { forbidden, notFound } from '../errors.ts';
+
+/** Reads a JSON string array column, dropping anything that is not a string. */
+export function jsonStrings(json: string): string[] {
+  if (!json) return [];
+  try {
+    const value = JSON.parse(json) as unknown;
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function requireGroup(index: ServiceIndexReads, groupDid: string): GroupRow {
+  const group = index.getGroup(groupDid);
+  if (!group) throw notFound('That group');
+  return group;
+}
+
+export function rolesOf(index: ServiceIndexReads, groupDid: string, did: string): string[] | null {
+  const membership = index.getMembership(groupDid, did);
+  return membership ? jsonStrings(membership.roles) : null;
+}
+
+export function powersOf(index: ServiceIndexReads, groupDid: string, did: string): Power[] {
+  const roleIds = rolesOf(index, groupDid, did);
+  if (!roleIds) return [];
+  const held = new Set<Power>();
+  for (const roleId of roleIds) {
+    const role = index.getRole(groupDid, roleId);
+    if (!role) continue;
+    for (const power of jsonStrings(role.powers)) if ((POWERS as readonly string[]).includes(power)) held.add(power as Power);
+    // Roles written by other apps may carry the permissions without Dog Park's `powers` column.
+    for (const power of permissionsToPowers(jsonStrings(role.permissions))) held.add(power);
+  }
+  return POWERS.filter((p) => held.has(p));
+}
+
+export function isMember(index: ServiceIndexReads, groupDid: string, did: string): boolean {
+  return index.getMembership(groupDid, did) !== undefined;
+}
+
+export function requireMember(index: ServiceIndexReads, groupDid: string, did: string): MembershipRow {
+  const membership = index.getMembership(groupDid, did);
+  if (!membership) throw forbidden('Only members of this group can do that.');
+  return membership;
+}
+
+export function hasPowerIn(index: ServiceIndexReads, groupDid: string, did: string, power: Power): boolean {
+  return powersOf(index, groupDid, did).includes(power);
+}
+
+/** Throws unless `did` is a member holding at least one of `anyOf`. */
+export function requirePower(index: ServiceIndexReads, groupDid: string, did: string, ...anyOf: Power[]): void {
+  requireMember(index, groupDid, did);
+  const held = powersOf(index, groupDid, did);
+  if (!anyOf.some((p) => held.includes(p))) throw forbidden();
+}
+
+export function isAdmin(index: ServiceIndexReads, groupDid: string, did: string): boolean {
+  return rolesOf(index, groupDid, did)?.includes(BUILTIN_ROLES.admin) ?? false;
+}
+
+/**
+ * Why `did` may not write in a group because of its area, or null when they may. Holders of
+ * `manageGroup` are exempt, so the people who set the area cannot lock themselves out of it.
+ */
+export function areaRefusal(index: ServiceIndexReads, group: Pick<GroupRow, 'did' | 'area'>, did: string): string | null {
+  const area = parseAreaColumn(group.area);
+  if (!area) return null;
+  const exempt = hasPowerIn(index, group.did, did, 'manageGroup');
+  const location = parseLocationColumn(index.getUserPrivate(did)?.location ?? '');
+  return areaDecisionMessage(checkArea(area, location, exempt), area);
+}
+
+/** Members read every group they belong to; anyone signed in reads a public one. */
+export function canReadGroup(index: ServiceIndexReads, group: GroupRow, did: string): boolean {
+  return group.visibility === 'public' || isMember(index, group.did, did);
+}
+
+export function canUseChannel(index: ServiceIndexReads, channel: ChannelRow, did: string): boolean {
+  const roles = rolesOf(index, channel.groupDid, did);
+  if (!roles) return false;
+  const readRoles = jsonStrings(channel.readRoles);
+  return readRoles.length === 0 || roles.includes(BUILTIN_ROLES.admin) || roles.some((r) => readRoles.includes(r));
+}
+
+/** Event admins: the event's hosts, and holders of `manageEvents` in its group. */
+export function isEventAdmin(index: ServiceIndexReads, event: EventRow, did: string): boolean {
+  if (jsonStrings(event.hosts).includes(did) && isMember(index, event.groupDid, did)) return true;
+  return hasPowerIn(index, event.groupDid, did, 'manageEvents');
+}
+
+/** Role IDs `did` may assign and remove in a group, or `'*'` for any but the bot role. */
+export function assignableRoles(index: ServiceIndexReads, groupDid: string, did: string): Set<string> | '*' {
+  const out = new Set<string>();
+  for (const roleId of rolesOf(index, groupDid, did) ?? []) {
+    const role = index.getRole(groupDid, roleId);
+    for (const id of role ? jsonStrings(role.canAssign) : []) {
+      if (id === '*') return '*';
+      out.add(id);
+    }
+  }
+  return out;
+}
+
+/** DIDs of members holding a power, for notifications. */
+export function holdersOf(index: ServiceIndexReads, groupDid: string, power: Power): string[] {
+  return index
+    .listMembers(groupDid)
+    .map((m) => m.memberDid)
+    .filter((did) => hasPowerIn(index, groupDid, did, power));
+}

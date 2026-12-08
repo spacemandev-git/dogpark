@@ -1,0 +1,30 @@
+/** Turns thrown errors into `{ error, message }` responses, and logs the ones that are our fault. */
+
+import type { ApiErrorBody } from '@dogpark/shared';
+import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { Logger } from '../context.ts';
+import { ApiError } from '../errors.ts';
+
+export function errorBody(error: ApiError): ApiErrorBody {
+  return { error: error.code, message: error.message };
+}
+
+export function errorResponse(c: Context, error: ApiError): Response {
+  return c.json(errorBody(error), error.status as ContentfulStatusCode);
+}
+
+export function createErrorHandler(log: Logger) {
+  return (err: Error, c: Context): Response => {
+    if (err instanceof ApiError) {
+      if (err.status >= 500) log.error('request failed upstream', { method: c.req.method, path: c.req.path, code: err.code, error: err });
+      return errorResponse(c, err);
+    }
+    if (err instanceof HTTPException && err.status === 413) {
+      return errorResponse(c, new ApiError('PayloadTooLarge', 'That request is too large.'));
+    }
+    log.error('unhandled error', { method: c.req.method, path: c.req.path, error: err });
+    return errorResponse(c, new ApiError('InternalError', 'Something went wrong on our side. Please try again.'));
+  };
+}

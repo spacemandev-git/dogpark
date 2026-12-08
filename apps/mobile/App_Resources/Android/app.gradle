@@ -1,0 +1,35 @@
+// App module settings for Dog Park on Android.
+
+dependencies {
+  // Custom Tabs for the in-app browser sign-in (lib/native/auth-browser.android.ts).
+  implementation 'androidx.browser:browser:1.8.0'
+}
+
+android {
+  compileSdkVersion 36
+  buildToolsVersion "36"
+
+  defaultConfig {
+    minSdkVersion 24
+    // Google Play requires targetSdk 36 for new apps; the runtime defaults to 35.
+    targetSdkVersion 36
+
+    versionCode 1
+    versionName "0.1.0"
+
+    generatedDensities = []
+  }
+
+  aaptOptions {
+    additionalParameters "--no-version-vectors"
+  }
+}
+
+// google-services.json is supplied by the owner and git-ignored. Without it the build still works
+// and the app runs with push notifications disabled (lib/native/push.ts checks for Firebase).
+plugins.withId('com.google.gms.google-services') {
+  def config = extensions.getByName('googleServices')
+  // The enum class is not visible to this script's class loader, so pick the constant by name.
+  config.missingGoogleServicesStrategy =
+    config.missingGoogleServicesStrategy.getClass().enumConstants.find { it.name() == 'WARN' }
+}

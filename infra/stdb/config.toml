@@ -1,0 +1,18 @@
+# SpacetimeDB standalone configuration for dogpark-stdb. Copied to /stdb/data/config.toml on the
+# first boot of a volume only (the entrypoint never overwrites it), so edit it on the volume
+# (`fly ssh console -a dogpark-stdb`) once it exists, then restart.
+# Reference: https://spacetimedb.com/docs/cli-reference/standalone-config
+
+# The token signing keys are passed on the command line (entrypoint.sh) so they live on the volume
+# at /stdb/keys and survive every deploy.
+
+[logs]
+level = "info"
+directives = [
+    "spacetimedb=info",
+    "spacetimedb_standalone=info",
+]
+
+[websocket]
+ping-interval = "15s"
+idle-timeout = "30s"

@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.event",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An event, written by the group in its events space.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["name", "startsAt", "timezone", "showAttendees", "shareable", "createdAt"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 1200, "maxGraphemes": 120 },
+          "description": { "type": "string", "maxLength": 50000, "maxGraphemes": 5000 },
+          "banner": { "type": "ref", "ref": "space.dogpark.defs#mediaRef" },
+          "startsAt": { "type": "string", "format": "datetime" },
+          "endsAt": { "type": "string", "format": "datetime" },
+          "timezone": { "type": "string", "maxLength": 64, "description": "IANA time zone, such as America/Los_Angeles." },
+          "location": { "type": "ref", "ref": "space.dogpark.defs#eventLocation" },
+          "showAttendees": { "type": "boolean" },
+          "shareable": { "type": "boolean", "description": "Whether people outside the group may attend through the share link." },
+          "requiresApproval": { "type": "boolean" },
+          "capacity": { "type": "integer", "minimum": 0 },
+          "hosts": { "type": "array", "maxLength": 50, "items": { "type": "string", "format": "did" } },
+          "cancelled": { "type": "boolean", "description": "A cancelled event keeps its record so attendees can still see it." },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

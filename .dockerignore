@@ -1,0 +1,29 @@
+# Build context of infra/app/Dockerfile (the repository root). The other images build from their
+# own infra/<app> directory and do not read this file.
+#
+# Dependencies are installed inside the image for Linux, so no local node_modules may leak in.
+**/node_modules
+**/.svelte-kit
+**/build
+**/dist
+.git
+.data
+.spacetime
+*.log
+.DS_Store
+
+# Secrets never enter an image.
+.env
+.env.*
+!.env.example
+infra/**/.secrets*
+*.pem
+*.p8
+
+# Not part of the app image.
+apps/mobile
+spacetime
+scripts
+infra
+docs
+docker-compose.yml

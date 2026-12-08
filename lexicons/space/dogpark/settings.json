@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.settings",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "What a Dog Park group keeps that the group host has no field for. Written by the group at self in its board space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["visibility", "listed", "updatedAt"],
+        "properties": {
+          "visibility": { "type": "string", "knownValues": ["public", "private"] },
+          "listed": { "type": "boolean", "description": "Whether the group shows up in search." },
+          "avatar": { "type": "ref", "ref": "space.dogpark.defs#mediaRef", "description": "Shown instead of the avatar the group host reports." },
+          "banner": { "type": "ref", "ref": "space.dogpark.defs#mediaRef" },
+          "area": { "type": "ref", "ref": "space.dogpark.defs#area", "description": "Absent: every member may write." },
+          "updatedAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.comment",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A comment on a post, in its author's repo in the same board space.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["text", "post", "createdAt"],
+        "properties": {
+          "text": { "type": "string", "maxLength": 50000, "maxGraphemes": 5000 },
+          "facets": { "type": "array", "items": { "type": "ref", "ref": "space.dogpark.richtext#facet" } },
+          "media": { "type": "array", "maxLength": 10, "items": { "type": "ref", "ref": "space.dogpark.defs#mediaRef" } },
+          "embed": { "type": "ref", "ref": "space.dogpark.defs#embed" },
+          "post": { "type": "string", "maxLength": 2048, "description": "Space record URI (at:space/...) of the post." },
+          "parent": { "type": "string", "maxLength": 2048, "description": "Space record URI of the comment this one replies to. Absent on a top-level comment." },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

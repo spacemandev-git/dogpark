@@ -1,0 +1,454 @@
+/**
+ * The HTTP contract between the Dog Park API (`apps/api`) and its clients (`packages/client-core`).
+ *
+ * Clients READ almost everything from SpacetimeDB subscriptions, so most responses here are small:
+ * a write answers with the URI or ID it made, and the data itself arrives through the subscription.
+ * Routes are keyed `"<METHOD> <path>"`. A `:name` path segment is a path parameter; space record
+ * URIs contain slashes, so they always travel in the query or the body, never in the path.
+ *
+ * Every error is `{ error, message }` with a 4xx or 5xx status. `error` is one of `ApiErrorCode`.
+ */
+
+import type {
+  JoinPolicy,
+  MediaKind,
+  MediaStatus,
+  PushPlatform,
+  ReportReason,
+  RsvpStatus,
+  Visibility,
+} from './constants.ts';
+import type { Power } from './powers.ts';
+import type { Embed, EventLocation, FlairColor, KeyBackup } from './records.ts';
+import type { Facet } from './richtext.ts';
+import type { GroupArea, LastLocation, LatLng } from './area.ts';
+
+export const API_ERROR_CODES = [
+  'InvalidRequest',
+  'AuthRequired',
+  'Forbidden',
+  'NotFound',
+  'Conflict',
+  'NotOnboarded',
+  'OutsideArea',
+  'PayloadTooLarge',
+  'UnsupportedMedia',
+  'RateLimited',
+  'UpstreamFailure',
+  'InternalError',
+] as const;
+export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+
+export interface ApiErrorBody {
+  error: ApiErrorCode;
+  message: string;
+}
+
+export interface Ok {
+  ok: true;
+}
+
+// ----- People -----------------------------------------------------------------------------------
+
+export interface UserSummary {
+  did: string;
+  handle: string;
+  displayName: string;
+  avatarUrl: string;
+}
+
+export interface MeResponse extends UserSummary {
+  bio: string;
+  /**
+   * Where this person last was, as their browser or phone reported it (rounded to about 100 m).
+   * Groups with a posting area check it. Null until they share it. Never shown to anyone else.
+   */
+  location: LastLocation | null;
+  /** False until the person has given a display name. The UI gates everything else on it. */
+  onboarded: boolean;
+  e2ee: {
+    /** X25519 public key, base64url. Null until this person has set up encrypted chat. */
+    publicKey: string | null;
+    hasBackup: boolean;
+  };
+  /** Where clients connect for realtime data. */
+  stdb: { uri: string; database: string };
+  /** Short-lived token mobile clients append to media URLs as `?t=`, since native image views send no cookie. */
+  mediaToken: string;
+  /**
+   * Map tiles, proxied by the API so that nobody else learns where people look. `tileUrl` is a
+   * path on the API with `{z}`, `{x}` and `{y}` to fill in; it takes `?t=` like media does.
+   * `attribution` must be shown on every map.
+   */
+  map: { tileUrl: string; attribution: string; maxZoom: number };
+}
+
+export interface OnboardingRequest {
+  displayName: string;
+  /** Optional: a person can share their location later, when a group asks for it. */
+  location?: LatLng;
+}
+
+export interface UpdateProfileRequest {
+  displayName?: string;
+  bio?: string;
+  /** A ready image the caller uploaded with scope `profile`, or null to clear the avatar. */
+  avatarMediaId?: string | null;
+}
+
+export interface SetE2eeKeyRequest {
+  publicKey: string;
+  keyBackup: KeyBackup;
+}
+
+// ----- Groups -----------------------------------------------------------------------------------
+
+export interface GroupSummary {
+  did: string;
+  handle: string;
+  name: string;
+  description: string;
+  avatarUrl: string;
+  bannerUrl: string;
+  visibility: Visibility;
+  joinPolicy: JoinPolicy;
+  listed: boolean;
+  memberCount: number;
+}
+
+export type ViewerGroupStatus = 'member' | 'pending' | 'invited' | 'none';
+
+export interface GroupPreview {
+  group: GroupSummary;
+  viewer: { status: ViewerGroupStatus; roles: string[]; powers: Power[] };
+}
+
+export interface CreateGroupRequest {
+  name: string;
+  /** One DNS label; the group's handle becomes `<address><group handle domain>`. */
+  address: string;
+  description?: string;
+  visibility: Visibility;
+  joinPolicy: JoinPolicy;
+  listed: boolean;
+  avatarMediaId?: string;
+  bannerMediaId?: string;
+}
+
+export interface UpdateGroupRequest {
+  name?: string;
+  description?: string;
+  visibility?: Visibility;
+  joinPolicy?: JoinPolicy;
+  listed?: boolean;
+  avatarMediaId?: string | null;
+  bannerMediaId?: string | null;
+  /** Who may write in the group, by last location. Null removes the area. */
+  area?: GroupArea | null;
+}
+
+export interface JoinRequestInfo {
+  member: UserSummary;
+  message: string;
+  createdAt: number;
+}
+
+export interface RoleInput {
+  /** Omit to create a role; its ID is derived from `name`. */
+  roleId?: string;
+  name: string;
+  description?: string;
+  color: FlairColor;
+  emoji?: string;
+  powers: Power[];
+  /** Role IDs holders of this role may assign and remove. */
+  canAssign: string[];
+}
+
+// ----- Content ----------------------------------------------------------------------------------
+
+export interface ContentInput {
+  text: string;
+  facets?: Facet[];
+  /** IDs of ready uploads the caller owns, scoped to the same group. */
+  mediaIds?: string[];
+  embed?: Embed;
+}
+
+export interface CreatePostRequest extends ContentInput {
+  groupDid: string;
+}
+
+export interface CreateCommentRequest extends ContentInput {
+  postUri: string;
+  parentUri?: string;
+}
+
+export interface CreateChannelRequest {
+  groupDid: string;
+  name: string;
+  description?: string;
+  /** Role IDs that may read and write the channel. Empty or omitted: every member. */
+  readRoles?: string[];
+}
+
+export interface CreateChannelMessageRequest extends ContentInput {
+  channelId: string;
+  replyTo?: string;
+}
+
+// ----- Events -----------------------------------------------------------------------------------
+
+export interface EventInput {
+  name: string;
+  description?: string;
+  bannerMediaId?: string | null;
+  /** ISO 8601 instants. */
+  startsAt: string;
+  endsAt?: string | null;
+  timezone: string;
+  location?: EventLocation | null;
+  showAttendees: boolean;
+  shareable: boolean;
+  requiresApproval?: boolean;
+  capacity?: number | null;
+  hosts?: string[];
+}
+
+export interface EventSummary {
+  uri: string;
+  groupDid: string;
+  groupName: string;
+  name: string;
+  description: string;
+  bannerUrl: string;
+  startsAt: number;
+  endsAt: number;
+  timezone: string;
+  location: EventLocation | null;
+  showAttendees: boolean;
+  requiresApproval: boolean;
+  goingCount: number;
+  cancelled: boolean;
+}
+
+export interface SharedEventPreview {
+  /** `bannerUrl` here carries the share token, so it loads for someone outside the group or signed out. */
+  event: EventSummary;
+  /** Null for a visitor who is not signed in. */
+  viewer: { isGroupMember: boolean; rsvp: RsvpStatus | null } | null;
+}
+
+export interface RsvpRequest {
+  /** Name the event by URI (a member, or a guest who already RSVP'd) or by its share token (a guest). */
+  eventUri?: string;
+  shareToken?: string;
+  status: Exclude<RsvpStatus, 'requested'>;
+}
+
+export interface RsvpResponse {
+  status: RsvpStatus;
+  /** The text of the attendee's QR code, present once they are going. Also arrives through `my_tickets`. */
+  ticketCode: string | null;
+}
+
+export interface CheckInResult {
+  attendee: UserSummary;
+  eventUri: string;
+  /** When they were first checked in, if this code had been used before. */
+  alreadyCheckedInAt: number | null;
+  checkedInAt: number;
+}
+
+// ----- Moderation -------------------------------------------------------------------------------
+
+export interface ReportRequest {
+  groupDid: string;
+  /** A space record URI, or a member's DID. */
+  subject: string;
+  reason: ReportReason;
+  text?: string;
+}
+
+export interface ModSubject {
+  subject: string;
+  status: 'open' | 'resolved';
+  reportCount: number;
+  author: UserSummary | null;
+  /** A short plain-text excerpt of the reported record, when the index has it. */
+  excerpt: string;
+  hidden: boolean;
+  updatedAt: number;
+}
+
+// ----- Media, embeds, push ----------------------------------------------------------------------
+
+export type MediaScopeKind = 'group' | 'chat' | 'profile';
+
+export interface MediaInfo {
+  id: string;
+  kind: MediaKind;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  durationMs: number;
+  name: string;
+  status: MediaStatus;
+  /** Why processing failed, for the person who uploaded it. */
+  error: string;
+  /** Absolute URLs. Empty until `status` is `ready`. */
+  url: string;
+  thumbUrl: string;
+  /** True when compression brought the file under the attachment limit. */
+  compressed: boolean;
+}
+
+export interface PushDeviceRequest {
+  platform: PushPlatform;
+  /** An FCM or APNs device token, or a serialized web `PushSubscription`. */
+  token: string;
+}
+
+// ----- Route table ------------------------------------------------------------------------------
+
+type Route<Res, Body = never, Query = never> = { res: Res; body: Body; query: Query };
+
+export interface ApiRoutes {
+  // Session. `GET /auth/login` and `GET /auth/callback` are browser redirects and are not listed.
+  /**
+   * Mobile: trades the one-time code from `dogpark://auth?code=…` for a bearer token. `verifier` is
+   * the secret whose SHA-256 (hex) the app sent as `challenge` to `/auth/login`.
+   */
+  'POST /api/auth/exchange': Route<{ sessionToken: string; expiresAt: number }, { code: string; verifier: string }>;
+  'POST /api/auth/logout': Route<Ok>;
+  /** Signs me out of every browser and phone, this one included: for a lost or borrowed device. */
+  'POST /api/auth/logout-all': Route<Ok>;
+  /** Only when the API runs with `DEV_AUTH=1`. Signs in as a made-up account with no PDS. */
+  'POST /api/auth/dev-login': Route<{ sessionToken: string; expiresAt: number }, { handle: string }>;
+
+  'GET /api/me': Route<MeResponse>;
+  'POST /api/me/onboarding': Route<MeResponse, OnboardingRequest>;
+  'PATCH /api/me/profile': Route<MeResponse, UpdateProfileRequest>;
+  /** Records where I am now. Clients send it when the app opens and when I ask them to. */
+  'PUT /api/me/location': Route<MeResponse, LatLng>;
+  /** Forgets my location. Groups with an area then treat me as outside it. */
+  'DELETE /api/me/location': Route<MeResponse>;
+  'PUT /api/me/e2ee': Route<Ok, SetE2eeKeyRequest>;
+  'GET /api/me/e2ee/backup': Route<{ keyBackup: KeyBackup | null }>;
+  'GET /api/stdb/token': Route<{ token: string; expiresAt: number }>;
+  'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; limit?: number }>;
+
+  'GET /api/groups/search': Route<{ groups: GroupSummary[] }, never, { q?: string; limit?: number }>;
+  'GET /api/groups/check-address': Route<{ available: boolean; handle: string }, never, { address: string }>;
+  'POST /api/groups': Route<{ group: GroupSummary }, CreateGroupRequest>;
+  /** `:did` may also be the group's handle, which is how a link to a group names it. */
+  'GET /api/groups/:did': Route<GroupPreview>;
+  'PATCH /api/groups/:did': Route<Ok, UpdateGroupRequest>;
+  'DELETE /api/groups/:did': Route<Ok>;
+  'POST /api/groups/:did/join': Route<{ status: 'admitted' | 'pending' }, { message?: string }>;
+  /** Leaves the group. For someone whose join request is still pending, withdraws the request. */
+  'POST /api/groups/:did/leave': Route<Ok>;
+  'GET /api/groups/:did/join-requests': Route<{ requests: JoinRequestInfo[] }>;
+  'POST /api/groups/:did/join-requests/decide': Route<Ok, { memberDid: string; approve: boolean }>;
+  'POST /api/groups/:did/invites': Route<Ok, { did: string; message?: string }>;
+  'DELETE /api/groups/:did/invites': Route<Ok, never, { did: string }>;
+  'POST /api/invites/respond': Route<{ status: 'admitted' | 'declined' }, { groupDid: string; accept: boolean }>;
+  'PUT /api/groups/:did/members/roles': Route<Ok, { memberDid: string; roles: string[] }>;
+  'DELETE /api/groups/:did/members': Route<Ok, never, { memberDid: string }>;
+  'PUT /api/groups/:did/roles': Route<{ roleId: string }, RoleInput>;
+  'DELETE /api/groups/:did/roles': Route<Ok, never, { roleId: string }>;
+
+  'POST /api/posts': Route<{ uri: string }, CreatePostRequest>;
+  'PATCH /api/posts': Route<Ok, ContentInput & { uri: string }>;
+  'DELETE /api/posts': Route<Ok, never, { uri: string }>;
+  'POST /api/comments': Route<{ uri: string }, CreateCommentRequest>;
+  'PATCH /api/comments': Route<Ok, ContentInput & { uri: string }>;
+  'DELETE /api/comments': Route<Ok, never, { uri: string }>;
+
+  'POST /api/channels': Route<{ channelId: string }, CreateChannelRequest>;
+  'PATCH /api/channels': Route<Ok, { channelId: string; name?: string; description?: string; readRoles?: string[] }>;
+  'DELETE /api/channels': Route<Ok, never, { channelId: string }>;
+  'POST /api/channels/messages': Route<{ uri: string }, CreateChannelMessageRequest>;
+  'DELETE /api/channels/messages': Route<Ok, never, { uri: string }>;
+
+  'POST /api/events': Route<{ uri: string }, EventInput & { groupDid: string }>;
+  'PATCH /api/events': Route<Ok, Partial<EventInput> & { uri: string }>;
+  /** Cancels the event. Attendees keep seeing it, marked cancelled. */
+  'DELETE /api/events': Route<Ok, never, { uri: string }>;
+  /** Needs no session: the share link is the permission. */
+  'GET /api/events/shared/:token': Route<SharedEventPreview>;
+  /** The share link of an event, for a member of its group. Only shareable events have one. */
+  'GET /api/events/share-link': Route<{ url: string }, never, { uri: string }>;
+  'POST /api/events/rsvp': Route<RsvpResponse, RsvpRequest>;
+  'POST /api/events/rsvp/decide': Route<Ok, { eventUri: string; attendeeDid: string; accept: boolean }>;
+  /**
+   * `eventUri` is the event whose check-in screen the scanner has open. With it, a ticket for any
+   * other event is refused (409), even one the same person hosts.
+   */
+  'POST /api/events/checkin': Route<CheckInResult, { code: string; eventUri?: string }>;
+  'POST /api/events/checkin/undo': Route<Ok, { eventUri: string; attendeeDid: string }>;
+
+  'POST /api/reports': Route<Ok, ReportRequest>;
+  /** Hides or restores a post, comment or channel message, for a holder of `moderate`. */
+  'POST /api/moderation/hide': Route<Ok, { uri: string; hidden: boolean }>;
+  'GET /api/groups/:did/moderation/queue': Route<{ subjects: ModSubject[] }>;
+  'POST /api/moderation/resolve': Route<Ok, { groupDid: string; subject: string }>;
+
+  /**
+   * `multipart/form-data` with `scopeKind`, `scopeId`, optional `alt`, then `file`, in that order: where the
+   * file goes is checked before the file is taken. Answers once processing ends.
+   */
+  'POST /api/media': Route<MediaInfo, FormData>;
+  /** Raw ciphertext for an encrypted chat, at most the attachment limit. `chatId` and `kind` in the query. */
+  'POST /api/media/encrypted': Route<{ id: string }, ArrayBuffer | Uint8Array | Blob, { chatId: string; kind: MediaKind }>;
+  'GET /api/media/:id': Route<MediaInfo>;
+  /**
+   * Deletes one of the caller's own encrypted chat attachments. The server cannot tell which
+   * message carries it, so the client asks when it deletes the message. Files in posts, comments
+   * and channel messages go when those are deleted or edited.
+   */
+  'DELETE /api/media/:id': Route<Ok>;
+  'GET /api/embed': Route<{ embed: Embed | null }, never, { url: string }>;
+
+  'GET /api/push/config': Route<{ vapidPublicKey: string }>;
+  'POST /api/push/devices': Route<Ok, PushDeviceRequest>;
+  'DELETE /api/push/devices': Route<Ok, never, { token: string }>;
+}
+
+export type ApiRouteKey = keyof ApiRoutes;
+export type ApiRes<K extends ApiRouteKey> = ApiRoutes[K]['res'];
+export type ApiBody<K extends ApiRouteKey> = ApiRoutes[K]['body'];
+export type ApiQuery<K extends ApiRouteKey> = ApiRoutes[K]['query'];
+
+/** Path parameter names of a route key, as a union: `'did'` for `GET /api/groups/:did`. */
+export type ApiPathParams<K extends string> = K extends `${string}:${infer Param}/${infer Rest}`
+  ? Param | ApiPathParams<Rest>
+  : K extends `${string}:${infer Param}`
+    ? Param
+    : never;
+
+export function splitRouteKey(key: string): { method: string; path: string } {
+  const space = key.indexOf(' ');
+  return { method: key.slice(0, space), path: key.slice(space + 1) };
+}
+
+/** Fills `:name` segments of a route path from `params`, URL-encoding each value. */
+export function fillPath(path: string, params: Record<string, string> = {}): string {
+  return path.replace(/:([A-Za-z]+)/g, (_, name: string) => {
+    const value = params[name];
+    if (value === undefined) throw new Error(`Missing path parameter: ${name}`);
+    return encodeURIComponent(value);
+  });
+}
+
+/** Paths that serve bytes or redirects instead of JSON. */
+export const RAW_PATHS = {
+  login: '/auth/login',
+  callback: '/auth/callback',
+  media: (id: string) => `/media/${encodeURIComponent(id)}`,
+  mediaThumb: (id: string) => `/media/${encodeURIComponent(id)}/thumb`,
+  /** Proxies an embed's preview image so clients never contact third-party servers. */
+  embedImage: (url: string) => `/api/embed/image?url=${encodeURIComponent(url)}`,
+  sharedEvent: (token: string) => `/e/${encodeURIComponent(token)}`,
+} as const;

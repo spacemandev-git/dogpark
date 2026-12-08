@@ -1,0 +1,45 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.authFull",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Dog Park",
+      "detail": "Post, comment and chat in your Dog Park groups, and keep your Dog Park profile.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "space.dogpark.board",
+          "authority": "*",
+          "skey": "self",
+          "collection": ["space.dogpark.post", "space.dogpark.comment"],
+          "action": ["read", "create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "space.dogpark.channel",
+          "authority": "*",
+          "skey": "*",
+          "collection": ["space.dogpark.message"],
+          "action": ["read", "create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "space.dogpark.events",
+          "authority": "*",
+          "skey": "self",
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": ["space.dogpark.profile"],
+          "action": ["create", "update", "delete"]
+        }
+      ]
+    }
+  }
+}

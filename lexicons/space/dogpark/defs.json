@@ -1,0 +1,69 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.defs",
+  "description": "Values embedded in Dog Park records.",
+  "defs": {
+    "mediaRef": {
+      "type": "object",
+      "description": "A file on Dog Park's media service. The bytes are served at <origin>/media/<id> to whoever may read the record's space; they are not an atproto blob.",
+      "required": ["id", "kind", "mime", "size"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "knownValues": ["image", "video", "audio", "file"] },
+        "mime": { "type": "string", "maxLength": 255 },
+        "size": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "maxLength": 64, "description": "SHA-256 of the stored bytes, hex." },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string", "maxLength": 1024, "maxGraphemes": 255, "description": "Original file name, for downloads." },
+        "alt": { "type": "string", "maxLength": 10000, "maxGraphemes": 1000 }
+      }
+    },
+    "embed": {
+      "type": "object",
+      "description": "A link preview, or a player from one of Dog Park's allow-listed providers.",
+      "required": ["url", "kind"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "kind": { "type": "string", "knownValues": ["link", "video", "audio", "rich"] },
+        "title": { "type": "string", "maxLength": 3000, "maxGraphemes": 300 },
+        "description": { "type": "string", "maxLength": 10000, "maxGraphemes": 1000 },
+        "siteName": { "type": "string", "maxLength": 1000, "maxGraphemes": 100 },
+        "image": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "player": { "type": "ref", "ref": "#player" }
+      }
+    },
+    "player": {
+      "type": "object",
+      "required": ["url", "width", "height"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "eventLocation": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "maxLength": 3000, "maxGraphemes": 300 },
+        "address": { "type": "string", "maxLength": 3000, "maxGraphemes": 300 },
+        "url": { "type": "string", "format": "uri", "maxLength": 2048, "description": "A link for online events, or a map link." },
+        "latitude": { "type": "string", "maxLength": 32, "description": "Decimal degrees, as a string: lexicons have no floating-point type." },
+        "longitude": { "type": "string", "maxLength": 32, "description": "Decimal degrees, as a string." }
+      }
+    },
+    "area": {
+      "type": "object",
+      "description": "Who may write in a group, by where they last were: members whose last location is within radiusMeters of the centre.",
+      "required": ["latitude", "longitude", "radiusMeters", "unit"],
+      "properties": {
+        "latitude": { "type": "string", "maxLength": 32, "description": "Decimal degrees, as a string: lexicons have no floating-point type." },
+        "longitude": { "type": "string", "maxLength": 32, "description": "Decimal degrees, as a string." },
+        "radiusMeters": { "type": "integer", "minimum": 500, "maximum": 1000000 },
+        "unit": { "type": "string", "knownValues": ["mi", "km"], "description": "How the group shows the radius." }
+      }
+    }
+  }
+}

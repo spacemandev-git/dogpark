@@ -1,0 +1,76 @@
+// Data seam for group search and discovery: GET /api/groups/search over the API's cached group table.
+import type { ViewerGroupStatus } from '@dogpark/shared';
+import type { GroupRow } from '@dogpark/stdb';
+import { groupRow, summaryRow } from '#lib/data/adapt.ts';
+import { dp, live } from '#lib/data/client.ts';
+import type { LoadStatus } from '#lib/types.ts';
+
+export function groupsData() {
+  const mine = live(dp.groups.mine);
+  const invites = live(dp.groups.invites);
+  const requests = live(dp.groups.myJoinRequests);
+  const state = $state({
+    results: null as GroupRow[] | null,
+    searchStatus: 'ready' as LoadStatus,
+    suggested: [] as GroupRow[],
+    suggestedStatus: 'loading' as LoadStatus,
+  });
+  let seq = 0;
+
+  function loadSuggested() {
+    state.suggestedStatus = 'loading';
+    dp.groups.search('', 12).then(
+      (groups) => {
+        state.suggested = groups.map(summaryRow);
+        state.suggestedStatus = 'ready';
+      },
+      () => (state.suggestedStatus = 'error'),
+    );
+  }
+  loadSuggested();
+
+  return {
+    get results() {
+      return state.results;
+    },
+    get searchStatus() {
+      return state.searchStatus;
+    },
+    get myGroups() {
+      return mine.current.data.map((g) => groupRow(g.group));
+    },
+    get suggested() {
+      const joined = new Set(mine.current.data.map((g) => g.group.did));
+      return state.suggested.filter((g) => !joined.has(g.did));
+    },
+    get suggestedStatus() {
+      return state.suggestedStatus;
+    },
+    statusOf(did: string): ViewerGroupStatus {
+      if (mine.current.data.some((g) => g.group.did === did)) return 'member';
+      if (requests.current.data.some((r) => r.groupDid === did)) return 'pending';
+      if (invites.current.data.some((i) => i.groupDid === did)) return 'invited';
+      return 'none';
+    },
+    onsearch(query: string) {
+      const mySeq = ++seq;
+      if (!query) {
+        state.results = null;
+        return;
+      }
+      state.searchStatus = 'loading';
+      state.results = [];
+      dp.groups.search(query).then(
+        (groups) => {
+          if (mySeq !== seq) return;
+          state.results = groups.map(summaryRow);
+          state.searchStatus = 'ready';
+        },
+        () => {
+          if (mySeq === seq) state.searchStatus = 'error';
+        },
+      );
+    },
+    onretry: loadSuggested,
+  };
+}

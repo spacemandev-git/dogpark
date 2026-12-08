@@ -1,0 +1,200 @@
+/** Tests for the app's pure logic. Run with `bun test` inside apps/mobile. */
+
+import { describe, expect, test } from 'bun:test';
+import type { CommentRow } from '@dogpark/stdb';
+import { buildCommentTree, countComments, groupMessages, initials, parseEmbed, parseMedia, parseStringList } from './rows.ts';
+import { parseAppUrl, parsePushPath, targetForNotification } from './links.ts';
+import { multipartPieces, newBoundary } from './multipart.ts';
+import { ago, agoPhrase, eventWhen } from './format.ts';
+import { buildStylesheet } from '../theme/stylesheet.ts';
+import { qrMatrix } from './qr.ts';
+import { fitWithin, sampleSizeFor } from './image-fit.ts';
+
+const G = 'did:plc:group1';
+const A = 'did:plc:alice';
+const post = `at:space/${G}/space.dogpark.board/self/${A}/space.dogpark.post/3kabc`;
+
+function comment(uri: string, parentUri: string, createdAt: number): CommentRow {
+  return {
+    uri, postUri: post, parentUri, groupDid: G, authorDid: A, text: uri, facets: '', media: '', embed: '',
+    depth: 0, createdAt, editedAt: 0, hidden: false,
+  };
+}
+
+describe('rows', () => {
+  test('JSON columns survive garbage', () => {
+    expect(parseStringList('not json')).toEqual([]);
+    expect(parseStringList('["a",1,"b"]')).toEqual(['a', 'b']);
+    expect(parseMedia('[{"id":"m1","kind":"image","mime":"image/png","size":3},{"id":2}]')).toHaveLength(1);
+    expect(parseEmbed('{"url":"javascript:alert(1)"}')).toBeNull();
+    expect(parseEmbed('{"url":"https://x.test","kind":"weird"}')?.kind).toBe('link');
+  });
+
+  test('comment tree nests, sorts and keeps orphans', () => {
+    const tree = buildCommentTree([
+      comment('c3', 'c1', 3),
+      comment('c1', '', 1),
+      comment('c2', '', 2),
+      comment('c4', 'missing', 4),
+      comment('c5', 'c3', 5),
+    ]);
+    expect(tree.map((n) => n.comment.uri)).toEqual(['c1', 'c2', 'c4']);
+    expect(tree[0]!.children[0]!.children[0]!.comment.uri).toBe('c5');
+    expect(countComments(tree)).toBe(5);
+  });
+
+  test('message grouping makes day dividers, unread divider and runs', () => {
+    const t0 = new Date(2026, 11, 5, 9, 0).getTime();
+    const msgs = [
+      { seq: 1, authorDid: A, createdAt: t0 },
+      { seq: 2, authorDid: A, createdAt: t0 + 60_000 },
+      { seq: 3, authorDid: 'did:plc:bob', createdAt: t0 + 120_000 },
+      { seq: 4, authorDid: 'did:plc:bob', createdAt: t0 + 86_400_000 },
+    ];
+    const blocks = groupMessages(msgs, 2, (ms) => new Date(ms).toDateString());
+    expect(blocks.map((b) => b.kind)).toEqual(['day', 'run', 'unread', 'run', 'day', 'run']);
+    // Read up to 1, then I sent 2: the divider waits for Bob's 3.
+    const mine = groupMessages(msgs, 1, (ms) => new Date(ms).toDateString(), A);
+    expect(mine.map((b) => b.kind)).toEqual(['day', 'run', 'unread', 'run', 'day', 'run']);
+    expect(mine.findIndex((b) => b.kind === 'unread')).toBe(2);
+  });
+
+  test('initials', () => {
+    expect(initials('Maya Okafor')).toBe('MO');
+    expect(initials('rex')).toBe('RE');
+    expect(initials('')).toBe('?');
+  });
+});
+
+describe('links', () => {
+  test('app URLs', () => {
+    expect(parseAppUrl('dogpark://auth?code=abcDEF123456')).toEqual({ screen: 'auth', code: 'abcDEF123456' });
+    expect(parseAppUrl('dogpark://e/Tok3n_abcdef')).toEqual({ screen: 'sharedEvent', token: 'Tok3n_abcdef' });
+    expect(parseAppUrl('https://dogpark.space/e/Tok3n_abcdef')).toEqual({ screen: 'sharedEvent', token: 'Tok3n_abcdef' });
+    expect(parseAppUrl('https://evil.test/e/Tok3n_abcdef')).toBeNull();
+    expect(parseAppUrl('dogpark://auth?code=x')).toBeNull();
+    expect(parseAppUrl('dogpark://dev/home')).toBeNull();
+    expect(parseAppUrl('dogpark://dev/home?state=empty', true)).toEqual({ screen: 'dev', path: ['home'], query: { state: 'empty' } });
+  });
+
+  test('notification targets', () => {
+    expect(targetForNotification({ kind: 'mention', subjectUri: post })).toEqual({ screen: 'post', uri: post });
+    expect(targetForNotification({ kind: 'chatMessage', subjectUri: '0b6f7c1e-2d1a-4c55-9d1e-3f1f5f0e8a11' }).screen).toBe('chat');
+    expect(targetForNotification({ kind: 'joinRequest', groupDid: G })).toEqual({ screen: 'joinRequests', groupDid: G });
+    const msg = `at:space/${G}/space.dogpark.channel/3kch/${A}/space.dogpark.message/3kmsg`;
+    expect(targetForNotification({ kind: 'mention', subjectUri: msg })).toEqual({
+      screen: 'channel',
+      id: `at:space/${G}/space.dogpark.channel/3kch`,
+    });
+    expect(targetForNotification({ kind: 'mention', subjectUri: 'garbage' })).toEqual({ screen: 'notifications' });
+  });
+
+  test('push paths (apps/api/src/push/payload.ts)', () => {
+    const resolve = (url: string) => {
+      const p = parsePushPath(url);
+      return 'groupHandle' in p ? { handle: p.groupHandle, target: p.target(G) } : p.target;
+    };
+    expect(resolve(`/g/walkers.groups.test/posts/${encodeURIComponent(A)}/3kabc`)).toEqual({ handle: 'walkers.groups.test', target: { screen: 'post', uri: post } });
+    expect(resolve('/g/walkers.groups.test/channels/3kch')).toEqual({ handle: 'walkers.groups.test', target: { screen: 'channel', id: `at:space/${G}/space.dogpark.channel/3kch` } });
+    expect(resolve('/g/walkers.groups.test/events/3kev')).toEqual({
+      handle: 'walkers.groups.test',
+      target: { screen: 'event', uri: `at:space/${G}/space.dogpark.events/self/${G}/space.dogpark.event/3kev` },
+    });
+    expect(resolve('/g/walkers.groups.test/admin/requests')).toEqual({ handle: 'walkers.groups.test', target: { screen: 'joinRequests', groupDid: G } });
+    expect(resolve('/g/walkers.groups.test')).toEqual({ handle: 'walkers.groups.test', target: { screen: 'group', did: G } });
+    expect(resolve('/chats/0b6f7c1e-2d1a-4c55-9d1e-3f1f5f0e8a11')).toEqual({ screen: 'chat', id: '0b6f7c1e-2d1a-4c55-9d1e-3f1f5f0e8a11' });
+    expect(resolve('/chats')).toEqual({ screen: 'notifications' });
+    expect(resolve('/g/x/posts/not-a-did/3k')).toEqual({ handle: 'x', target: { screen: 'group', did: G } });
+    expect(resolve('/%E0%A4%A')).toEqual({ screen: 'notifications' });
+  });
+});
+
+describe('multipart', () => {
+  test('a body Bun parses back into the same fields and file', async () => {
+    const bytes = new Uint8Array(3000).map((_, i) => (i * 7) % 256);
+    const form = multipartPieces({ kind: 'group', id: G }, { field: 'file', name: 'dog "spot".jpg', type: 'image/jpeg', bytes }, newBoundary());
+    const parsed = await new Response(new Blob(form.pieces as BlobPart[]), { headers: { 'content-type': form.contentType } }).formData();
+    expect(parsed.get('kind')).toBe('group');
+    expect(parsed.get('id')).toBe(G);
+    const file = parsed.get('file') as File;
+    expect(file.name).toBe('dog _spot_.jpg');
+    expect(file.type).toBe('image/jpeg');
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+  });
+});
+
+describe('format', () => {
+  test('event times use the event zone', () => {
+    const start = Date.UTC(2026, 11, 13, 18, 0);
+    expect(eventWhen(start, start + 7_200_000, 'America/Los_Angeles')).toBe('Sun, Dec 13 · 10:00 AM – 12:00 PM PST');
+    expect(eventWhen(start, 0, 'America/New_York')).toBe('Sun, Dec 13 · 1:00 PM EST');
+  });
+  test('ago', () => {
+    expect(ago(1_000_000, 1_000_000 + 30_000)).toBe('now');
+    expect(ago(0, 3 * 3600_000)).toBe('3h');
+    expect(agoPhrase(1_000_000, 1_000_000 + 30_000)).toBe('just now');
+    expect(agoPhrase(0, 3 * 3600_000)).toBe('3h ago');
+    expect(agoPhrase(0, 30 * 86_400_000)).toMatch(/^on /);
+  });
+});
+
+describe('theme', () => {
+  test('stylesheet has both palettes and no shadows or gradients', () => {
+    const css = buildStylesheet();
+    expect(css).toContain('.ns-light .btn-primary');
+    expect(css).toContain('.ns-dark .btn-primary');
+    expect(css).not.toMatch(/box-shadow|gradient/);
+  });
+});
+
+describe('qr', () => {
+  test('matrix is square with finder patterns', () => {
+    const m = qrMatrix('DP1.ticket.abc123');
+    expect(m.length).toBeGreaterThanOrEqual(21);
+    expect(m.every((row) => row.length === m.length)).toBe(true);
+    expect(m[0]!.slice(0, 7).every(Boolean)).toBe(true);
+  });
+});
+
+import { activeMentionQuery, insertMention, liveMentions } from './mentions.ts';
+
+describe('mentions', () => {
+  test('detects and inserts', () => {
+    expect(activeMentionQuery('hi @pri')).toBe('pri');
+    expect(activeMentionQuery('hi @')).toBe('');
+    expect(activeMentionQuery('mail a@b')).toBeNull();
+    expect(insertMention('hi @pri', 'priya.dogpark.space')).toBe('hi @priya.dogpark.space ');
+    expect(liveMentions('hey @a.b', [{ handle: 'a.b', did: 'did:plc:a' }, { handle: 'c.d', did: 'did:plc:c' }])).toHaveLength(1);
+  });
+});
+
+describe('wall clock conversion', () => {
+  test('round-trips in a zone other than the device', async () => {
+    const { fromWallClock, toWallClock, offsetMinutes } = await import('./format.ts');
+    const w = { year: 2026, month: 12, day: 13, hour: 13, minute: 30 };
+    const ms = fromWallClock(w, 'America/New_York');
+    expect(new Date(ms).toISOString()).toBe('2026-12-13T18:30:00.000Z');
+    expect(toWallClock(ms, 'America/New_York')).toEqual(w);
+    expect(offsetMinutes(ms, 'America/Los_Angeles')).toBe(-480);
+    // Summer time
+    expect(new Date(fromWallClock({ year: 2026, month: 7, day: 4, hour: 9, minute: 0 }, 'America/Los_Angeles')).toISOString()).toBe('2026-07-04T16:00:00.000Z');
+  });
+});
+
+describe('image fit', () => {
+  test('fits within the box and never enlarges', () => {
+    expect(fitWithin(4032, 3024, 4096)).toEqual({ width: 4032, height: 3024 });
+    expect(fitWithin(800, 600, 4096)).toEqual({ width: 800, height: 600 });
+    expect(fitWithin(6000, 4000, 4096)).toEqual({ width: 4096, height: 2731 });
+    expect(fitWithin(3024, 4032, 320)).toEqual({ width: 240, height: 320 });
+    expect(fitWithin(4032, 3024, 320)).toEqual({ width: 320, height: 240 });
+    expect(() => fitWithin(0, 10, 320)).toThrow();
+  });
+
+  test('subsamples only while both sides stay at or above the target', () => {
+    expect(sampleSizeFor({ width: 4032, height: 3024 }, { width: 4032, height: 3024 })).toBe(1);
+    expect(sampleSizeFor({ width: 4032, height: 3024 }, { width: 320, height: 240 })).toBe(8);
+    expect(sampleSizeFor({ width: 8000, height: 6000 }, { width: 4096, height: 3072 })).toBe(1);
+    expect(sampleSizeFor({ width: 12000, height: 9000 }, { width: 4096, height: 3072 })).toBe(2);
+  });
+});

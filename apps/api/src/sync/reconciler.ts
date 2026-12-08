@@ -1,0 +1,641 @@
+/**
+ * The reconciler: brings the index in line with atproto. It reads each group's state and spaces as
+ * the Dog Park service account and writes what it finds, so records written by other apps, edits,
+ * deletions and role or membership changes made elsewhere reach Dog Park. It runs when the group
+ * host tells us a space changed, and on a slow sweep over every group.
+ *
+ * Records are untrusted: each is checked (`records.ts`), and one that does not hold up is skipped.
+ * A post, comment or channel message whose author may not write in the group's area (their last
+ * location is outside it, or unknown) is not indexed when first seen: the API refuses such writes
+ * too, but a member can write to their own PDS directly.
+ *
+ * The API also writes the index itself, right after it writes atproto, so a pass can be reading a
+ * source while a route changes a row that mirrors it, and what the pass read may be older than
+ * what the index now holds. A pass therefore notes the rows the index held BEFORE it reads their
+ * source, and writes or deletes a row only where what it read differs from that note and the index
+ * still holds the note. A row a route wrote in the meantime is left alone and the pass runs again.
+ * Comparing with the note also means a pass writes what changed, not every row of the group.
+ *
+ * "Still holds the note" has to count a write a route has sent that the index does not show yet,
+ * so for the tables the index keeps in memory the look and the write happen together inside
+ * `index.whenSettled` (`writeIfUntouched`). Posts, comments and channel messages are looked up
+ * with a query instead, and a route's edit sent while that query is out can still be overwritten
+ * by an older edit another app made; the next pass puts it right.
+ */
+
+import {
+  LIMITS,
+  NSID,
+  SELF,
+  spaceUri,
+  type SpaceRef,
+} from '@dogpark/shared';
+import type { ChannelRow, EventRow, GroupInput } from '@dogpark/stdb';
+import type { SpaceRecord } from '../atproto/gateway.ts';
+import type { Deps, Reconciler } from '../context.ts';
+import { areaRefusal } from '../domain/access.ts';
+import { RETIRED_ZIP_COLUMNS, roleInput } from '../domain/groups.ts';
+import {
+  asObj,
+  channelInfoOf,
+  contentOf,
+  eventOf,
+  flairOf,
+  recordTime,
+  recordUriIn,
+  settingsOf,
+} from './records.ts';
+
+export interface ReconcilerOptions {
+  /** Time between sweeps. */
+  sweepIntervalMs?: number;
+  /** Groups reconciled at once during a sweep. */
+  concurrency?: number;
+}
+
+const SWEEP_MS = 5 * 60_000;
+const BACKOFF_MIN_MS = 60_000;
+const BACKOFF_MAX_MS = 60 * 60_000;
+/** How often a pass is run again because a route wrote under it, before the next notice or sweep is left to settle it. */
+const MAX_PASSES = 3;
+
+/** One run of a reconcile. */
+interface Pass {
+  /** A row was left alone because a route wrote it while its source was being read. */
+  raced: boolean;
+}
+
+export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): Reconciler {
+  const { index, gateway, log, now, secrets, media } = deps;
+  const sweepMs = options.sweepIntervalMs ?? SWEEP_MS;
+  const concurrency = options.concurrency ?? 4;
+
+  // ----- One run at a time per key, and one more after it if asked again meanwhile -----------
+
+  const running = new Map<string, { done: Promise<void>; again: boolean }>();
+  const serial = (key: string, fn: () => Promise<void>): Promise<void> => {
+    const current = running.get(key);
+    if (current) {
+      current.again = true;
+      return current.done;
+    }
+    const entry = { done: Promise.resolve(), again: false };
+    entry.done = (async () => {
+      try {
+        do {
+          entry.again = false;
+          await fn();
+        } while (entry.again);
+      } finally {
+        running.delete(key);
+      }
+    })();
+    running.set(key, entry);
+    return entry.done;
+  };
+
+  const collect = async (space: SpaceRef): Promise<SpaceRecord[]> => {
+    const out: SpaceRecord[] = [];
+    for await (const rec of gateway.readSpace(space)) out.push(rec);
+    return out;
+  };
+
+  const takedownsIn = (space: SpaceRef, records: SpaceRecord[]): Set<string> => {
+    const prefix = `${spaceUri(space)}/`;
+    const out = new Set<string>();
+    const at = now();
+    for (const rec of records) {
+      if (rec.ref.repo !== space.authority || rec.ref.collection !== NSID.label) continue;
+      const v = asObj(rec.value);
+      if (!v || v.val !== '!takedown' || v.neg === true || typeof v.uri !== 'string' || !v.uri.startsWith(prefix)) continue;
+      const exp = typeof v.exp === 'string' ? Date.parse(v.exp) : NaN;
+      if (Number.isFinite(exp) && exp <= at) continue;
+      out.add(v.uri);
+    }
+    return out;
+  };
+
+  // ----- Rows noted before a read ------------------------------------------------------------
+
+  /** Whether the pass may write a row it noted as `held`: only if the index still holds just that. */
+  const untouched = (pass: Pass, held: object | undefined, live: object | undefined): boolean => {
+    if (sameRow(held, live)) return true;
+    pass.raced = true;
+    return false;
+  };
+
+  /**
+   * Sends `write` if the index still holds the row as noted. `live` reads the row as it is now.
+   * The look and the send happen at a moment when no other write is on its way, so a write a
+   * route has already sent cannot land underneath this one.
+   */
+  const writeIfUntouched = (pass: Pass, held: object | undefined, live: () => object | undefined, write: () => Promise<void>): Promise<void> =>
+    index.whenSettled(async () => {
+      if (untouched(pass, held, live())) await write();
+    });
+
+  /** The group's own rows as the index holds them now. Copies, taken before a source is read. */
+  const noteGroup = (groupDid: string) => {
+    const group = index.getGroup(groupDid);
+    return {
+      group: group && stripMaintained(group),
+      roles: new Map(index.listRoles(groupDid).map((r) => [r.roleId, { ...r }])),
+      members: new Map(index.listMembers(groupDid).map((m) => [m.memberDid, { ...m }])),
+      channels: new Map(index.listChannels(groupDid).map((c) => [c.id, channelColumns(c)])),
+    };
+  };
+  type Noted = ReturnType<typeof noteGroup>;
+
+  const liveGroup = (groupDid: string) => {
+    const group = index.getGroup(groupDid);
+    return group && stripMaintained(group);
+  };
+  const liveChannel = (id: string) => {
+    const channel = index.getChannel(id);
+    return channel && channelColumns(channel);
+  };
+
+  // ----- Groups ----------------------------------------------------------------------------
+
+  /**
+   * Applies the board's group-authored records (settings and flairs) to the group and role rows.
+   * `noted` is from before `records` were read.
+   */
+  const applyBoardGroupRecords = async (pass: Pass, groupDid: string, records: SpaceRecord[], noted: Pick<Noted, 'group' | 'roles'>) => {
+    const held = noted.group;
+    if (!held) return;
+    let settings = null;
+    const flairs = new Map<string, { color: string; emoji: string }>();
+    for (const rec of records) {
+      if (rec.ref.repo !== groupDid) continue;
+      if (rec.ref.collection === NSID.settings && rec.ref.rkey === SELF) settings = settingsOf(deps, rec.value, groupDid);
+      if (rec.ref.collection === NSID.flair) {
+        const flair = flairOf(rec.value);
+        if (flair) flairs.set(rec.ref.rkey, flair);
+      }
+    }
+    if (settings) {
+      const next: GroupInput = {
+        ...held,
+        listed: settings.listed,
+        ...RETIRED_ZIP_COLUMNS,
+        area: settings.area ? JSON.stringify(settings.area) : '',
+        avatarUrl: settings.avatar ? media.url(settings.avatar.id) : held.avatarUrl,
+        bannerUrl: settings.banner ? media.url(settings.banner.id) : held.bannerUrl,
+      };
+      if (!sameRow(next, held)) await writeIfUntouched(pass, held, () => liveGroup(groupDid), () => index.putGroup({ ...next, updatedAt: now() }));
+    }
+    for (const [roleId, role] of noted.roles) {
+      const flair = flairs.get(roleId) ?? { color: '', emoji: '' };
+      if (flair.color === role.color && flair.emoji === role.emoji) continue;
+      const { id: _id, ...rest } = role;
+      await writeIfUntouched(pass, role, () => index.getRole(groupDid, roleId), () => index.putRole({ ...rest, color: flair.color, emoji: flair.emoji }));
+    }
+  };
+
+  const reconcileGroupPass = async (pass: Pass, groupDid: string) => {
+    const noted = noteGroup(groupDid);
+    const state = await gateway.readGroup(groupDid);
+    if (!state) {
+      if (noted.group) {
+        await writeIfUntouched(pass, noted.group, () => liveGroup(groupDid), () => {
+          log.info('group gone; removing from index', { group: groupDid });
+          return index.deleteGroup(groupDid);
+        });
+      }
+      return;
+    }
+    const at = now();
+
+    // The group row. The board's policy decides who can read; the settings record only repeats it.
+    const fromHost = {
+      handle: state.handle,
+      name: state.displayName,
+      description: state.description,
+      joinPolicy: state.joinPolicy,
+      visibility: state.boardPublic ? 'public' : 'private',
+    };
+    if (!noted.group) {
+      // A group the index did not hold. If it does now, a route is making it: leave its rows to the route.
+      await writeIfUntouched(pass, undefined, () => index.getGroup(groupDid), () =>
+        index.putGroup({ did: groupDid, ...fromHost, avatarUrl: state.avatarUrl, bannerUrl: '', listed: state.boardPublic, ...RETIRED_ZIP_COLUMNS, area: '', createdAt: at, updatedAt: at }),
+      );
+    } else {
+      const held = noted.group;
+      const next = { ...held, ...fromHost, avatarUrl: held.avatarUrl || state.avatarUrl };
+      if (!sameRow(next, held)) await writeIfUntouched(pass, held, () => liveGroup(groupDid), () => index.putGroup({ ...next, updatedAt: at }));
+    }
+
+    // Roles. Flairs are Dog Park's, kept on the board; `roleInput` carries the held ones over.
+    const positions: number[] = [];
+    const roleIds = new Set<string>();
+    for (const role of state.roles) {
+      roleIds.add(role.roleId);
+      const held = noted.roles.get(role.roleId);
+      const next = roleInput(groupDid, role, held, positions);
+      positions.push(next.position);
+      if (held && sameRow({ ...next, id: held.id }, held)) continue;
+      await writeIfUntouched(pass, held, () => index.getRole(groupDid, role.roleId), () => index.putRole(next));
+    }
+    for (const [roleId, held] of noted.roles) {
+      if (!roleIds.has(roleId)) await writeIfUntouched(pass, held, () => index.getRole(groupDid, roleId), () => index.deleteRole(groupDid, roleId));
+    }
+
+    // Members.
+    const memberDids = new Set<string>();
+    for (const member of state.members) {
+      memberDids.add(member.did);
+      const held = noted.members.get(member.did);
+      const next = { groupDid, memberDid: member.did, roles: JSON.stringify(member.roles), joinedAt: member.joinedAt, confirmed: member.confirmed };
+      if (held && sameRow({ ...next, id: held.id }, held)) continue;
+      await writeIfUntouched(pass, held, () => index.getMembership(groupDid, member.did), () => index.putMembership(next));
+    }
+    for (const [did, held] of noted.members) {
+      if (!memberDids.has(did)) await writeIfUntouched(pass, held, () => index.getMembership(groupDid, did), () => index.deleteMembership(groupDid, did));
+    }
+    // Someone now in the group no longer waits to be let in.
+    for (const did of memberDids) {
+      if (index.getJoinRequest(groupDid, did)) await index.deleteJoinRequest(groupDid, did);
+      if (index.getInvite(groupDid, did)) await index.deleteInvite(groupDid, did);
+    }
+
+    // Channels.
+    const channelIds = new Set<string>();
+    for (const channel of state.channels) {
+      const id = spaceUri(channel.space);
+      channelIds.add(id);
+      const held = noted.channels.get(id);
+      const readRoles = JSON.stringify(channel.readRoles);
+      if (held) {
+        if (held.readRoles !== readRoles) await writeIfUntouched(pass, held, () => liveChannel(id), () => index.putChannel({ ...held, readRoles }));
+        continue;
+      }
+      // A channel the index did not hold: its info record names it.
+      let info = null;
+      for await (const rec of gateway.readSpace(channel.space)) {
+        if (rec.ref.repo === groupDid && rec.ref.collection === NSID.channelInfo && rec.ref.rkey === SELF) info = channelInfoOf(rec.value, at);
+      }
+      const named = info;
+      await writeIfUntouched(pass, undefined, () => liveChannel(id), () =>
+        index.putChannel({ id, groupDid, name: named?.name ?? channel.space.skey, description: named?.description ?? '', readRoles, createdAt: named?.createdAt ?? at }),
+      );
+    }
+    for (const [id, held] of noted.channels) {
+      if (!channelIds.has(id)) await writeIfUntouched(pass, held, () => liveChannel(id), () => index.deleteChannel(id));
+    }
+
+    // Settings and flairs, from the board. Noted again: the rows above have just been written.
+    const beforeBoard = noteGroup(groupDid);
+    await applyBoardGroupRecords(pass, groupDid, await collect({ authority: groupDid, type: NSID.boardSpace, skey: SELF }), beforeBoard);
+  };
+
+  // ----- Spaces ----------------------------------------------------------------------------
+
+  const reconcileBoard = async (pass: Pass, space: SpaceRef) => {
+    const groupDid = space.authority;
+    const group = index.getGroup(groupDid);
+    if (!group) return;
+    // The index first, the space second. A post written and indexed while the space is being read
+    // is then absent from what was noted and left alone, instead of being taken for a post whose
+    // record is gone.
+    const indexedPosts = new Map((await index.listPosts(groupDid)).map((p) => [p.uri, p]));
+    const indexedComments = new Map((await index.listComments(groupDid)).map((c) => [c.uri, c]));
+    const noted = noteGroup(groupDid);
+    const records = await collect(space);
+    await applyBoardGroupRecords(pass, groupDid, records, noted);
+    const takedowns = takedownsIn(space, records);
+    const prefix = `${spaceUri(space)}/`;
+    const seen = new Set<string>();
+    const at = now();
+    // Read after the settings above were applied, so a new area counts for this pass.
+    const areaOf = index.getGroup(groupDid) ?? group;
+    // The area applies when a record is first indexed; an area changed later does not unpublish old content.
+    const mayWrite = (author: string) => areaRefusal(index, areaOf, author) === null;
+
+    // Posts first: comments need their post.
+    const posts = new Map<string, { createdAt: number }>();
+    for (const rec of records) {
+      if (rec.ref.collection !== NSID.post || rec.ref.repo === groupDid) continue;
+      const v = asObj(rec.value);
+      if (!v) continue;
+      const content = contentOf(deps, v, LIMITS.postTextMax, rec.ref.repo, groupDid);
+      const createdAt = recordTime(v.createdAt, at);
+      if (!content || createdAt === null) continue;
+      const existing = indexedPosts.get(rec.uri);
+      if (!existing && !mayWrite(rec.ref.repo)) continue;
+      seen.add(rec.uri);
+      posts.set(rec.uri, { createdAt });
+      const hidden = takedowns.has(rec.uri);
+      const { facetList: _f, ...columns } = content;
+      if (!existing) {
+        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt, editedAt: 0, hidden });
+      } else if (existing.text !== columns.text || existing.facets !== columns.facets || existing.media !== columns.media || existing.embed !== columns.embed) {
+        // An edit. If the author made it through Dog Park just now, the route has indexed it already.
+        if (!untouched(pass, contentColumns(existing), contentColumns(await index.getPost(rec.uri)))) continue;
+        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt: existing.createdAt, editedAt: at, hidden });
+      } else if (existing.hidden !== hidden) {
+        await index.setHidden(rec.uri, hidden);
+      }
+    }
+
+    // Comments, parents before replies; a reply whose parent is missing waits for a later round.
+    const pending = records.filter((r) => r.ref.collection === NSID.comment && r.ref.repo !== groupDid);
+    const depthOf = new Map<string, { postUri: string; depth: number }>();
+    for (let round = 0; round < LIMITS.commentDepthMax + 2 && pending.length > 0; round++) {
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const rec = pending[i]!;
+        const v = asObj(rec.value);
+        const postUri = v && recordUriIn(v.post, prefix, NSID.post);
+        const content = v && contentOf(deps, v, LIMITS.commentTextMax, rec.ref.repo, groupDid);
+        const createdAt = v && recordTime(v.createdAt, at);
+        if (!v || !postUri || !content || createdAt === null || createdAt === undefined) {
+          pending.splice(i, 1);
+          continue;
+        }
+        if (!posts.has(postUri) && !indexedPosts.has(postUri)) {
+          pending.splice(i, 1);
+          continue;
+        }
+        let parentUri = '';
+        let depth = 0;
+        if (v.parent !== undefined) {
+          const parent = recordUriIn(v.parent, prefix, NSID.comment);
+          if (!parent) {
+            pending.splice(i, 1);
+            continue;
+          }
+          const known = depthOf.get(parent) ?? indexedComments.get(parent);
+          if (!known) continue; // its parent may come in a later round
+          if (known.postUri !== postUri) {
+            pending.splice(i, 1);
+            continue;
+          }
+          parentUri = parent;
+          depth = Math.min(known.depth + 1, LIMITS.commentDepthMax);
+        }
+        pending.splice(i, 1);
+        const existing = indexedComments.get(rec.uri);
+        if (!existing && !mayWrite(rec.ref.repo)) continue;
+        seen.add(rec.uri);
+        depthOf.set(rec.uri, { postUri, depth });
+        const hidden = takedowns.has(rec.uri);
+        const { facetList: _f, ...columns } = content;
+        if (!existing) {
+          await index.putComment({ uri: rec.uri, postUri, parentUri, groupDid, authorDid: rec.ref.repo, ...columns, depth, createdAt, editedAt: 0, hidden });
+        } else if (existing.text !== columns.text || existing.facets !== columns.facets || existing.media !== columns.media || existing.embed !== columns.embed) {
+          if (!untouched(pass, contentColumns(existing), contentColumns(await index.getComment(rec.uri)))) continue;
+          await index.putComment({ ...existing, ...columns, editedAt: at, hidden });
+        } else if (existing.hidden !== hidden) {
+          await index.setHidden(rec.uri, hidden);
+        }
+      }
+    }
+
+    // What the index held and the space no longer does: records deleted at their author's PDS, or
+    // edited by another app into something Dog Park cannot show.
+    for (const uri of indexedComments.keys()) if (!seen.has(uri)) await index.deleteComment(uri);
+    for (const uri of indexedPosts.keys()) if (!seen.has(uri)) await index.deletePost(uri);
+  };
+
+  const reconcileEvents = async (pass: Pass, space: SpaceRef) => {
+    const groupDid = space.authority;
+    if (!index.getGroup(groupDid)) return;
+    // Noted first, as everywhere: an event made through Dog Park while the space is being read must
+    // not be taken for one whose record is gone, because deleting an event deletes its RSVPs and
+    // tickets, and those exist nowhere else.
+    const noted = new Map(index.listEvents(groupDid).map((e) => [e.uri, eventColumns(e)]));
+    const liveEvent = (uri: string) => {
+      const event = index.getEvent(uri);
+      return event && eventColumns(event);
+    };
+    const records = await collect(space);
+    const at = now();
+    const present = new Set<string>();
+    for (const rec of records) {
+      if (rec.ref.repo !== groupDid || rec.ref.collection !== NSID.event) continue;
+      const columns = eventOf(deps, rec.value, groupDid, at);
+      if (!columns) continue;
+      present.add(rec.uri);
+      const held = noted.get(rec.uri);
+      if (held) {
+        const next = { ...held, ...columns, createdAt: held.createdAt };
+        if (!sameRow(next, held)) await writeIfUntouched(pass, held, () => liveEvent(rec.uri), () => index.putEvent({ ...next, updatedAt: at }));
+      } else {
+        await writeIfUntouched(pass, undefined, () => liveEvent(rec.uri), () =>
+          index.putEvent({ uri: rec.uri, groupDid, ...columns, shareToken: secrets.randomToken(18), createdBy: '', updatedAt: at }),
+        );
+      }
+    }
+    for (const [uri, held] of noted) {
+      if (!present.has(uri)) await writeIfUntouched(pass, held, () => liveEvent(uri), () => index.deleteEvent(uri));
+    }
+  };
+
+  const reconcileChannel = async (pass: Pass, space: SpaceRef) => {
+    const groupDid = space.authority;
+    if (!index.getGroup(groupDid)) return;
+    const channelId = spaceUri(space);
+    const mayWrite = (author: string) => {
+      const group = index.getGroup(groupDid);
+      return !group || areaRefusal(index, group, author) === null;
+    };
+    if (!index.getChannel(channelId)) {
+      // A channel the index does not know yet: the group's state names who may read it.
+      await reconcileGroupPass(pass, groupDid);
+      if (!index.getChannel(channelId)) return;
+    }
+    // The index before the space, for the reason given in `reconcileBoard`.
+    const indexed = new Map((await index.listChannelMessages(channelId)).map((m) => [m.uri, m]));
+    const held = liveChannel(channelId);
+    const records = await collect(space);
+    const at = now();
+    for (const rec of records) {
+      if (rec.ref.repo === groupDid && rec.ref.collection === NSID.channelInfo && rec.ref.rkey === SELF) {
+        const info = channelInfoOf(rec.value, at);
+        if (info && held && (held.name !== info.name || held.description !== info.description)) {
+          await writeIfUntouched(pass, held, () => liveChannel(channelId), () => index.putChannel({ ...held, name: info.name, description: info.description }));
+        }
+      }
+    }
+    const takedowns = takedownsIn(space, records);
+    const prefix = `${channelId}/`;
+    const seen = new Set<string>();
+    const messages = records
+      .filter((r) => r.ref.collection === NSID.message && r.ref.repo !== groupDid)
+      .map((r) => ({ rec: r, v: asObj(r.value) }))
+      .sort((x, y) => (recordTime(x.v?.createdAt, at) ?? 0) - (recordTime(y.v?.createdAt, at) ?? 0));
+    for (const { rec, v } of messages) {
+      if (!v) continue;
+      const content = contentOf(deps, v, LIMITS.messageTextMax, rec.ref.repo, groupDid);
+      const createdAt = recordTime(v.createdAt, at);
+      if (!content || createdAt === null) continue;
+      const existing = indexed.get(rec.uri);
+      // As on the board: the area is checked only when a message is first indexed.
+      if (!existing && !mayWrite(rec.ref.repo)) continue;
+      seen.add(rec.uri);
+      const replyTo = (v.replyTo !== undefined && recordUriIn(v.replyTo, prefix, NSID.message)) || '';
+      const hidden = takedowns.has(rec.uri);
+      const { facetList: _f, ...columns } = content;
+      if (!existing) {
+        await index.putChannelMessage({ uri: rec.uri, channelId, groupDid, authorDid: rec.ref.repo, ...columns, replyTo, createdAt, editedAt: 0, hidden });
+      } else if (existing.text !== columns.text || existing.facets !== columns.facets || existing.media !== columns.media || existing.embed !== columns.embed) {
+        if (!untouched(pass, contentColumns(existing), contentColumns(await index.getChannelMessage(rec.uri)))) continue;
+        const { seq: _s, ...rest } = existing;
+        await index.putChannelMessage({ ...rest, ...columns, editedAt: at, hidden });
+      } else if (existing.hidden !== hidden) {
+        await index.setHidden(rec.uri, hidden);
+      }
+    }
+    for (const uri of indexed.keys()) if (!seen.has(uri)) await index.deleteChannelMessage(uri);
+  };
+
+  const reconcileSpacePass = async (pass: Pass, space: SpaceRef) => {
+    if (!index.getGroup(space.authority)) await reconcileGroupPass(pass, space.authority);
+    switch (space.type) {
+      case NSID.boardSpace:
+        if (space.skey === SELF) await reconcileBoard(pass, space);
+        return;
+      case NSID.eventsSpace:
+        if (space.skey === SELF) await reconcileEvents(pass, space);
+        return;
+      case NSID.channelSpace:
+        await reconcileChannel(pass, space);
+        return;
+      case NSID.atgrpMembers:
+      case NSID.atgrpMeta:
+        await reconcileGroupPass(pass, space.authority);
+        return;
+      default:
+        return;
+    }
+  };
+
+  /** Runs a pass, and again while it had to leave a row to a route that wrote under it. */
+  const settle = async (run: (pass: Pass) => Promise<void>) => {
+    for (let attempt = 0; attempt < MAX_PASSES; attempt++) {
+      const pass: Pass = { raced: false };
+      await run(pass);
+      if (!pass.raced) return;
+    }
+  };
+
+  // ----- The sweep -------------------------------------------------------------------------
+
+  const failures = new Map<string, { count: number; nextAt: number }>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = true;
+  let sweeping = false;
+
+  const spacesOf = (groupDid: string): SpaceRef[] => [
+    { authority: groupDid, type: NSID.boardSpace, skey: SELF },
+    { authority: groupDid, type: NSID.eventsSpace, skey: SELF },
+    ...index.listChannels(groupDid).map((ch) => {
+      const skey = ch.id.slice(ch.id.lastIndexOf('/') + 1);
+      return { authority: groupDid, type: NSID.channelSpace, skey };
+    }),
+  ];
+
+  const sweepGroup = async (groupDid: string) => {
+    const failure = failures.get(groupDid);
+    if (failure && failure.nextAt > now()) return;
+    try {
+      await reconciler.reconcileGroup(groupDid);
+      if (!index.getGroup(groupDid)) return;
+      const spaces = spacesOf(groupDid);
+      for (const space of spaces) await reconciler.reconcileSpace(space);
+      // Each credential renews our notification registration; it lapses with the credential.
+      for (const space of [...spaces, { authority: groupDid, type: NSID.atgrpMembers, skey: SELF }, { authority: groupDid, type: NSID.atgrpMeta, skey: SELF }]) {
+        await gateway.watchSpace(space).catch((e: unknown) => log.info('watch failed', { space: spaceUri(space), error: errorText(e) }));
+      }
+      failures.delete(groupDid);
+    } catch (e) {
+      const count = (failure?.count ?? 0) + 1;
+      const wait = Math.min(BACKOFF_MIN_MS * 2 ** (count - 1), BACKOFF_MAX_MS);
+      failures.set(groupDid, { count, nextAt: now() + wait * (0.5 + Math.random() / 2) });
+      log.warn('group reconcile failed', { group: groupDid, attempt: count, error: errorText(e) });
+    }
+  };
+
+  const sweep = async () => {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const groups = new Set(await gateway.listServiceGroups());
+      // Groups the index knows but the service account is no longer in are checked too, and dropped.
+      for (const g of index.allGroups()) groups.add(g.did);
+      const queue = [...groups];
+      const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+        for (let next = queue.shift(); next !== undefined && !stopped; next = queue.shift()) await sweepGroup(next);
+      });
+      await Promise.all(workers);
+    } catch (e) {
+      log.warn('sweep failed', { error: errorText(e) });
+    } finally {
+      sweeping = false;
+    }
+  };
+
+  const schedule = (delay: number) => {
+    if (stopped) return;
+    timer = setTimeout(async () => {
+      await sweep();
+      schedule(sweepMs);
+    }, delay);
+  };
+
+  const reconciler: Reconciler = {
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      schedule(5_000);
+    },
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    },
+    reconcileGroup(groupDid) {
+      return serial(`group ${groupDid}`, () => settle((pass) => reconcileGroupPass(pass, groupDid)));
+    },
+    reconcileSpace(space) {
+      return serial(`space ${spaceUri(space)}`, () => settle((pass) => reconcileSpacePass(pass, space)));
+    },
+  };
+  return reconciler;
+}
+
+// The columns the module maintains itself (counts and sequence numbers) change without anyone
+// writing the row, so rows are noted and compared without them.
+
+function stripMaintained<T extends { memberCount: number; postSeq: number }>(row: T): Omit<T, 'memberCount' | 'postSeq'> {
+  const { memberCount: _m, postSeq: _p, ...rest } = row;
+  return rest;
+}
+
+function channelColumns(row: ChannelRow): Omit<ChannelRow, 'messageSeq' | 'lastMessageAt'> {
+  const { messageSeq: _s, lastMessageAt: _l, ...rest } = row;
+  return rest;
+}
+
+function eventColumns(row: EventRow): Omit<EventRow, 'goingCount'> {
+  const { goingCount: _g, ...rest } = row;
+  return rest;
+}
+
+/** What an edit changes in a post, comment or channel message. */
+function contentColumns<T extends { text: string; facets: string; media: string; embed: string; editedAt: number }>(row: T | undefined) {
+  return row && { text: row.text, facets: row.facets, media: row.media, embed: row.embed, editedAt: row.editedAt };
+}
+
+/** Whether two rows hold the same values. Rows are flat: strings, numbers and booleans. */
+function sameRow(a: object | undefined, b: object | undefined): boolean {
+  if (!a || !b) return a === b;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+}
+

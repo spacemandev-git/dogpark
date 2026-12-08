@@ -1,0 +1,24 @@
+<!-- Create a channel. -->
+<script lang="ts">
+  import { hasPower } from '@dogpark/shared';
+  import ChannelEditorScreen from '#lib/screens/ChannelEditorScreen.svelte';
+  import NoPermission from '#lib/screens/admin/NoPermission.svelte';
+  import type { PageProps } from './$types';
+  import GroupGate from '../../GroupGate.svelte';
+  import { channelEditorData } from '../data.svelte.ts';
+
+  let { params }: PageProps = $props();
+</script>
+
+<svelte:head><title>New channel · Dog Park</title></svelte:head>
+<GroupGate handle={params.handle}>
+  {#snippet children({ did, view })}
+    {#if !hasPower(view.powers, 'manageChannels')}<NoPermission power="manageChannels" />
+    {:else}
+      {#key did}
+        {@const editor = channelEditorData(did, () => view.group.handle)}
+        <ChannelEditorScreen {view} {...editor} />
+      {/key}
+    {/if}
+  {/snippet}
+</GroupGate>

@@ -1,0 +1,108 @@
+# dogpark-pds: Dog Park's own atproto PDS at pds.dogpark.space. People who sign up on Dog Park get
+# an account here with a handle under .dogpark.space (alice.dogpark.space), so the PDS also answers
+# for the wildcard *.dogpark.space; groups., db., www. and the apex have their own DNS records.
+# Deploy from the repo root: fly deploy infra/pds --config infra/pds/fly.toml --ha=false
+#
+# Secrets (scripts/deploy.ts sets them from infra/.secrets.env):
+#   PDS_JWT_SECRET, PDS_ADMIN_PASSWORD, PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX,
+#   PDS_EMAIL_SMTP_URL, and optionally PDS_HCAPTCHA_SITE_KEY / _SECRET_KEY / _TOKEN_SALT.
+#
+# One machine: the PDS keeps its accounts and repos in SQLite files on its one volume.
+
+app = "dogpark-pds"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PDS_HOSTNAME = "pds.dogpark.space"
+  # Handles are made under the apex, not under the PDS's own hostname.
+  PDS_SERVICE_HANDLE_DOMAINS = ".dogpark.space"
+  PDS_PORT = "3000"
+
+  # Everything on the volume: account, sequencer and DID-cache databases, each account's repo, and
+  # the blobs. Blobs stay on the volume rather than in Tigris: the only blobs here are avatars and
+  # banners (Dog Park's media goes to its own bucket through the API), they are small, and on the
+  # volume they are covered by the same snapshots and the same backup as the repos that point at
+  # them, with no second set of bucket credentials on this machine.
+  PDS_DATA_DIRECTORY = "/pds"
+  PDS_BLOBSTORE_DISK_LOCATION = "/pds/blocks"
+  PDS_BLOBSTORE_DISK_TMP_LOCATION = "/pds/temp"
+  # 5 MiB: avatars and banners (1 MB each in app.bsky.actor.profile) with room to spare, and the
+  # 2 MB images of Bluesky posts for people who use this account elsewhere. Not video.
+  PDS_BLOB_UPLOAD_LIMIT = "5242880"
+
+  PDS_DID_PLC_URL = "https://plc.directory"
+  PDS_BSKY_APP_VIEW_URL = "https://api.bsky.app"
+  PDS_BSKY_APP_VIEW_DID = "did:web:api.bsky.app"
+  PDS_REPORT_SERVICE_URL = "https://mod.bsky.app"
+  PDS_REPORT_SERVICE_DID = "did:plc:ar7c4by46qjdydhdevvrndac"
+  PDS_CRAWLERS = "https://bsky.network"
+
+  # Anyone may sign up: Dog Park sends new people here with prompt=create.
+  PDS_INVITE_REQUIRED = "false"
+  PDS_RATE_LIMITS_ENABLED = "true"
+
+  # Email verification and password reset. The SMTP URL is a secret.
+  PDS_EMAIL_FROM_ADDRESS = "noreply@dogpark.space"
+  PDS_CONTACT_EMAIL_ADDRESS = "hello@dogpark.space"
+
+  # Dog Park's confidential OAuth client, shown as trusted on the consent screen.
+  PDS_OAUTH_TRUSTED_CLIENTS = "https://dogpark.space/oauth/client-metadata.json"
+
+  # Branding of the sign-up, sign-in and consent pages (pds README, "Customizing the appearance").
+  # Colours from packages/shared/src/theme.ts (light palette): primaryStrong, danger, warning,
+  # success, and the focus violet for informational notices.
+  PDS_SERVICE_NAME = "Dog Park"
+  PDS_HOME_URL = "https://dogpark.space"
+  PDS_PRIMARY_COLOR = "#2F8F65"
+  PDS_ERROR_COLOR = "#C8455C"
+  PDS_WARNING_COLOR = "#A8770B"
+  PDS_SUCCESS_COLOR = "#2F8F65"
+  PDS_INFO_COLOR = "#8E6FD1"
+  # PDS_LOGO_URL, PDS_PRIVACY_POLICY_URL, PDS_TERMS_OF_SERVICE_URL, PDS_SUPPORT_URL and the
+  # background images are left unset until those files and pages exist on dogpark.space (https only).
+
+  # Already the image's default; kept explicit because the migration runs at boot.
+  PDS_SPACES_MIGRATION_JITTER_WINDOW_MS = "0"
+  LOG_ENABLED = "true"
+
+[deploy]
+  strategy = "rolling"
+  max_unavailable = 1
+
+[[mounts]]
+  source = "pds_data"
+  destination = "/pds"
+  initial_size = "5gb"
+  snapshot_retention = 30
+  scheduled_snapshots = true
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Handle resolution, OAuth and relays' firehose connections arrive at any time.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 500
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/xrpc/_health"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

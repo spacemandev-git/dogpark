@@ -1,0 +1,32 @@
+{
+  "name": "dogpark",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.3.14",
+  "workspaces": [
+    "packages/*",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:api": "bun run --cwd apps/api dev",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build": "bun run build:web && bun run build:api",
+    "build:web": "bun run --cwd apps/web build",
+    "build:api": "bun run --cwd apps/api build",
+    "test": "bun run test:unit",
+    "test:unit": "bun test packages apps/api",
+    "typecheck": "bun run --filter '*' typecheck && tsc -p scripts/tsconfig.json",
+    "smoke": "bun run scripts/smoke.ts",
+    "stdb:publish": "bun run scripts/stdb.ts publish",
+    "stdb:generate": "bun run scripts/stdb.ts generate",
+    "lexicons:publish": "bun run scripts/publish-lexicons.ts",
+    "secrets:generate": "bun run scripts/generate-secrets.ts",
+    "deploy": "bun run scripts/deploy.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "typescript": "~5.9.3"
+  }
+}

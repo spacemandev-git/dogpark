@@ -1,0 +1,370 @@
+/**
+ * Posts and comments on a group's board, and channels with their messages. Each write goes to the
+ * author's own repo through the gateway first, then to the index, then notifications go out.
+ * A record's group is always its URI's authority; a URI from a client is used only after the index
+ * confirms the record exists.
+ */
+
+import {
+  LIMITS,
+  NSID,
+  parseRecordUri,
+  parseSpaceUri,
+  SELF,
+  spaceUri,
+  tid,
+  isRoleId,
+  type ChannelInfoRecord,
+  type CommentRecord,
+  type MessageRecord,
+  type NotificationKind,
+  type PostRecord,
+  type SpaceRecordRef,
+  type SpaceRef,
+} from '@dogpark/shared';
+import type { ChannelRow, CommentRow, GroupRow, NotificationInput, PostRow } from '@dogpark/stdb';
+import { Hono } from 'hono';
+import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
+import { ApiError, forbidden, invalid, notFound } from '../errors.ts';
+import { areaRefusal, canUseChannel, isMember, requireGroup, requireMember, requirePower } from '../domain/access.ts';
+import { contentColumns, contentRecordFields, dropMedia, excerpt, readContent, type Content } from '../domain/content.ts';
+import { readJson, readQuery, type Fields } from '../http/validate.ts';
+
+const BOARD = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.boardSpace, skey: SELF });
+
+/** Parses a record URI from a client and checks it names the expected kind of record. */
+export function readRecordUri(value: string, collection: string, spaceType: string): SpaceRecordRef {
+  const ref = parseRecordUri(value);
+  if (!ref || ref.collection !== collection || ref.type !== spaceType) throw notFound('That item');
+  return ref;
+}
+
+export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
+  const { index, gateway, now } = deps;
+  const app = new Hono<AppEnv>();
+
+  /** Notifications for one write: each person once, the most specific reason winning. */
+  const notifyFor = async (
+    base: Omit<NotificationInput, 'recipientDid' | 'kind'>,
+    targets: { did: string | undefined; kind: NotificationKind }[],
+  ) => {
+    const seen = new Set<string>();
+    const items: NotificationInput[] = [];
+    for (const target of targets) {
+      if (!target.did || seen.has(target.did) || target.did === base.actorDid) continue;
+      seen.add(target.did);
+      items.push({ ...base, recipientDid: target.did, kind: target.kind });
+    }
+    if (items.length > 0) await index.notify(items);
+  };
+
+  /** Who a mention on a group's board may name: anyone signed in for a public group, members otherwise. */
+  const boardReader = (group: GroupRow) => (did: string) =>
+    group.visibility === 'public' ? index.getUser(did) !== undefined : isMember(index, group.did, did);
+
+  const postRow = async (uri: string): Promise<PostRow> => {
+    readRecordUri(uri, NSID.post, NSID.boardSpace);
+    const row = await index.getPost(uri);
+    if (!row) throw notFound('That post');
+    return row;
+  };
+
+  const commentRow = async (uri: string): Promise<CommentRow> => {
+    readRecordUri(uri, NSID.comment, NSID.boardSpace);
+    const row = await index.getComment(uri);
+    if (!row) throw notFound('That comment');
+    return row;
+  };
+
+  const requireAuthor = (ref: SpaceRecordRef, authorDid: string, actor: string) => {
+    if (ref.repo !== actor || authorDid !== actor) throw forbidden('Only the author can change this.');
+  };
+
+  /**
+   * New posts, comments and channel messages are refused outside the group's area. Edits and
+   * deletions are not: someone who has moved away still owns what they wrote.
+   */
+  const checkArea = (group: GroupRow, did: string) => {
+    const message = areaRefusal(index, group, did);
+    if (message) throw new ApiError('OutsideArea', message);
+  };
+
+  // ----- Posts ----------------------------------------------------------------------------------
+
+  const postContent = (body: Fields, group: GroupRow, actor: string): Content =>
+    readContent(deps, body, { textMax: LIMITS.postTextMax, ownerDid: actor, groupDid: group.did, canMention: boardReader(group) });
+
+  app.post('/api/posts', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const group = requireGroup(index, body.did('groupDid'));
+    requireMember(index, group.did, actor);
+    checkArea(group, actor);
+    const content = postContent(body, group, actor);
+    const at = now();
+    const record: PostRecord = { $type: NSID.post, ...contentRecordFields(content), createdAt: new Date(at).toISOString() };
+    const written = await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: tid(at), record: { ...record } });
+    await index.putPost({ uri: written.uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: at, editedAt: 0, hidden: false });
+    await notifyFor(
+      { actorDid: actor, groupDid: group.did, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at },
+      content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+    );
+    return c.json({ uri: written.uri });
+  });
+
+  app.patch('/api/posts', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const uri = body.string('uri', { max: 1024 });
+    const row = await postRow(uri);
+    const ref = parseRecordUri(uri)!;
+    requireAuthor(ref, row.authorDid, actor);
+    const group = requireGroup(index, ref.authority);
+    requireMember(index, group.did, actor);
+    const content = postContent(body, group, actor);
+    const before = new Set(JSON.parse(row.facets || '[]').flatMap((f: { features?: { did?: string }[] }) => (f.features ?? []).map((x) => x.did)));
+    const record: PostRecord = { $type: NSID.post, ...contentRecordFields(content), createdAt: new Date(row.createdAt).toISOString() };
+    await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: ref.rkey, record: { ...record } });
+    const at = now();
+    await index.putPost({ uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: row.createdAt, editedAt: at, hidden: row.hidden });
+    await dropMedia(deps, actor, group.did, row.media, content.media);
+    await notifyFor(
+      { actorDid: actor, groupDid: group.did, subjectUri: uri, preview: excerpt(content.text), createdAt: at },
+      content.mentions.filter((did) => !before.has(did)).map((did) => ({ did, kind: 'mention' as const })),
+    );
+    return c.json({ ok: true as const });
+  });
+
+  app.delete('/api/posts', auth.requireOnboarded, async (c) => {
+    const uri = readQuery(c).string('uri', { max: 1024 });
+    const actor = c.var.viewer.did;
+    const row = await postRow(uri);
+    const ref = parseRecordUri(uri)!;
+    requireAuthor(ref, row.authorDid, actor);
+    await gateway.deleteRecord({ actor, ref });
+    await index.deletePost(uri);
+    // The post's own files go with it. Comments under it leave the index, but their records and
+    // files are their authors', who did not delete them.
+    await dropMedia(deps, actor, row.groupDid, row.media);
+    return c.json({ ok: true as const });
+  });
+
+  // ----- Comments -------------------------------------------------------------------------------
+
+  app.post('/api/comments', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const postUri = body.string('postUri', { max: 1024 });
+    const post = await postRow(postUri);
+    const group = requireGroup(index, parseRecordUri(postUri)!.authority);
+    if (post.groupDid !== group.did) throw notFound('That post');
+    requireMember(index, group.did, actor);
+    if (post.hidden) throw forbidden('This post has been hidden by the moderators.');
+    checkArea(group, actor);
+
+    // Replies nest at most `commentDepthMax` levels; a reply deeper than that attaches to the
+    // deepest ancestor that still has room.
+    let parent: CommentRow | undefined;
+    const parentUri = body.optString('parentUri', { max: 1024 });
+    if (parentUri) {
+      parent = await commentRow(parentUri);
+      if (parent.postUri !== postUri) throw invalid('That reply belongs to a different post.');
+      while (parent && parent.depth >= LIMITS.commentDepthMax - 1) {
+        parent = parent.parentUri ? await index.getComment(parent.parentUri) : undefined;
+      }
+    }
+    const depth = parent ? parent.depth + 1 : 0;
+
+    const content = readContent(deps, body, { textMax: LIMITS.commentTextMax, ownerDid: actor, groupDid: group.did, canMention: boardReader(group) });
+    const at = now();
+    const record: CommentRecord = {
+      $type: NSID.comment,
+      ...contentRecordFields(content),
+      post: postUri,
+      ...(parent ? { parent: parent.uri } : {}),
+      createdAt: new Date(at).toISOString(),
+    };
+    const written = await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.comment, rkey: tid(at), record: { ...record } });
+    await index.putComment({
+      uri: written.uri,
+      postUri,
+      parentUri: parent?.uri ?? '',
+      groupDid: group.did,
+      authorDid: actor,
+      ...contentColumns(content),
+      depth,
+      createdAt: at,
+      editedAt: 0,
+      hidden: false,
+    });
+    // The comment's own URI says nothing of its post, and a client cannot look one comment up.
+    await notifyFor({ actorDid: actor, groupDid: group.did, subjectUri: written.uri, postUri, preview: excerpt(content.text), createdAt: at }, [
+      { did: parent?.authorDid, kind: 'reply' },
+      { did: post.authorDid, kind: 'comment' },
+      ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+    ]);
+    return c.json({ uri: written.uri });
+  });
+
+  app.patch('/api/comments', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const uri = body.string('uri', { max: 1024 });
+    const row = await commentRow(uri);
+    const ref = parseRecordUri(uri)!;
+    requireAuthor(ref, row.authorDid, actor);
+    const group = requireGroup(index, ref.authority);
+    requireMember(index, group.did, actor);
+    const content = readContent(deps, body, { textMax: LIMITS.commentTextMax, ownerDid: actor, groupDid: group.did, canMention: boardReader(group) });
+    const record: CommentRecord = {
+      $type: NSID.comment,
+      ...contentRecordFields(content),
+      post: row.postUri,
+      ...(row.parentUri ? { parent: row.parentUri } : {}),
+      createdAt: new Date(row.createdAt).toISOString(),
+    };
+    await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.comment, rkey: ref.rkey, record: { ...record } });
+    await index.putComment({ ...row, ...contentColumns(content), editedAt: now() });
+    await dropMedia(deps, actor, group.did, row.media, content.media);
+    return c.json({ ok: true as const });
+  });
+
+  app.delete('/api/comments', auth.requireOnboarded, async (c) => {
+    const uri = readQuery(c).string('uri', { max: 1024 });
+    const actor = c.var.viewer.did;
+    const row = await commentRow(uri);
+    const ref = parseRecordUri(uri)!;
+    requireAuthor(ref, row.authorDid, actor);
+    await gateway.deleteRecord({ actor, ref });
+    await index.deleteComment(uri);
+    await dropMedia(deps, actor, row.groupDid, row.media);
+    return c.json({ ok: true as const });
+  });
+
+  // ----- Channels -------------------------------------------------------------------------------
+
+  const channelRow = (channelId: string): { channel: ChannelRow; space: SpaceRef } => {
+    const space = parseSpaceUri(channelId);
+    if (!space || 'rkey' in space || space.type !== NSID.channelSpace) throw notFound('That channel');
+    const channel = index.getChannel(spaceUri(space));
+    if (!channel || channel.groupDid !== space.authority) throw notFound('That channel');
+    return { channel, space };
+  };
+
+  const readRolesOf = (body: Fields, groupDid: string): string[] | undefined => {
+    const roles = body.optStringArray('readRoles', { maxItems: 50, maxLength: 64 });
+    for (const roleId of roles ?? []) {
+      if (!isRoleId(roleId) || !index.getRole(groupDid, roleId)) throw invalid(`There is no role "${roleId}" in this group.`);
+    }
+    return roles;
+  };
+
+  app.post('/api/channels', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const group = requireGroup(index, body.did('groupDid'));
+    requirePower(index, group.did, actor, 'manageChannels');
+    const name = body.string('name', { max: LIMITS.channelNameMax });
+    const description = body.optString('description', { max: LIMITS.groupDescriptionMax }) ?? '';
+    const readRoles = readRolesOf(body, group.did) ?? [];
+    const at = now();
+    const info: ChannelInfoRecord = { $type: NSID.channelInfo, name, ...(description ? { description } : {}), createdAt: new Date(at).toISOString() };
+    const space = await gateway.createChannel({ actor, groupDid: group.did, skey: tid(at), info, readRoles });
+    const channelId = spaceUri(space);
+    await index.putChannel({ id: channelId, groupDid: group.did, name, description, readRoles: JSON.stringify(readRoles), createdAt: at });
+    return c.json({ channelId });
+  });
+
+  app.patch('/api/channels', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const { channel, space } = channelRow(body.string('channelId', { max: 1024 }));
+    requirePower(index, channel.groupDid, actor, 'manageChannels');
+    const name = body.optString('name', { max: LIMITS.channelNameMax, min: 1 });
+    const description = body.has('description') ? (body.optString('description', { max: LIMITS.groupDescriptionMax }) ?? '') : undefined;
+    const readRoles = readRolesOf(body, channel.groupDid);
+    const next = {
+      name: name ?? channel.name,
+      description: description ?? channel.description,
+    };
+    const infoChanged = name !== undefined || description !== undefined;
+    const info: ChannelInfoRecord = {
+      $type: NSID.channelInfo,
+      name: next.name,
+      ...(next.description ? { description: next.description } : {}),
+      createdAt: new Date(channel.createdAt).toISOString(),
+    };
+    await gateway.updateChannel({ actor, space, ...(infoChanged ? { info } : {}), ...(readRoles ? { readRoles } : {}) });
+    const { messageSeq: _s, lastMessageAt: _l, ...input } = channel;
+    await index.putChannel({ ...input, ...next, ...(readRoles ? { readRoles: JSON.stringify(readRoles) } : {}) });
+    return c.json({ ok: true as const });
+  });
+
+  app.delete('/api/channels', auth.requireOnboarded, async (c) => {
+    const actor = c.var.viewer.did;
+    const { channel, space } = channelRow(readQuery(c).string('channelId', { max: 1024 }));
+    requirePower(index, channel.groupDid, actor, 'manageChannels');
+    // Listed first: deleting the channel deletes its messages, and with them the names of their files.
+    const messages = await index.listChannelMessages(channel.id);
+    await gateway.deleteChannel({ actor, space });
+    await index.deleteChannel(channel.id);
+    for (const message of messages) await dropMedia(deps, message.authorDid, message.groupDid, message.media);
+    return c.json({ ok: true as const });
+  });
+
+  app.post('/api/channels/messages', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const { channel, space } = channelRow(body.string('channelId', { max: 1024 }));
+    if (!canUseChannel(index, channel, actor)) throw forbidden('You cannot post in that channel.');
+    checkArea(requireGroup(index, channel.groupDid), actor);
+    const replyTo = body.optString('replyTo', { max: 1024 });
+    let replyAuthor: string | undefined;
+    if (replyTo) {
+      readRecordUri(replyTo, NSID.message, NSID.channelSpace);
+      const original = await index.getChannelMessage(replyTo);
+      if (!original || original.channelId !== channel.id) throw invalid('That reply points at a message in another channel.');
+      replyAuthor = original.authorDid;
+    }
+    const content = readContent(deps, body, {
+      textMax: LIMITS.messageTextMax,
+      ownerDid: actor,
+      groupDid: channel.groupDid,
+      canMention: (did) => canUseChannel(index, channel, did),
+    });
+    const at = now();
+    const record: MessageRecord = { $type: NSID.message, ...contentRecordFields(content), ...(replyTo ? { replyTo } : {}), createdAt: new Date(at).toISOString() };
+    const written = await gateway.putRecord({ actor, space, collection: NSID.message, rkey: tid(at), record: { ...record } });
+    await index.putChannelMessage({
+      uri: written.uri,
+      channelId: channel.id,
+      groupDid: channel.groupDid,
+      authorDid: actor,
+      ...contentColumns(content),
+      replyTo: replyTo ?? '',
+      createdAt: at,
+      editedAt: 0,
+      hidden: false,
+    });
+    await notifyFor({ actorDid: actor, groupDid: channel.groupDid, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at }, [
+      { did: replyAuthor, kind: 'reply' },
+      ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+    ]);
+    return c.json({ uri: written.uri });
+  });
+
+  app.delete('/api/channels/messages', auth.requireOnboarded, async (c) => {
+    const uri = readQuery(c).string('uri', { max: 1024 });
+    const actor = c.var.viewer.did;
+    const ref = readRecordUri(uri, NSID.message, NSID.channelSpace);
+    const row = await index.getChannelMessage(uri);
+    if (!row) throw notFound('That message');
+    requireAuthor(ref, row.authorDid, actor);
+    await gateway.deleteRecord({ actor, ref });
+    await index.deleteChannelMessage(uri);
+    await dropMedia(deps, actor, row.groupDid, row.media);
+    return c.json({ ok: true as const });
+  });
+
+  return app;
+}

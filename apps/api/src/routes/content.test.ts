@@ -1,0 +1,290 @@
+/** Tests for posts, the posting area, attachments, mentions, comment threading, channels and moderation. */
+
+import { describe, expect, test } from 'bun:test';
+import { areaDecisionMessage, LIMITS, NSID, utf8Length } from '@dogpark/shared';
+import { createHarness } from '../testing/harness.ts';
+
+/** The Mission, San Francisco; Oakland is about 13 km from it. */
+const MISSION = { latitude: 37.76, longitude: -122.42 };
+const OAKLAND = { latitude: 37.8, longitude: -122.27 };
+
+async function setup(visibility: 'public' | 'private' = 'public') {
+  const h = await createHarness();
+  const owner = await h.user('owner');
+  const member = await h.user('member', { location: OAKLAND });
+  const outsider = await h.user('outsider');
+  const groupDid = await h.group(owner, { visibility });
+  await h.join(member, groupDid);
+  return { h, owner, member, outsider, groupDid };
+}
+
+const mention = (text: string, handleWithAt: string, did: string) => {
+  const start = text.indexOf(handleWithAt);
+  const byteStart = utf8Length(text.slice(0, start));
+  return { index: { byteStart, byteEnd: byteStart + utf8Length(handleWithAt) }, features: [{ $type: NSID.mention, did }] };
+};
+
+describe('posts', () => {
+  test('members post; outsiders and non-authors cannot', async () => {
+    const { h, member, outsider, groupDid, owner } = await setup();
+    const created = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Anyone at Holly Park today?' } });
+    expect(created.status).toBe(200);
+    const uri = created.body.uri as string;
+    expect(uri).toStartWith(`at:space/${groupDid}/${NSID.boardSpace}/self/${member.did}/${NSID.post}/`);
+    expect((await h.index.getPost(uri))?.text).toBe('Anyone at Holly Park today?');
+    expect((await h.request('POST', '/api/posts', { token: outsider.token, body: { groupDid, text: 'hi' } })).status).toBe(403);
+    expect((await h.request('PATCH', '/api/posts', { token: owner.token, body: { uri, text: 'edited by someone else' } })).status).toBe(403);
+    expect((await h.request('DELETE', '/api/posts', { token: owner.token, query: { uri } })).status).toBe(403);
+    expect((await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: '   ' } })).status).toBe(400);
+    expect((await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'x'.repeat(LIMITS.postTextMax + 1) } })).status).toBe(400);
+    const edit = await h.request('PATCH', '/api/posts', { token: member.token, body: { uri, text: 'Holly Park at 5?' } });
+    expect(edit.status).toBe(200);
+    expect((await h.index.getPost(uri))).toMatchObject({ text: 'Holly Park at 5?', editedAt: h.clock.now });
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri } })).status).toBe(200);
+    expect(await h.index.getPost(uri)).toBeUndefined();
+  });
+
+  test('a made-up URI is not trusted', async () => {
+    const { h, member, groupDid } = await setup();
+    const fake = `at:space/${groupDid}/${NSID.boardSpace}/self/${member.did}/${NSID.post}/3kabcdefghijk`;
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri: fake, text: 'x' } })).status).toBe(404);
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri: 'not a uri' } })).status).toBe(404);
+  });
+
+  test('the area decides who may write; edits, deletions and the group\'s managers are not held to it', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const stranger = await h.user('stranger');
+    await h.join(stranger, groupDid);
+    const channelId = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'general' } })).body.channelId;
+    // Written before the area, from Oakland.
+    const own = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Before the area' } })).body.uri;
+    const area = { center: MISSION, radiusMeters: 5000, unit: 'km' as const };
+    expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area } })).status).toBe(200);
+
+    const writes = (token: string) => [
+      h.request('POST', '/api/posts', { token, body: { groupDid, text: 'Hello' } }),
+      h.request('POST', '/api/comments', { token, body: { postUri: own, text: 'Hi!' } }),
+      h.request('POST', '/api/channels/messages', { token, body: { channelId, text: 'Hey' } }),
+    ];
+    const outside = areaDecisionMessage({ allowed: false, reason: 'outsideArea' }, area);
+    for (const refused of await Promise.all(writes(member.token))) {
+      expect(refused.status).toBe(403);
+      expect(refused.body).toEqual({ error: 'OutsideArea', message: outside });
+    }
+    // Never shared a location: refused, with a message that says so.
+    for (const refused of await Promise.all(writes(stranger.token))) {
+      expect(refused.body).toEqual({ error: 'OutsideArea', message: areaDecisionMessage({ allowed: false, reason: 'noLocation' }, area) });
+    }
+    expect(outside).toContain('5 km');
+    // What they wrote before stays theirs to change.
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri: own, text: 'Edited from Oakland' } })).status).toBe(200);
+    // The owner holds manageGroup: exempt, even from far away.
+    expect((await h.request('PUT', '/api/me/location', { token: owner.token, body: { latitude: 40.71, longitude: -74.0 } })).status).toBe(200);
+    for (const ok of await Promise.all(writes(owner.token))) expect(ok.status).toBe(200);
+    // Moving into the area lets them write.
+    expect((await h.request('PUT', '/api/me/location', { token: member.token, body: MISSION })).status).toBe(200);
+    for (const ok of await Promise.all(writes(member.token))) expect(ok.status).toBe(200);
+    // Forgetting the location puts them outside again.
+    expect((await h.request('DELETE', '/api/me/location', { token: member.token })).status).toBe(200);
+    expect((await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'again' } })).body.error).toBe('OutsideArea');
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri: own } })).status).toBe(200);
+    // Removing the area lets everyone write.
+    expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area: null } })).status).toBe(200);
+    expect((await h.request('POST', '/api/posts', { token: stranger.token, body: { groupDid, text: 'Hello at last' } })).status).toBe(200);
+  });
+
+  test('attachments must be the author’s ready uploads in this group', async () => {
+    const { h, member, owner, groupDid } = await setup();
+    const mine = await h.media.upload({ ownerDid: member.did, scope: { kind: 'group', id: groupDid } });
+    const theirs = await h.media.upload({ ownerDid: owner.did, scope: { kind: 'group', id: groupDid } });
+    const elsewhere = await h.media.upload({ ownerDid: member.did, scope: { kind: 'group', id: 'did:plc:othergroup' } });
+    const ok = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: '', mediaIds: [mine] } });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse((await h.index.getPost(ok.body.uri))!.media)[0].id).toBe(mine);
+    expect((await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'x', mediaIds: [theirs] } })).status).toBe(400);
+    expect((await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'x', mediaIds: [elsewhere] } })).status).toBe(400);
+  });
+
+  test('deleting or editing a post, comment or message deletes the files it no longer carries', async () => {
+    const { h, member, owner, groupDid } = await setup();
+    const upload = () => h.media.upload({ ownerDid: member.did, scope: { kind: 'group', id: groupDid } });
+    const [kept, dropped, onComment, onMessage, unrelated] = [await upload(), await upload(), await upload(), await upload(), await upload()];
+    const post = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Two photos', mediaIds: [kept, dropped] } })).body.uri;
+    const comment = (await h.request('POST', '/api/comments', { token: member.token, body: { postUri: post, text: 'One more', mediaIds: [onComment] } })).body.uri;
+    await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Mods', color: 'sky', powers: [], canAssign: [] } });
+    const channel = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'general' } })).body.channelId;
+    const message = (await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: channel, text: '', mediaIds: [onMessage] } })).body.uri;
+
+    // An edit that drops one photo deletes that file and keeps the other.
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri: post, text: 'One photo', mediaIds: [kept] } })).status).toBe(200);
+    expect(h.index.getMedia(dropped)).toBeUndefined();
+    expect(h.index.getMedia(kept)).toBeDefined();
+
+    expect((await h.request('DELETE', '/api/channels/messages', { token: member.token, query: { uri: message } })).status).toBe(200);
+    expect(h.index.getMedia(onMessage)).toBeUndefined();
+    expect((await h.request('DELETE', '/api/comments', { token: member.token, query: { uri: comment } })).status).toBe(200);
+    expect(h.index.getMedia(onComment)).toBeUndefined();
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri: post } })).status).toBe(200);
+    expect(h.index.getMedia(kept)).toBeUndefined();
+    // An upload no deleted thing named is left alone.
+    expect(h.index.getMedia(unrelated)).toBeDefined();
+  });
+
+  test('a record that names someone else’s upload does not get it deleted', async () => {
+    const { h, member, owner, groupDid } = await setup();
+    const theirs = await h.media.upload({ ownerDid: owner.did, scope: { kind: 'group', id: groupDid } });
+    const post = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Mine' } })).body.uri;
+    // As another app could write it: the index row names an upload its author does not own.
+    const row = (await h.index.getPost(post))!;
+    const { seq: _s, commentCount: _c, ...input } = row;
+    await h.index.putPost({ ...input, media: JSON.stringify([{ id: theirs, kind: 'image', mime: 'image/webp', size: 1 }]) });
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri: post } })).status).toBe(200);
+    expect(h.index.getMedia(theirs)).toBeDefined();
+  });
+
+  test('deleting a channel deletes the files its messages carried', async () => {
+    const { h, member, owner, groupDid } = await setup();
+    const channel = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'photos' } })).body.channelId;
+    const file = await h.media.upload({ ownerDid: member.did, scope: { kind: 'group', id: groupDid } });
+    const elsewhere = await h.media.upload({ ownerDid: member.did, scope: { kind: 'group', id: groupDid } });
+    expect((await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: channel, text: '', mediaIds: [file] } })).status).toBe(200);
+    expect((await h.request('DELETE', '/api/channels', { token: owner.token, query: { channelId: channel } })).status).toBe(200);
+    expect(h.index.getMedia(file)).toBeUndefined();
+    expect(h.index.getMedia(elsewhere)).toBeDefined();
+  });
+
+  test('embeds keep only allow-listed players', async () => {
+    const { h, member, groupDid } = await setup();
+    const res = await h.request('POST', '/api/posts', {
+      token: member.token,
+      body: { groupDid, text: 'look', embed: { url: 'https://example.com/a', kind: 'video', title: 'A', player: { url: 'https://evil.example/player', width: 640, height: 360 } } },
+    });
+    expect(JSON.parse((await h.index.getPost(res.body.uri))!.embed)).toEqual({ url: 'https://example.com/a', kind: 'video', title: 'A' });
+    const yt = await h.request('POST', '/api/posts', {
+      token: member.token,
+      body: { groupDid, text: 'look', embed: { url: 'https://youtu.be/x', kind: 'video', player: { url: 'https://www.youtube-nocookie.com/embed/x', width: 640, height: 360 } } },
+    });
+    expect(JSON.parse((await h.index.getPost(yt.body.uri))!.embed).player.url).toBe('https://www.youtube-nocookie.com/embed/x');
+  });
+});
+
+describe('mentions', () => {
+  test('notify people who can read the group; others lose the mention', async () => {
+    const { h, member, outsider, owner, groupDid: privateGroup } = await setup('private');
+    const text = 'Hey @owner.test and @outsider.test';
+    const facets = [mention(text, '@owner.test', owner.did), mention(text, '@outsider.test', outsider.did), { index: { byteStart: 0, byteEnd: 999 }, features: [] }];
+    const res = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid: privateGroup, text, facets } });
+    expect(res.status).toBe(200);
+    const stored = JSON.parse((await h.index.getPost(res.body.uri))!.facets);
+    expect(stored).toHaveLength(1);
+    expect(stored[0].features[0].did).toBe(owner.did);
+    const mentions = h.index.notifications.filter((n) => n.kind === 'mention');
+    expect(mentions.map((n) => n.recipientDid)).toEqual([owner.did]);
+    expect(mentions[0]).toMatchObject({ actorDid: member.did, subjectUri: res.body.uri, preview: text });
+  });
+
+  test('in a public group anyone signed in can be mentioned', async () => {
+    const { h, member, outsider, groupDid } = await setup('public');
+    const text = 'cc @outsider.test';
+    await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text, facets: [mention(text, '@outsider.test', outsider.did)] } });
+    expect(h.index.notifications.filter((n) => n.kind === 'mention').map((n) => n.recipientDid)).toEqual([outsider.did]);
+  });
+});
+
+describe('comments', () => {
+  test('threading caps depth and notifies post and parent authors once each', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const post = (await h.request('POST', '/api/posts', { token: owner.token, body: { groupDid, text: 'Post' } })).body.uri;
+    let parent: string | undefined;
+    const uris: string[] = [];
+    for (let i = 0; i < LIMITS.commentDepthMax + 2; i++) {
+      const author = i % 2 === 0 ? member : owner;
+      const res = await h.request('POST', '/api/comments', { token: author.token, body: { postUri: post, text: `level ${i}`, ...(parent ? { parentUri: parent } : {}) } });
+      expect(res.status).toBe(200);
+      uris.push(res.body.uri);
+      parent = res.body.uri;
+    }
+    const depths = await Promise.all(uris.map(async (u) => (await h.index.getComment(u))!.depth));
+    expect(depths).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 7, 7]);
+    const deepest = (await h.index.getComment(uris[9]!))!;
+    expect(deepest.parentUri).toBe(uris[6]!);
+    expect((await h.index.getPost(post))!.commentCount).toBe(LIMITS.commentDepthMax + 2);
+
+    // First comment: member on owner's post → 'comment' to owner. Second: owner replies to member → 'reply' to member.
+    const kinds = h.index.notifications.slice(0, 2).map((n) => [n.kind, n.recipientDid]);
+    expect(kinds).toEqual([
+      ['comment', owner.did],
+      ['reply', member.did],
+    ]);
+    // A reply to a comment on the post's author's own post notifies the author once, as a reply.
+    expect(h.index.notifications.filter((n) => n.subjectUri === uris[1]).length).toBe(1);
+    // Each names its comment and the post it is under, which is where it opens.
+    expect(h.index.notifications.slice(0, 2).map((n) => [n.subjectUri, n.postUri])).toEqual([
+      [uris[0]!, post],
+      [uris[1]!, post],
+    ]);
+  });
+
+  test('a parent from another post is refused; outsiders cannot comment', async () => {
+    const { h, owner, member, outsider, groupDid } = await setup();
+    const a = (await h.request('POST', '/api/posts', { token: owner.token, body: { groupDid, text: 'A' } })).body.uri;
+    const b = (await h.request('POST', '/api/posts', { token: owner.token, body: { groupDid, text: 'B' } })).body.uri;
+    const onA = (await h.request('POST', '/api/comments', { token: member.token, body: { postUri: a, text: 'on A' } })).body.uri;
+    expect((await h.request('POST', '/api/comments', { token: member.token, body: { postUri: b, text: 'x', parentUri: onA } })).status).toBe(400);
+    expect((await h.request('POST', '/api/comments', { token: outsider.token, body: { postUri: a, text: 'x' } })).status).toBe(403);
+    expect((await h.request('DELETE', '/api/comments', { token: owner.token, query: { uri: onA } })).status).toBe(403);
+    expect((await h.request('PATCH', '/api/comments', { token: member.token, body: { uri: onA, text: 'edited' } })).status).toBe(200);
+    expect((await h.index.getComment(onA))!.text).toBe('edited');
+  });
+});
+
+describe('channels', () => {
+  test('creating needs manageChannels; restricted channels admit only their roles', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    expect((await h.request('POST', '/api/channels', { token: member.token, body: { groupDid, name: 'general' } })).status).toBe(403);
+    await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Mods', color: 'sky', powers: [], canAssign: [] } });
+    const open = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'general' } })).body.channelId;
+    const mods = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'mods', readRoles: ['mods'] } })).body.channelId;
+    expect(open).toStartWith(`at:space/${groupDid}/${NSID.channelSpace}/`);
+    const sent = await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: open, text: 'hello' } });
+    expect(sent.status).toBe(200);
+    expect((await h.index.getChannelMessage(sent.body.uri))!.seq).toBe(1);
+    expect((await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: mods, text: 'let me in' } })).status).toBe(403);
+    const reply = await h.request('POST', '/api/channels/messages', { token: owner.token, body: { channelId: open, text: 'hi', replyTo: sent.body.uri } });
+    expect(reply.status).toBe(200);
+    expect(h.index.notifications.some((n) => n.kind === 'reply' && n.recipientDid === member.did)).toBe(true);
+    expect((await h.request('POST', '/api/channels/messages', { token: owner.token, body: { channelId: mods, text: 'x', replyTo: sent.body.uri } })).status).toBe(400);
+    expect((await h.request('PATCH', '/api/channels', { token: owner.token, body: { channelId: open, name: 'lobby' } })).status).toBe(200);
+    expect(h.index.getChannel(open)!.name).toBe('lobby');
+    expect((await h.request('DELETE', '/api/channels/messages', { token: owner.token, query: { uri: sent.body.uri } })).status).toBe(403);
+    expect((await h.request('DELETE', '/api/channels', { token: member.token, query: { channelId: open } })).status).toBe(403);
+    expect((await h.request('DELETE', '/api/channels', { token: owner.token, query: { channelId: open } })).status).toBe(200);
+    expect(h.index.getChannel(open)).toBeUndefined();
+  });
+});
+
+describe('moderation', () => {
+  test('reports reach the queue; only moderators hide and resolve', async () => {
+    const { h, owner, member, outsider, groupDid } = await setup();
+    const post = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Buy cheap leashes at spam.example' } })).body.uri;
+    expect((await h.request('POST', '/api/reports', { token: outsider.token, body: { groupDid, subject: post, reason: 'spam' } })).status).toBe(200);
+    expect((await h.request('POST', '/api/reports', { token: outsider.token, body: { groupDid, subject: post, reason: 'bogus' } })).status).toBe(400);
+    expect((await h.request('POST', '/api/moderation/hide', { token: member.token, body: { uri: post, hidden: true } })).status).toBe(403);
+    expect((await h.request('GET', `/api/groups/${groupDid}/moderation/queue`, { token: member.token })).status).toBe(403);
+    expect((await h.request('POST', '/api/moderation/hide', { token: owner.token, body: { uri: post, hidden: true } })).status).toBe(200);
+    expect((await h.index.getPost(post))!.hidden).toBe(true);
+    const queue = await h.request('GET', `/api/groups/${groupDid}/moderation/queue`, { token: owner.token });
+    expect(queue.body.subjects).toEqual([
+      { subject: post, status: 'open', reportCount: 1, updatedAt: h.clock.now, author: expect.objectContaining({ did: member.did }), excerpt: 'Buy cheap leashes at spam.example', hidden: true },
+    ]);
+    expect((await h.request('POST', '/api/moderation/resolve', { token: member.token, body: { groupDid, subject: post } })).status).toBe(403);
+    expect((await h.request('POST', '/api/moderation/resolve', { token: owner.token, body: { groupDid, subject: post } })).status).toBe(200);
+    expect((await h.request('POST', '/api/comments', { token: owner.token, body: { postUri: post, text: 'x' } })).status).toBe(403);
+  });
+
+  test('outsiders cannot report in private groups', async () => {
+    const { h, member, outsider, groupDid } = await setup('private');
+    const post = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'x' } })).body.uri;
+    expect((await h.request('POST', '/api/reports', { token: outsider.token, body: { groupDid, subject: post, reason: 'spam' } })).status).toBe(404);
+  });
+});

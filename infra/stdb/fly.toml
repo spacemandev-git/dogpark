@@ -1,0 +1,62 @@
+# dogpark-stdb: SpacetimeDB standalone at db.dogpark.space.
+# Deploy from the repo root: fly deploy infra/stdb --config infra/stdb/fly.toml --ha=false
+#
+# Two listeners in one machine (see Dockerfile):
+#   :8080  Caddy, the only public service: the `dogpark` subscribe WebSocket and the token swap.
+#   :3000  SpacetimeDB's full HTTP API on [::], reachable only over Fly's private network:
+#          the API connects to ws://dogpark-stdb.internal:3000, the deploy script publishes the
+#          module through `fly proxy 13000:3000 -a dogpark-stdb`.
+#
+# One machine, always on. The database lives in this machine's memory and on its one volume; a
+# second machine would be a second, empty database. Live subscriptions must never be cut by an
+# idle stop, so auto-stop is off.
+
+app = "dogpark-stdb"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  STDB_DATABASE = "dogpark"
+
+[deploy]
+  # A machine with a volume is updated in place: stopped, then started on the new image.
+  strategy = "rolling"
+  max_unavailable = 1
+
+[[mounts]]
+  source = "stdb_data"
+  destination = "/stdb"
+  initial_size = "5gb"
+  snapshot_retention = 30
+  scheduled_snapshots = true
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    # Each client holds one WebSocket.
+    type = "connections"
+    soft_limit = 5000
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  # SpacetimeDB keeps every table in memory: raise this before the index outgrows it.
+  size = "shared-cpu-2x"
+  memory = "2gb"

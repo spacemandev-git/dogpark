@@ -1,0 +1,14 @@
+# NativeScript
+node_modules/
+platforms/
+*.log
+.DS_Store
+
+# Owner-supplied, never committed: Firebase configuration and signing material.
+App_Resources/Android/src/google-services.json
+App_Resources/iOS/GoogleService-Info.plist
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+signing.properties

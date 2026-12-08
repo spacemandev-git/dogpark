@@ -1,0 +1,38 @@
+{
+  "name": "@dogpark/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "prepare": "svelte-kit sync || echo ''",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p src/service-worker/tsconfig.json",
+    "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p src/service-worker/tsconfig.json",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "@dogpark/client-core": "workspace:*",
+    "@dogpark/shared": "workspace:*",
+    "@dogpark/stdb": "workspace:*",
+    "@fontsource-variable/nunito": "5.3.1",
+    "jsqr": "1.4.0",
+    "leaflet": "1.9.4",
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/kit": "3.5.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@types/bun": "^1.3.14",
+    "@types/leaflet": "1.9.20",
+    "svelte": "5.60.2",
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3",
+    "vite": "8.4.1"
+  }
+}

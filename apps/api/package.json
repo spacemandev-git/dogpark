@@ -1,0 +1,28 @@
+{
+  "name": "@dogpark/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "bun build src/index.ts --target bun --outdir dist",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@atproto/lex": "^0.8.1",
+    "@atproto/jwk-jose": "^0.2.5",
+    "@atproto/lex-space": "^0.1.0",
+    "@atproto/oauth-client": "^0.10.1",
+    "@dogpark/shared": "workspace:*",
+    "@dogpark/stdb": "workspace:*",
+    "hono": "^4.13.23",
+    "jose": "^6.3.0",
+    "sharp": "^0.35.6",
+    "web-push": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/web-push": "^3.6.4"
+  }
+}

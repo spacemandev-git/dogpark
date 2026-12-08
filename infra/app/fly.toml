@@ -1,0 +1,96 @@
+# dogpark-app: apps/api at dogpark.space (and www.dogpark.space). Serves /api, /auth, /media,
+# /xrpc, the OAuth client metadata, the OIDC issuer that SpacetimeDB trusts, and the web app.
+# Deploy from the repo root:
+#   fly deploy . --config infra/app/fly.toml --dockerfile infra/app/Dockerfile --ha=false
+#
+# ONE MACHINE, for now. The process holds state that assumes it is alone:
+#   - the reconciler (apps/api/src/sync) runs the slow sweep and handles notifySpaceUpdate in
+#     process; two machines would sweep twice and race each other's index writes;
+#   - the push service delivers each notification it sees from SpacetimeDB; two machines would
+#     send every push twice;
+#   - caches (OAuth sessions, group tokens, the group list search runs over) live in memory.
+# To run more: move the sweep and push delivery to one elected worker (a Fly process group of
+# one, or a lease row in SpacetimeDB), make notifySpaceUpdate enqueue rather than run inline, and
+# keep the caches only where a miss is cheap. Until then, deploys use --ha=false and the rolling
+# strategy (stop, then start: a few seconds of downtime) rather than bluegreen, which would run
+# two machines side by side.
+#
+# No volume: media is in the Tigris bucket, state in SpacetimeDB.
+# Secrets are listed in infra/README.md and set by scripts/deploy.ts.
+
+app = "dogpark-app"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  PUBLIC_URL = "https://dogpark.space"
+  WEB_DIR = "/app/web"
+  CORS_ORIGINS = ""
+
+  PDS_URL = "https://pds.dogpark.space"
+  GROUP_HOST_URL = "https://groups.dogpark.space"
+  GROUP_HOST_DID = "did:web:groups.dogpark.space"
+  GROUP_HANDLE_DOMAIN = ".groups.dogpark.space"
+  PLC_URL = "https://plc.directory"
+  SERVICE_ACCOUNT_HANDLE = "app.dogpark.space"
+
+  # The full SpacetimeDB API over Fly's private network (IPv6; dogpark-stdb listens on [::]:3000).
+  STDB_URI = "ws://dogpark-stdb.internal:3000"
+  # What clients get: the public subscribe-only proxy.
+  STDB_PUBLIC_URI = "wss://db.dogpark.space"
+  STDB_DATABASE = "dogpark"
+  # Never change: the database's owner identity is derived from it.
+  OIDC_ISSUER = "https://dogpark.space"
+
+  MEDIA_DRIVER = "s3"
+  AWS_REGION = "auto"
+  FFMPEG_PATH = "/usr/bin/ffmpeg"
+  FFPROBE_PATH = "/usr/bin/ffprobe"
+
+  VAPID_SUBJECT = "mailto:hello@dogpark.space"
+  APNS_BUNDLE_ID = "space.dogpark.app"
+
+  # Shared event links open the phone apps once these name how the apps are signed (not secrets).
+  # ANDROID_CERT_FINGERPRINTS: the SHA-256 of the Android signing certificate, as AA:BB:… ;
+  # APPLE_APP_IDS: "<Apple team ID>.space.dogpark.app". Empty leaves the link opening the website.
+  ANDROID_APP_PACKAGE = "space.dogpark.app"
+  ANDROID_CERT_FINGERPRINTS = ""
+  APPLE_APP_IDS = ""
+
+[deploy]
+  strategy = "rolling"
+  max_unavailable = 1
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Never idle-stop: the reconciler, push delivery and the SpacetimeDB subscription run in process.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+
+  # /livez, not /healthz. Fly's proxy routes nobody to a machine whose check fails, /healthz
+  # fails until the API has reached SpacetimeDB, and SpacetimeDB must read the API's OIDC
+  # documents through this proxy before it lets the API in. Checking /healthz here leaves the
+  # two waiting on each other (seen on the first deploy: "no known healthy instances").
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/livez"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  # ffmpeg compresses uploads of up to 500 MB (two jobs at a time, apps/api/src/media/ffmpeg.ts).
+  size = "shared-cpu-2x"
+  memory = "2gb"

@@ -1,0 +1,62 @@
+# The path split in front of the group host (docs/deploying.md, "Routing through the proxy").
+# Fly terminates TLS for groups.dogpark.space and *.groups.dogpark.space and sends both here.
+#
+# GROUP_HOST_DOMAIN is the console's own name (groups.dogpark.space). A request for any other name
+# is a group's address (<name>.groups.dogpark.space) or a group's own domain, and goes to the host
+# whole, as the upstream Caddyfile's `*.groups.example.com` block does.
+
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# Fly's proxy connects from the private network and appends the client to X-Forwarded-For.
+		# Trusting it keeps that chain, so the host's limits count real clients: it reads the header
+		# from the right past each private address (crates/group-host/src/limits.rs).
+		trusted_proxies static private_ranges
+	}
+	log {
+		output stdout
+		format json
+		level WARN
+	}
+}
+
+:8080 {
+	# Uploads are capped by the host's BLOB_UPLOAD_LIMIT; this sits above it. Not on the firehose:
+	# Caddy cannot upgrade a request to a WebSocket once request_body wraps it.
+	@notfirehose not path /xrpc/com.atproto.sync.subscribeRepos*
+	request_body @notfirehose {
+		max_size 8MB
+	}
+
+	# On-demand certificates are Fly's job here, so the host's certificate oracle stays private.
+	handle /tls/ask* {
+		respond "Not found" 404
+	}
+
+	@groupaddress not host {$GROUP_HOST_DOMAIN:groups.dogpark.space}
+	handle @groupaddress {
+		reverse_proxy 127.0.0.1:{$HOST_PORT:2600} {
+			lb_try_duration 20s
+			lb_try_interval 250ms
+		}
+	}
+
+	@host path /xrpc/* /oauth/* /.well-known/* /img/*
+	handle @host {
+		reverse_proxy 127.0.0.1:{$HOST_PORT:2600} {
+			lb_try_duration 20s
+			lb_try_interval 250ms
+			# The firehose stays open for as long as a relay reads it.
+			stream_timeout 0
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:{$CONSOLE_PORT:2601} {
+			lb_try_duration 20s
+			lb_try_interval 250ms
+		}
+	}
+}

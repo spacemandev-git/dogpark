@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "space.dogpark.channel",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "tid",
+      "title": "Dog Park live chat channel",
+      "description": "One of a Dog Park group's chat channels: messages in each member's own repo, the channel's name in the group's repo.",
+      "collections": ["space.dogpark.message", "space.dogpark.channelInfo", "com.atproto.label.record"]
+    }
+  }
+}
