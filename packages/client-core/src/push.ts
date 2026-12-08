@@ -24,6 +24,22 @@ export class Push {
     return true;
   }
 
+  /**
+   * For a device that registered before: registers its current token again, and drops the old one
+   * if the platform replaced it (browsers renew push subscriptions, FCM rotates tokens). Call it
+   * only where permission was already given: `registerPush` asks when it was not.
+   */
+  async refresh(): Promise<void> {
+    const previous = await this.platform.storage.get(PUSH_TOKEN_KEY);
+    if (previous === null) return;
+    const vapidPublicKey = this.platform.pushPlatform === 'web' ? (await this.session.api.call('GET /api/push/config')).vapidPublicKey : '';
+    const token = await this.platform.registerPush({ vapidPublicKey });
+    if (!token) return;
+    await this.session.api.call('POST /api/push/devices', { body: { platform: this.platform.pushPlatform, token } });
+    await this.platform.storage.set(PUSH_TOKEN_KEY, token);
+    if (token !== previous) await this.session.api.call('DELETE /api/push/devices', { query: { token: previous } }).catch(() => {});
+  }
+
   /** Unregisters this device. Call before signing out so the next person on it gets no pushes. */
   async unregister(): Promise<void> {
     const token = await this.platform.storage.get(PUSH_TOKEN_KEY);

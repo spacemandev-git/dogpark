@@ -1,6 +1,6 @@
 <!--
   Settings: profile (name, bio, picture), the last location groups with an area check (whether it
-  is shared and when it was updated, never the coordinates), push notifications on this device, encrypted chat (change passphrase, what's protected), theme, sign out, and sign out of
+  is shared and when it was updated, never the coordinates), installing the app, push notifications on this device, encrypted chat (change passphrase, what's protected), theme, sign out, and sign out of
   every device.
 -->
 <script lang="ts">
@@ -16,13 +16,17 @@
   import Toggle from '../ui/Toggle.svelte';
   import ImagePicker from '../components/ImagePicker.svelte';
   import PageHeader from '../components/PageHeader.svelte';
+  import type { InstallState } from '../data/pwa.svelte.ts';
   import type { ThemeChoice } from '../theme/preference.svelte.ts';
   import { afterSend } from '../send.ts';
   import { timeAgo } from '../format.ts';
   import type { ChatKeyState, SendResult, Viewer } from '../types.ts';
 
-  /** `unavailable`: this Dog Park server has no web push key configured. */
-  type PushState = 'unsupported' | 'unavailable' | 'denied' | 'off' | 'on';
+  /**
+   * `unavailable`: this Dog Park server has no web push key configured. `install`: iPhone or iPad
+   * Safari, which delivers push only to a site added to the Home Screen.
+   */
+  type PushState = 'unsupported' | 'unavailable' | 'install' | 'denied' | 'off' | 'on';
 
   interface Props {
     viewer: Viewer;
@@ -33,6 +37,8 @@
     locationError?: string | null;
     now?: number;
     push: PushState;
+    /** Whether and how this browser installs Dog Park as an app. */
+    install?: InstallState;
     keyState: ChatKeyState;
     theme: ThemeChoice;
     passphraseError?: string | null;
@@ -47,6 +53,8 @@
     onupdatelocation: () => void;
     onforgetlocation: () => void;
     onpush: (on: boolean) => void;
+    /** Shows the browser's install dialog; only offered when `install` is `available`. */
+    oninstall?: () => void;
     /** Answers false (or a promise of false) when the change failed, which keeps the dialog open. */
     onchangepassphrase: (current: string, next: string) => SendResult;
     ontheme: (choice: ThemeChoice) => void;
@@ -66,6 +74,7 @@
     locationError = null,
     now,
     push,
+    install = 'unavailable',
     keyState,
     theme,
     passphraseError = null,
@@ -77,6 +86,7 @@
     onupdatelocation,
     onforgetlocation,
     onpush,
+    oninstall,
     onchangepassphrase,
     ontheme,
     onsignout,
@@ -151,9 +161,28 @@
     </div>
   </section>
 
+  {#if install === 'available' || install === 'ios'}
+    <section class="card stack" aria-labelledby="set-install">
+      <h2 id="set-install" class="section-title">Install Dog Park</h2>
+      {#if install === 'available'}
+        <p class="small">Add Dog Park to this device. It opens in its own window, starts without the browser and shows notifications like any other app.</p>
+        <div><Button variant="primary" icon="download" onclick={oninstall}>Install app</Button></div>
+      {:else}
+        <p class="small">Add Dog Park to your Home Screen to use it like an app and to get notifications on this iPhone or iPad:</p>
+        <ol class="small steps">
+          <li>Tap the Share button in Safari’s toolbar.</li>
+          <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+          <li>Open Dog Park from your Home Screen and turn on notifications below.</li>
+        </ol>
+      {/if}
+    </section>
+  {/if}
+
   <section class="card stack" aria-labelledby="set-push">
     <h2 id="set-push" class="section-title">Notifications</h2>
-    {#if push === 'unsupported'}
+    {#if push === 'install'}
+      <p class="muted">On iPhone and iPad, notifications come only to the installed app. Add Dog Park to your Home Screen (see above), open it from there, and turn them on here.</p>
+    {:else if push === 'unsupported'}
       <p class="muted">This browser can't receive push notifications. You'll still see them in Notifications.</p>
     {:else if push === 'unavailable'}
       <p class="muted">Push notifications aren't turned on for this Dog Park server yet. You'll still see everything in Notifications.</p>
@@ -270,6 +299,12 @@
 </Modal>
 
 <style>
+  .steps {
+    margin: 0;
+    padding-left: var(--space-lg);
+    display: grid;
+    gap: var(--space-xs);
+  }
   .card {
     padding: var(--space-xl);
     border-radius: var(--radius-lg);

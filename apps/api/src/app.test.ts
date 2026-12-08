@@ -25,6 +25,13 @@ describe('serving', () => {
       const asset = await h.request('GET', '/_app/immutable/app.js');
       expect(asset.body).toBe('console.log(1)');
       expect(asset.headers.get('cache-control')).toContain('immutable');
+      // An installed app finds a new version through these two, so no cache may keep them.
+      await writeFile(join(dir, 'service-worker.js'), 'self');
+      await writeFile(join(dir, 'manifest.webmanifest'), '{}');
+      expect((await h.request('GET', '/service-worker.js')).headers.get('cache-control')).toBe('no-cache');
+      const manifest = await h.request('GET', '/manifest.webmanifest');
+      expect(manifest.headers.get('cache-control')).toBe('no-cache');
+      expect(manifest.headers.get('content-type')).toContain('application/manifest+json');
       // A script from an older build is gone, and the page is not sent in its place.
       const gone = await h.request('GET', '/_app/immutable/old-build.js');
       expect(gone.status).toBe(404);

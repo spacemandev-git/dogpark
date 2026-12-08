@@ -139,7 +139,9 @@
       now={NOW}
       savingProfile={sample === 'saving'}
       locationError={sample === 'location-error' ? 'Location is blocked for Dog Park in this browser. Allow it in the site settings, then try again.' : null}
-      push={sample === 'push-on' ? 'on' : sample === 'push-denied' ? 'denied' : sample === 'push-unsupported' ? 'unsupported' : 'off'}
+      push={sample === 'push-on' ? 'on' : sample === 'push-denied' ? 'denied' : sample === 'push-unsupported' ? 'unsupported' : sample === 'install-ios' ? 'install' : 'off'}
+      install={sample === 'install-available' ? 'available' : sample === 'install-ios' ? 'ios' : 'installed'}
+      oninstall={noop}
       keyState={sample === 'chat-locked' ? 'locked' : sample === 'chat-not-set-up' ? 'notSetUp' : 'ready'}
       theme="system"
       passphraseError={sample === 'passphrase-error' ? "That isn't your current passphrase." : null}

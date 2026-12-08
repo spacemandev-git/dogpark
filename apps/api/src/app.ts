@@ -67,6 +67,8 @@ function requestLog(log: Logger) {
   };
 }
 
+const ALWAYS_CHECKED = new Set(['service-worker.js', 'manifest.webmanifest']);
+
 /** Serves the built web app, falling back to `index.html` for client-side routes such as `/e/:token`. */
 export function webAppRoutes(webDir: string): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -85,8 +87,9 @@ export function webAppRoutes(webDir: string): Hono<AppEnv> {
     if (relative && (file === root || file.startsWith(root + sep))) {
       const info = await stat(file).catch(() => null);
       if (info?.isFile()) {
-        // SvelteKit fingerprints everything under `_app/immutable`.
-        c.header('Cache-Control', relative.startsWith('_app/immutable/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+        // SvelteKit fingerprints everything under `_app/immutable`. The service worker and the
+        // manifest are how an installed app learns of a new version, so they are always checked.
+        c.header('Cache-Control', relative.startsWith('_app/immutable/') ? 'public, max-age=31536000, immutable' : ALWAYS_CHECKED.has(relative) ? 'no-cache' : 'public, max-age=300');
         return new Response(Bun.file(file), { headers: c.res.headers });
       }
     }

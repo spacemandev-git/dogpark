@@ -39,6 +39,10 @@ the code, and [infra/README.md](infra/README.md) is the operator runbook.
 - **Media.** Posts, comments, channel messages and chats all take attachments and embeds. Each
   attachment is at most 25 MB as stored; larger images, video and audio are compressed to fit.
 - **Notifications.** In the app, by web push, and by push on iOS and Android.
+- **Installable website.** The website is a progressive web app: it can be installed from the
+  browser (Settings → Install Dog Park), opens without a network once it has loaded, and gets push
+  notifications and an unread badge like an app. On iPhone and iPad, Safari delivers web push only
+  to a site added to the Home Screen, so Settings walks people through that first.
 
 ## How it is put together
 

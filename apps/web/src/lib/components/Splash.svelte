@@ -1,12 +1,20 @@
-<!-- Shown while the app finds out who is signed in, or while it moves someone to the right page. -->
+<!--
+  Shown while the app finds out who is signed in, or while it moves someone to the right page. The
+  installed app can open with no network; then it says so and carries on when the network is back.
+-->
 <script lang="ts">
+  import { pwa } from '../data/pwa.svelte.ts';
   import Spinner from '../ui/Spinner.svelte';
   import Logo from './Logo.svelte';
 </script>
 
 <div class="splash" aria-busy="true">
   <Logo size={48} />
-  <p class="muted"><Spinner size={18} /> Loading Dog Park…</p>
+  {#if pwa.offline}
+    <p class="muted" role="status">You’re offline. Dog Park will open as soon as you’re back online.</p>
+  {:else}
+    <p class="muted"><Spinner size={18} /> Loading Dog Park…</p>
+  {/if}
 </div>
 
 <style>
@@ -23,5 +31,8 @@
     align-items: center;
     gap: var(--space-sm);
     margin: 0;
+    max-width: 32ch;
+    padding: 0 var(--space-lg);
+    text-align: center;
   }
 </style>

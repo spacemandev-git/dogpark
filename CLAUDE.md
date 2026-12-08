@@ -17,7 +17,7 @@ and the rules code here follows.
 | Database | **SpacetimeDB**, one self-hosted instance. Not Postgres. |
 | Chats | **End-to-end encrypted.** The server stores ciphertext only. Group channels are not encrypted, so they can be moderated. |
 | Hosting | Fly.io, deployable from this repo. Deployment is run by the owner, never by an agent on its own. |
-| Design | Flat, modern, pastel. Tokens in `packages/shared/src/theme.ts`. No drop shadows, no gradients. |
+| Design | Flat, modern, pastel. Tokens in `packages/shared/src/theme.ts`. No drop shadows, no gradients. The logo is the dog in `apps/web/scripts/dog.png`; `bun scripts/icons.ts` (in `apps/web`) makes every icon from it. |
 
 ## Services
 
@@ -420,6 +420,14 @@ Known limits, which the README states for users:
   changed row of that kind only through `onUpdate`. The realtime client (`packages/stdb/src/realtime.ts`)
   listens to insert, delete and update; anything else that watches the client cache must too, or
   changes to rows already on screen show only after a reload.
+- The website is an installable PWA. Its service worker (`apps/web/src/service-worker`) is
+  registered on every load (`lib/data/pwa.svelte.ts`), precaches the build and static files,
+  fetches pages network first with the cached shell as the offline fallback, and never caches
+  anything under the API's paths: answers, media and tiles are private, and a browser may be
+  shared. It shows pushes, keeps the icon badge, and sends a tapped notification's path to an open
+  window (`dogpark:open`) rather than reloading it. The API serves `service-worker.js` and the
+  manifest with `no-cache`. iPhone and iPad Safari push only to a Home Screen app, so Settings shows
+  how to add it there before offering push.
 - The mobile app uses pure-JS crypto (`@noble/*`) because the NativeScript runtime has no AES-GCM
   or ECDH in WebCrypto, and a WebSocket polyfill (`@valor/nativescript-websockets`).
 - iOS has rules of its own, found on the first simulator run (`apps/mobile/README.md` has the

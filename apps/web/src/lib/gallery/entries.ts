@@ -38,7 +38,7 @@ export const ENTRIES: GalleryEntry[] = [
   { id: 'create-group', title: 'Create group', area: 'app', states: ['empty', 'checking', 'available', 'taken', 'saving', 'error'], shell: '/groups/new' },
   { id: 'post', title: 'Post and comments', area: 'app', states: ['as-admin', 'as-author', 'as-member', 'as-visitor', 'area-outside', 'area-no-location', 'area-denied', 'hidden-as-moderator', 'comments-loading', 'comments-error', 'loading', 'not-found'], shell: '/g/post' },
   { id: 'notifications', title: 'Notifications', area: 'app', states: ['populated', 'loading-more', ...LOADING_EMPTY_ERROR], shell: '/notifications' },
-  { id: 'settings', title: 'Settings', area: 'app', states: ['default', 'push-on', 'push-denied', 'push-unsupported', 'chat-locked', 'chat-not-set-up', 'saving', 'location-off', 'location-error', 'passphrase-error', 'sign-out-everywhere', 'sign-out-everywhere-error'], shell: '/settings' },
+  { id: 'settings', title: 'Settings', area: 'app', states: ['default', 'push-on', 'push-denied', 'push-unsupported', 'install-available', 'install-ios', 'chat-locked', 'chat-not-set-up', 'saving', 'location-off', 'location-error', 'passphrase-error', 'sign-out-everywhere', 'sign-out-everywhere-error'], shell: '/settings' },
   { id: 'inbox', title: 'Chats and channels (narrow tab)', area: 'app', states: ['populated', ...LOADING_EMPTY_ERROR], shell: '/inbox', hideSidebar: true },
 
   { id: 'group-posts', title: 'Group: posts', area: 'groups', states: ['admin', 'member', 'area-outside', 'area-no-location', 'public-visitor', 'private-visitor', 'requested', 'invited', 'loading', 'empty', 'error'], shell: '/g' },

@@ -3,7 +3,7 @@
   the Dog Park client and keeps people on pages they may see (signed out → /welcome, not onboarded
   → /onboarding). A sign-in failure comes back as `/?authError=<message>`; it is kept for the
   welcome page to show and removed from the address bar. Provides the location kit screens use to
-  ask for the device's location.
+  ask for the device's location. Starts the installed-app support (service worker, install prompt).
 -->
 <script lang="ts">
   import '@fontsource-variable/nunito';
@@ -15,6 +15,7 @@
   import { startClient } from '#lib/data/client.ts';
   import { locationKit } from '#lib/data/location.ts';
   import { provideLocation } from '#lib/location.ts';
+  import { pwa, startPwa } from '#lib/data/pwa.svelte.ts';
   import { gateRedirect, rememberReturn, session, takeReturn } from '#lib/data/session.svelte.ts';
   import { theme } from '#lib/theme/preference.svelte.ts';
   import Toaster from '#lib/ui/Toaster.svelte';
@@ -22,6 +23,8 @@
   let { children }: LayoutProps = $props();
   theme.install();
   provideLocation(locationKit);
+  // Before anything else: the browser offers its install prompt once, early in the page's life.
+  startPwa();
 
   onMount(() => {
     const error = page.url.searchParams.get('authError');
@@ -31,7 +34,7 @@
       clean.searchParams.delete('authError');
       void goto(`${clean.pathname}${clean.search}${clean.hash}`, { replace: true });
     }
-    void startClient();
+    void pwa.online().then(startClient);
   });
 
   $effect(() => {

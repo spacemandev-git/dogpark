@@ -1,23 +1,25 @@
-// Data for settings: profile, location, push on this device, chat passphrase, theme, sign out, and
-// sign out of every device.
+// Data for settings: profile, location, installing the app, push on this device, chat passphrase,
+// theme, sign out, and sign out of every device.
 import { goto } from '$app/navigation';
 import { act } from '#lib/data/act.ts';
 import { dp } from '#lib/data/client.ts';
 import { uploadImage } from '#lib/data/images.ts';
 import { session } from '#lib/data/session.svelte.ts';
 import { messageOf } from '#lib/errors.ts';
+import { pwa } from '#lib/data/pwa.svelte.ts';
 import { locationProblem } from '#lib/location.ts';
 import { theme } from '#lib/theme/preference.svelte.ts';
 import { toasts } from '#lib/ui/toast.svelte.ts';
 import { e2ee } from '../chats/data.svelte.ts';
 
-type PushState = 'unsupported' | 'unavailable' | 'denied' | 'off' | 'on';
+type PushState = 'unsupported' | 'unavailable' | 'install' | 'denied' | 'off' | 'on';
 
 const supported = () => typeof Notification !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window;
 
 export function settingsData() {
   const state = $state({
-    push: (supported() ? 'off' : 'unsupported') as PushState,
+    // Safari on iPhone and iPad has no push outside a Home Screen app, so there it means "install first".
+    push: (supported() ? 'off' : pwa.install === 'ios' ? 'install' : 'unsupported') as PushState,
     pushBusy: false,
     savingProfile: false,
     locationBusy: null as 'update' | 'forget' | null,
@@ -50,6 +52,12 @@ export function settingsData() {
     },
     get push() {
       return state.push;
+    },
+    get install() {
+      return pwa.install;
+    },
+    async oninstall() {
+      if (await pwa.promptInstall()) toasts.show('Dog Park is installed. You’ll find it with your other apps.', 'success');
     },
     get pushBusy() {
       return state.pushBusy;

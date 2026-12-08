@@ -166,10 +166,11 @@ Nothing here is committed. `.gitignore` already lists each file.
 6. **Export compliance (iOS).** `Info.plist` has `ITSAppUsesNonExemptEncryption = false`. The
    app encrypts chats end to end, so confirm with Apple's export rules whether that answer holds
    before submitting.
-7. **App icons and launch artwork, if you want different ones.** The icons are Dog Park's hill
-   and ball, drawn from `apps/web/static/icon.svg`: `App_Resources/Android/src/main/res/mipmap-*`
-   and `drawable/ic_launcher_foreground.xml` (the adaptive icon, on `ic_launcher_background`),
-   and `App_Resources/iOS/Assets.xcassets/AppIcon.appiconset`. The launch screen is a flat brand
+7. **App icons and launch artwork, if you want different ones.** The icons are Dog Park's dog,
+   made from `apps/web/scripts/dog.png` by `bun scripts/icons.ts` (run in `apps/web`), which
+   writes `App_Resources/Android/src/main/res/mipmap-*` and `drawable-*/ic_launcher_foreground.png`
+   (the adaptive icon, on `ic_launcher_background`), `App_Resources/iOS/Assets.xcassets/AppIcon.appiconset`,
+   and the website's icons. The launch screen is a flat brand
    colour. The stores also want a 512 px (Play) and a 1024 px (App Store) icon with the listing;
    `icon-1024.png` serves for both.
 
