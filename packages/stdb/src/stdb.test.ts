@@ -530,6 +530,21 @@ describe('paging', () => {
     c.close();
   });
 
+  test('listPostsBy reads one author\'s posts across groups, and no one else\'s', async () => {
+    const a = 'did:plc:grp-author-a';
+    const b = 'did:plc:grp-author-b';
+    const author = 'did:plc:profile-author';
+    const other = 'did:plc:profile-other';
+    for (const g of [a, b]) await index.putGroup(groupInput(g));
+    const mine = [await post(a, author), await post(b, author)];
+    await post(a, other);
+    const [listed, theirs] = await Promise.all([index.listPostsBy(author), index.listPostsBy(other)]);
+    expect(listed.map((p) => p.uri).sort()).toEqual(mine.sort());
+    expect(listed.every((p) => p.authorDid === author)).toBe(true);
+    expect(theirs).toHaveLength(1);
+    expect(await index.listPostsBy('did:plc:nobody')).toEqual([]);
+  });
+
   test('home_posts returns the newest perGroup posts of each of my groups', async () => {
     const c = client(reader);
     const two = watch(c, 'home_posts', [2]);

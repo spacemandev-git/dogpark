@@ -42,7 +42,7 @@ import type {
 } from './rows.ts';
 import { setGlobalLogLevel } from 'spacetimedb';
 import { DbConnection } from './generated/index.ts';
-import { rowByKeySql, rowsOfContainerSql } from './sql.ts';
+import { postsByAuthorSql, rowByKeySql, rowsOfContainerSql } from './sql.ts';
 
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 15_000;
@@ -243,11 +243,10 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
     });
   };
 
-  /** Every row of one group or channel on a table this connection does not cache. */
-  const containerQuery = <R>(table: 'post' | 'comment' | 'channel_message', container: string): Promise<R[]> => {
+  /** Every row whose `column` is `value`, on a table this connection does not cache. `sql` selects exactly those rows. */
+  const rowsWhere = <R>(table: 'post' | 'comment' | 'channel_message', column: string, value: string, sql: string): Promise<R[]> => {
     const c = conn;
     if (!c || !connected) return Promise.reject(new Error('The index is not connected.'));
-    const column = table === 'channel_message' ? 'channelId' : 'groupDid';
     const cacheOf = () =>
       ({ post: c.db.post, comment: c.db.comment, channel_message: c.db.channelMessage })[table] as unknown as {
         iter(): Iterable<Record<string, unknown>>;
@@ -259,7 +258,7 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
           // The cache is shared with any lookup running at the same moment, so keep only our rows,
           // and copy them before unsubscribing removes them.
           const rows: R[] = [];
-          for (const row of cacheOf().iter()) if (row[column] === container) rows.push({ ...row } as R);
+          for (const row of cacheOf().iter()) if (row[column] === value) rows.push({ ...row } as R);
           resolve(rows);
           try {
             handle.unsubscribe();
@@ -268,9 +267,13 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
           }
         })
         .onError((ctx) => reject(errorOf(ctx.event ?? new Error('Lookup failed.'))))
-        .subscribe(rowsOfContainerSql(table, container));
+        .subscribe(sql);
     });
   };
+
+  /** Every row of one group or channel on a table this connection does not cache. */
+  const containerQuery = <R>(table: 'post' | 'comment' | 'channel_message', container: string): Promise<R[]> =>
+    rowsWhere<R>(table, table === 'channel_message' ? 'channelId' : 'groupDid', container, rowsOfContainerSql(table, container));
 
   await open();
 
@@ -333,6 +336,7 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
     listPosts: (groupDid) => containerQuery<PostRow>('post', groupDid),
     listComments: (groupDid) => containerQuery<CommentRow>('comment', groupDid),
     listChannelMessages: (channelId) => containerQuery<ChannelMessageRow>('channel_message', channelId),
+    listPostsBy: (authorDid) => rowsWhere<PostRow>('post', 'authorDid', authorDid, postsByAuthorSql(authorDid)),
 
     // ---- Writes ------------------------------------------------------------------
     putUser: (row: UserRow) => write('putUser', { row }),

@@ -15,6 +15,7 @@ import type {
   GroupSummary,
   MediaRef,
   ModSubject,
+  ProfilePost,
   Power,
   RsvpStatus,
   UserSummary,
@@ -289,10 +290,23 @@ export interface ComposeTarget {
   posting: Posting;
 }
 
+/** One of someone's posts as their profile lists it: the post and the public group it is in. */
+export interface ProfilePostItem {
+  post: ProfilePost;
+  group: GroupRow;
+}
+
+/** Someone's public profile (`GET /api/users/:did/profile`). */
 export interface PersonData {
   user: UserRow;
-  /** Groups both people are in. */
-  sharedGroups: GroupRow[];
+  /** Their public groups, largest first. */
+  groups: GroupRow[];
+  /** Upcoming events they are going to, soonest first, only from groups the viewer is in too. */
+  events: EventItem[];
+  /** Their newest posts in those groups. */
+  posts: ProfilePostItem[];
+  /** Whether the viewer is in any of `groups`; without one no events can show, which the screen says. */
+  sharesGroup: boolean;
   isMe: boolean;
   /** False when they have not set up encrypted chat, so no chat can be started with them. */
   canMessage: boolean;
@@ -416,6 +430,8 @@ export interface Actions {
 
   searchGroups(query: string): Promise<GroupSummary[]>;
   searchUsers(query: string, groupDid?: string): Promise<UserSummary[]>;
+  /** Everyone on Dog Park by handle or name, for finding someone's profile. */
+  searchPeople(query: string): Promise<UserSummary[]>;
   checkGroupAddress(address: string): Promise<{ available: boolean; handle: string }>;
   createGroup(draft: GroupDraft): Promise<string>;
   joinGroup(did: string, message?: string): Promise<'admitted' | 'pending'>;

@@ -1,7 +1,7 @@
-<!-- Gallery specimens for the app-level screens: landing, onboarding, home, groups, posts, notifications, settings. -->
+<!-- Gallery specimens for the app-level screens: landing, onboarding, home, groups, posts, profiles, notifications, settings. -->
 <script lang="ts">
-  import { BIRDS, COMMENTS, DOGS, GROUP_STATUS, ME, MY_GROUPS, NOTIFICATIONS, NOW, OTHER_GROUPS, PEOPLE, POSTS, TENANTS, ALL_GROUPS, CHATS } from '../fixtures/index.ts';
-  import { CHANNEL_PREVIEWS, HOME_EVENTS, HOME_FEED, MY_GROUP_VIEWS, VIEWER, VIEWER_NO_LOCATION, flairsIn, flairsOf, groupView } from '../fixtures/views.ts';
+  import { BIRDS, COMMENTS, DOGS, EV_PUPPY, EV_WALK, GARDEN, GROUP_STATUS, ME, MY_GROUPS, PRIYA, RUNNERS, NOTIFICATIONS, NOW, OTHER_GROUPS, PEOPLE, POSTS, TENANTS, ALL_GROUPS, CHATS } from '../fixtures/index.ts';
+  import { CHANNEL_PREVIEWS, HOME_EVENTS, HOME_FEED, MY_GROUP_VIEWS, VIEWER, VIEWER_NO_LOCATION, flairsIn, flairsOf, groupView, profileOf } from '../fixtures/views.ts';
   import { notConnected, previewComposer, previewPostActions } from './preview.svelte.ts';
   import { asMember, asPlainMember, asStatus, composerWithError, composerWithUploads } from './samples.ts';
   import LandingScreen from '../screens/LandingScreen.svelte';
@@ -13,6 +13,7 @@
   import NotificationsScreen from '../screens/NotificationsScreen.svelte';
   import SettingsScreen from '../screens/SettingsScreen.svelte';
   import InboxScreen from '../screens/InboxScreen.svelte';
+  import ProfileScreen from '../screens/ProfileScreen.svelte';
   import { chatPath, groupPath } from '../paths.ts';
   import type { LoadStatus } from '../types.ts';
 
@@ -25,6 +26,18 @@
   const hiddenPost = POSTS.find((p) => p.hidden)!;
   const tenantsPost = POSTS.find((p) => p.groupDid === TENANTS.did)!;
   const birdsPost = { ...POSTS[1]!, groupDid: BIRDS.did };
+
+  // Priya shares the dog walkers with the viewer, so her events there show; the bird watchers don't.
+  const priyaBirdsPost = { ...POSTS[1]!, uri: POSTS[1]!.uri.replace(POSTS[1]!.authorDid, PRIYA.did), authorDid: PRIYA.did, groupDid: BIRDS.did, text: 'Two herons on the island this morning, right where the path bends.', commentCount: 0, editedAt: 0, media: '[]' };
+  const priya = profileOf(PRIYA, [DOGS, BIRDS], [EV_WALK, EV_PUPPY], [POSTS.find((p) => p.authorDid === PRIYA.did)!, priyaBirdsPost]);
+  const profile = $derived.by(() => {
+    switch (sample) {
+      case 'shares-no-group': return { profile: profileOf(PRIYA, [BIRDS], [], [priyaBirdsPost]), statusOf: () => 'none' as const };
+      case 'own': return { profile: profileOf(ME, [DOGS, GARDEN, RUNNERS], [EV_WALK], POSTS.filter((p) => p.authorDid === ME.did)), statusOf: () => 'member' as const };
+      case 'own-empty': return { profile: profileOf({ ...ME, bio: '' }, [], [], []), statusOf: () => 'member' as const };
+      default: return { profile: priya, statusOf: (did: string) => GROUP_STATUS[did] ?? 'none' };
+    }
+  });
 
   const postView = $derived.by(() => {
     switch (sample) {
@@ -118,6 +131,19 @@
       onretry={noop}
     />
   {/key}
+{:else if id === 'profile'}
+  <ProfileScreen
+    handle={sample === 'not-found' ? 'priya.dogpak.space' : PRIYA.handle}
+    profile={sample === 'loading' || sample === 'not-found' || sample === 'error' ? null : profile.profile}
+    status={sample === 'loading' ? 'loading' : sample === 'not-found' ? 'notFound' : sample === 'error' ? 'error' : 'ready'}
+    error={sample === 'error' ? "This profile couldn't be loaded. Check your connection and try again." : null}
+    isMe={sample.startsWith('own')}
+    statusOf={profile.statusOf}
+    canMessage={sample === 'with-key'}
+    onmessage={notConnected('Message (gallery)')}
+    now={NOW}
+    onretry={noop}
+  />
 {:else if id === 'notifications'}
   <NotificationsScreen
     notifications={sample === 'populated' || sample === 'loading-more' ? NOTIFICATIONS : []}

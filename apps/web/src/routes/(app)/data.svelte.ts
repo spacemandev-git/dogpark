@@ -57,5 +57,6 @@ export function shellData() {
     get now() {
       return clock.now;
     },
+    searchPeople: (query: string) => dp.profiles.search(query, 10),
   };
 }

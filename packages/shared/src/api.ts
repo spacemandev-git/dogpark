@@ -96,6 +96,44 @@ export interface UpdateProfileRequest {
   avatarMediaId?: string | null;
 }
 
+/** A post on someone's public profile: enough for a short card that links to the post. */
+export interface ProfilePost {
+  uri: string;
+  groupDid: string;
+  text: string;
+  facets: Facet[];
+  createdAt: number;
+  editedAt: number;
+  commentCount: number;
+  /** How many attachments the post has. The card links to the post rather than showing them. */
+  mediaCount: number;
+}
+
+/**
+ * What anyone signed in may see of a person. Everything here comes from public groups only: those
+ * whose posts anyone signed in can read and that appear in search (or that the viewer belongs to
+ * as well, so it reveals nothing they could not see already). Private groups never show, nor
+ * anything in them.
+ */
+export interface PublicProfile {
+  user: UserSummary & { bio: string };
+  /** Those public groups, largest first. `posts` and `events` name their groups from this list. */
+  groups: GroupSummary[];
+  /**
+   * Events not yet over that this person is going to, soonest first. A group's events and who is
+   * going to them are for its members, so these come only from the listed groups the viewer belongs
+   * to as well, and only from events that show their attendees list.
+   */
+  events: EventSummary[];
+  /** Their newest posts in those groups, newest first, at most `PROFILE_POSTS`. Hidden posts are left out. */
+  posts: ProfilePost[];
+}
+
+/** How many posts a profile shows. */
+export const PROFILE_POSTS = 10;
+/** How many upcoming events a profile shows. */
+export const PROFILE_EVENTS = 20;
+
 export interface SetE2eeKeyRequest {
   publicKey: string;
   keyBackup: KeyBackup;
@@ -338,6 +376,8 @@ export interface ApiRoutes {
   'GET /api/me/e2ee/backup': Route<{ keyBackup: KeyBackup | null }>;
   'GET /api/stdb/token': Route<{ token: string; expiresAt: number }>;
   'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; limit?: number }>;
+  /** Someone's public profile. `:did` may also be their handle, which is how a link to a profile names them. */
+  'GET /api/users/:did/profile': Route<PublicProfile>;
 
   'GET /api/groups/search': Route<{ groups: GroupSummary[] }, never, { q?: string; limit?: number }>;
   'GET /api/groups/check-address': Route<{ available: boolean; handle: string }, never, { address: string }>;

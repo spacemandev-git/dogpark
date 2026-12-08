@@ -11,7 +11,7 @@
   import ConfirmDialog from '../../components/ConfirmDialog.svelte';
   import PersonName from '../../components/PersonName.svelte';
   import { fullDateTime, relativeTime } from '../../format.ts';
-  import { groupPath } from '../../paths.ts';
+  import { groupPath, profilePath } from '../../paths.ts';
   import { flairsFor, memberRoleIds, parseStringList } from '../../rows.ts';
   import type { GroupView, MemberView } from '../../types.ts';
   import NoPermission from './NoPermission.svelte';
@@ -54,7 +54,7 @@
     <ul class="list" role="list">
       {#each shown as m (m.user.did)}
         <li class="member">
-          <Avatar name={m.user.displayName} seed={m.user.did} src={m.user.avatarUrl} size={44} />
+          <Avatar name={m.user.displayName} seed={m.user.did} src={m.user.avatarUrl} size={44} href={profilePath(m.user.handle)} />
           <div class="who">
             <PersonName user={m.user} flairs={flairsFor(memberRoleIds(m.membership), view.roles)} showHandle maxFlairs={3} />
             <span class="muted small" title={fullDateTime(m.membership.joinedAt)}>Joined {relativeTime(m.membership.joinedAt, now)}</span>

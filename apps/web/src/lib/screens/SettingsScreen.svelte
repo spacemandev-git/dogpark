@@ -16,6 +16,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import ImagePicker from '../components/ImagePicker.svelte';
   import PageHeader from '../components/PageHeader.svelte';
+  import { profilePath } from '../paths.ts';
   import type { InstallState } from '../data/pwa.svelte.ts';
   import type { ThemeChoice } from '../theme/preference.svelte.ts';
   import { afterSend } from '../send.ts';
@@ -121,7 +122,7 @@
 <div class="stack sections">
   <section class="card stack" aria-labelledby="set-profile">
     <h2 id="set-profile" class="section-title">Profile</h2>
-    <p class="muted small">Signed in as @{u.handle}</p>
+    <p class="muted small">Signed in as @{u.handle} · <a href={profilePath(u.handle)}>See your profile</a></p>
     <form
       class="stack"
       onsubmit={(e) => {

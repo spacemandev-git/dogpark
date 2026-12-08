@@ -1,10 +1,12 @@
 <!--
   The signed-in layout. Wide screens: a navigation rail on the left (compact under 1200px), the main
   column, and the chats and channels sidebar on the right (from 1200px). Narrow screens: a top bar
-  and a bottom tab bar, where the sidebar becomes the Chats tab.
+  and a bottom tab bar, where the sidebar becomes the Chats tab. "Find people" is in the rail and the top bar, so it is
+  one click away on every page at every width.
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import type { UserSummary } from '@dogpark/shared';
   import type { GroupRow, UserRow } from '@dogpark/stdb';
   import Avatar from '../ui/Avatar.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -12,7 +14,8 @@
   import type { IconName } from '../icons/paths.ts';
   import Logo from '../components/Logo.svelte';
   import ChatsChannelsPanel from '../components/ChatsChannelsPanel.svelte';
-  import { groupPath } from '../paths.ts';
+  import { groupPath, profilePath } from '../paths.ts';
+  import PeopleSearch from './PeopleSearch.svelte';
   import type { ChannelPreview, ChatPreview, LoadStatus } from '../types.ts';
 
   interface Props {
@@ -26,10 +29,13 @@
     /** Hide the right sidebar, for screens that are themselves a chat or the chats list. */
     hideSidebar?: boolean;
     now?: number;
+    /** People whose name or handle matches, for "Find people". */
+    searchPeople: (query: string) => Promise<UserSummary[]>;
     children: Snippet;
   }
 
-  let { me, groups, chats, channels, sidebarStatus = 'ready', unreadNotifications = 0, currentPath, hideSidebar = false, now, children }: Props = $props();
+  let { me, groups, chats, channels, sidebarStatus = 'ready', unreadNotifications = 0, currentPath, hideSidebar = false, now, searchPeople, children }: Props = $props();
+  let findingPeople = $state(false);
   // Conversations with something unread. `/chats` lists chats only; the narrow Inbox lists channels too.
   const unreadChats = $derived(chats.reduce((n, c) => n + (c.unread > 0 ? 1 : 0), 0));
   const unreadInbox = $derived(unreadChats + channels.reduce((n, c) => n + (c.unread > 0 ? 1 : 0), 0));
@@ -71,7 +77,7 @@
   <header class="topbar">
     <a href="/" class="home-link" aria-label="Dog Park home"><Logo size={32} /></a>
     <div class="topbar-actions">
-      <IconButton icon="search" label="Find groups" href="/groups" />
+      <IconButton icon="search" label="Find people" aria-haspopup="dialog" onclick={() => (findingPeople = true)} />
       <a href="/settings" class="me-link" aria-label="Settings and profile"><Avatar name={me.displayName} seed={me.did} src={me.avatarUrl} size={36} /></a>
     </div>
   </header>
@@ -89,6 +95,10 @@
         </li>
       {/each}
     </ul>
+    <button type="button" class="rail-item find" aria-haspopup="dialog" aria-label="Find people" title="Find people" onclick={() => (findingPeople = true)}>
+      <span class="rail-icon"><Icon name="search" size={22} /></span>
+      <span class="rail-label" aria-hidden="true">Find people</span>
+    </button>
     {#if groups.length}
       <p class="rail-heading" id="rail-groups">Your groups</p>
       <ul role="list" class="rail-list groups" aria-labelledby="rail-groups">
@@ -107,9 +117,9 @@
       <span class="rail-icon"><Icon name="plus" size={22} /></span>
       <span class="rail-label">Create a group</span>
     </a>
-    <a href="/settings" class="rail-item me">
+    <a href={profilePath(me.handle)} class="rail-item me" aria-current={currentPath === profilePath(me.handle) ? 'page' : undefined} aria-label="Your profile, {me.displayName}">
       <Avatar name={me.displayName} seed={me.did} src={me.avatarUrl} size={32} />
-      <span class="rail-label"><span class="me-name">{me.displayName}</span><span class="me-handle">@{me.handle}</span></span>
+      <span class="rail-label" aria-hidden="true"><span class="me-name">{me.displayName}</span><span class="me-handle">@{me.handle}</span></span>
     </a>
   </nav>
 
@@ -133,6 +143,8 @@
     {/each}
   </nav>
 </div>
+
+<PeopleSearch bind:open={findingPeople} search={searchPeople} />
 
 <style>
   .shell {
@@ -301,6 +313,13 @@
       color: var(--ink-soft);
       text-decoration: none;
       font-weight: var(--weight-bold);
+    }
+    button.rail-item {
+      width: 100%;
+      border: 0;
+      background: none;
+      font: inherit;
+      cursor: pointer;
     }
     .rail-item:hover {
       background: var(--surface-alt);

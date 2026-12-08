@@ -6,6 +6,7 @@
   import { LIMITS, type ReportReason } from '@dogpark/shared';
   import type { GroupRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
   import Avatar from '../ui/Avatar.svelte';
+  import { profilePath } from '../paths.ts';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import Menu from '../ui/Menu.svelte';
@@ -98,7 +99,7 @@
     </Banner>
   {/if}
   <header>
-    <Avatar name={author?.displayName ?? 'Someone'} seed={post.authorDid} src={author?.avatarUrl} size={44} />
+    <Avatar name={author?.displayName ?? 'Someone'} seed={post.authorDid} src={author?.avatarUrl} size={44} href={author ? profilePath(author.handle) : undefined} />
     <div class="who">
       <span id="post-{post.seq}-{post.groupDid}"><PersonName user={author} {flairs} /></span>
       <span class="meta">

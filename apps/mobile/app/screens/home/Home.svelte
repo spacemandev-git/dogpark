@@ -29,6 +29,7 @@
     onchat,
     onchannel,
     onsettings,
+    onfindpeople,
     oncompose,
     oninvites,
     onfindgroups,
@@ -45,6 +46,7 @@
     onchat: (id: string) => void;
     onchannel: (id: string) => void;
     onsettings: () => void;
+    onfindpeople: () => void;
     oncompose: () => void;
     oninvites: () => void;
     onfindgroups: () => void;
@@ -53,7 +55,7 @@
   } = $props();
 </script>
 
-<Screen title="Dog Park" large={true} lead="none" actions={[{ icon: 'settings', label: 'Settings', ontap: onsettings }]}>
+<Screen title="Dog Park" large={true} lead="none" actions={[{ icon: 'search', label: 'Find people', ontap: onfindpeople }, { icon: 'settings', label: 'Settings', ontap: onsettings }]}>
   <StateView state={$source} skeleton="feed" {onretry}>
     {#snippet ready(home: HomeData)}
       <gridLayout>

@@ -3,6 +3,7 @@
   the report resolved. Hiding writes a takedown label as the group, so other apps can honour it too.
 -->
 <script lang="ts">
+  import { AccessibilityRole } from '@nativescript/core';
   import type { ModSubject } from '@dogpark/shared';
   import type { GroupAdminData, Source } from '../../data/types.ts';
   import Screen from '../../ui/Screen.svelte';
@@ -19,11 +20,13 @@
     onretry,
     onhide,
     onresolve,
+    onperson,
   }: {
     source: Source<GroupAdminData>;
     onretry: () => void;
     onhide: (subject: string, hidden: boolean) => Promise<void>;
     onresolve: (subject: string) => Promise<void>;
+    onperson: (did: string) => void;
   } = $props();
 
   let view = $state(0);
@@ -63,8 +66,9 @@
               {#each list as s (s.subject)}
                 <stackLayout class="card" margin="0 16 8 16">
                   <gridLayout rows="auto" columns="auto, *, auto">
-                    {#if s.author}<Avatar col={0} name={s.author.displayName} id={s.author.did} src={s.author.avatarUrl} size={32} />{/if}
-                    <label col={1} text={s.author?.displayName ?? 'Unknown author'} class="ink w-bold" marginLeft={8} verticalAlignment="middle" />
+                    {#if s.author}<Avatar col={0} name={s.author.displayName} id={s.author.did} src={s.author.avatarUrl} size={32} ontap={() => s.author && onperson(s.author.did)} />{/if}
+                    <label col={1} text={s.author?.displayName ?? 'Unknown author'} class="ink w-bold" marginLeft={8} verticalAlignment="middle"
+                      accessibilityRole={s.author ? AccessibilityRole.Button : undefined} ontap={() => s.author && onperson(s.author.did)} />
                     <label col={2} text={`${plural(s.reportCount, 'report')} · ${ago(s.updatedAt)}`} class="caption soft" verticalAlignment="middle" />
                   </gridLayout>
                   <label text={s.excerpt || 'The reported item is not in the index yet.'} class={s.hidden ? 'faint' : 'ink'} textWrap={true} maxLines={4} marginTop={8} />

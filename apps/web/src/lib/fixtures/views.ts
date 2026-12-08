@@ -1,8 +1,8 @@
 /** Builds screen-ready view models from the fixture rows, the way the live data layer will from stores. */
 
-import { hasPower, type RsvpStatus, type SharedEventPreview } from '@dogpark/shared';
-import type { EventRow, GroupRow, RoleRow } from '@dogpark/stdb';
-import { flairsFor, memberRoleIds, parseLocation, powersFor } from '../rows.ts';
+import { hasPower, type GroupSummary, type ProfilePost, type PublicProfile, type RsvpStatus, type SharedEventPreview } from '@dogpark/shared';
+import type { EventRow, GroupRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
+import { flairsFor, memberRoleIds, parseFacets, parseLocation, parseMedia, powersFor } from '../rows.ts';
 import type { AttendeeView, ChannelPreview, GroupView, MemberView, Viewer } from '../types.ts';
 import {
   ALL_GROUPS,
@@ -117,5 +117,39 @@ export function sharedPreviewOf(e: EventRow, viewer: SharedEventPreview['viewer'
       cancelled: e.cancelled,
     },
     viewer,
+  };
+}
+
+const groupSummaryOf = (g: GroupRow): GroupSummary => ({
+  did: g.did,
+  handle: g.handle,
+  name: g.name,
+  description: g.description,
+  avatarUrl: g.avatarUrl,
+  bannerUrl: g.bannerUrl,
+  visibility: g.visibility as GroupSummary['visibility'],
+  joinPolicy: g.joinPolicy as GroupSummary['joinPolicy'],
+  listed: g.listed,
+  memberCount: g.memberCount,
+});
+
+const profilePostOf = (p: PostRow): ProfilePost => ({
+  uri: p.uri,
+  groupDid: p.groupDid,
+  text: p.text,
+  facets: parseFacets(p.facets),
+  createdAt: p.createdAt,
+  editedAt: p.editedAt,
+  commentCount: p.commentCount,
+  mediaCount: parseMedia(p.media).length,
+});
+
+/** A profile as the API returns it: the person's public groups, the events they're going to that the viewer may see, and their newest posts. */
+export function profileOf(user: UserRow, groups: readonly GroupRow[], events: readonly EventRow[], posts: readonly PostRow[]): PublicProfile {
+  return {
+    user: { did: user.did, handle: user.handle, displayName: user.displayName, avatarUrl: user.avatarUrl, bio: user.bio },
+    groups: groups.map(groupSummaryOf),
+    events: events.map((e) => sharedPreviewOf(e, null).event),
+    posts: posts.filter((p) => !p.hidden).map(profilePostOf),
   };
 }

@@ -19,7 +19,7 @@ import type {
   PostView,
   RoleView,
 } from '@dogpark/client-core';
-import type { GroupSummary, MeResponse, UserSummary } from '@dogpark/shared';
+import type { EventSummary, GroupSummary, MeResponse, UserSummary } from '@dogpark/shared';
 import type { ChannelMessageRow, ChannelRow, ChatRow, CommentRow, EventRow, GroupRow, MembershipRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
 import type { ChannelPreview, ChatPreview, GroupView, MemberView, Viewer } from '../types.ts';
 
@@ -220,6 +220,32 @@ export function eventRow(e: EventView): EventRow {
     hosts: json(e.hosts),
     shareToken: '',
     createdBy: e.createdBy,
+    goingCount: e.goingCount,
+    createdAt: 0,
+    updatedAt: 0,
+    cancelled: e.cancelled,
+  };
+}
+
+/** An event from an API answer (a profile, a shared link), which carries no hosts, share token or capacity. */
+export function eventSummaryRow(e: EventSummary): EventRow {
+  return {
+    uri: e.uri,
+    groupDid: e.groupDid,
+    name: e.name,
+    description: e.description,
+    bannerUrl: e.bannerUrl,
+    startsAt: e.startsAt,
+    endsAt: e.endsAt,
+    timezone: e.timezone,
+    location: e.location ? json(e.location) : '',
+    showAttendees: e.showAttendees,
+    shareable: false,
+    requiresApproval: e.requiresApproval,
+    capacity: 0,
+    hosts: '[]',
+    shareToken: '',
+    createdBy: '',
     goingCount: e.goingCount,
     createdAt: 0,
     updatedAt: 0,

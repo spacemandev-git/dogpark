@@ -37,6 +37,7 @@ export const ENTRIES: GalleryEntry[] = [
   { id: 'groups', title: 'Find groups', area: 'app', states: ['discover', 'results', 'no-results', 'searching', 'search-error', 'suggestions-loading'], shell: '/groups' },
   { id: 'create-group', title: 'Create group', area: 'app', states: ['empty', 'checking', 'available', 'taken', 'saving', 'error'], shell: '/groups/new' },
   { id: 'post', title: 'Post and comments', area: 'app', states: ['as-admin', 'as-author', 'as-member', 'as-visitor', 'area-outside', 'area-no-location', 'area-denied', 'hidden-as-moderator', 'comments-loading', 'comments-error', 'loading', 'not-found'], shell: '/g/post' },
+  { id: 'profile', title: 'Profile', area: 'app', states: ['someone', 'shares-no-group', 'with-key', 'own', 'own-empty', 'loading', 'not-found', 'error'], shell: '/u/priya' },
   { id: 'notifications', title: 'Notifications', area: 'app', states: ['populated', 'loading-more', ...LOADING_EMPTY_ERROR], shell: '/notifications' },
   { id: 'settings', title: 'Settings', area: 'app', states: ['default', 'push-on', 'push-denied', 'push-unsupported', 'install-available', 'install-ios', 'chat-locked', 'chat-not-set-up', 'saving', 'location-off', 'location-error', 'passphrase-error', 'sign-out-everywhere', 'sign-out-everywhere-error'], shell: '/settings' },
   { id: 'inbox', title: 'Chats and channels (narrow tab)', area: 'app', states: ['populated', ...LOADING_EMPTY_ERROR], shell: '/inbox', hideSidebar: true },

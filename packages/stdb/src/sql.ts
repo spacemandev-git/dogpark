@@ -90,3 +90,8 @@ export function rowsOfContainerSql(table: 'post' | 'comment' | 'channel_message'
   const column = table === 'channel_message' ? 'channelId' : 'groupDid';
   return `SELECT * FROM ${table} WHERE ${column} = ${sqlString(container)}`;
 }
+
+/** Every post by one author. `post.authorDid` is indexed. */
+export function postsByAuthorSql(authorDid: string): string {
+  return `SELECT * FROM post WHERE authorDid = ${sqlString(authorDid)}`;
+}

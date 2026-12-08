@@ -5,7 +5,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { onDestroy } from 'svelte';
-  import { CHATS, MY_GROUPS, NOTIFICATIONS, NOW } from '../fixtures/index.ts';
+  import { CHATS, MENTIONABLE, MY_GROUPS, NOTIFICATIONS, NOW } from '../fixtures/index.ts';
   import { CHANNEL_PREVIEWS, VIEWER } from '../fixtures/views.ts';
   import { setMediaResolver } from '../media.ts';
   import { fixtureMediaResolver } from '../fixtures/index.ts';
@@ -43,6 +43,12 @@
   const bare = $derived(page.url.searchParams.has('bare'));
   const sidebarStatus = $derived(state === 'sidebar-loading' ? 'loading' : state === 'sidebar-error' ? 'error' : 'ready');
   const sidebarEmpty = $derived(state === 'sidebar-empty');
+  /** "Find people" over the fixture people, after a short wait like a real search. */
+  async function searchPeople(query: string) {
+    await new Promise((r) => setTimeout(r, 300));
+    const q = query.toLowerCase();
+    return MENTIONABLE.filter((u) => `${u.displayName} ${u.handle}`.toLowerCase().includes(q));
+  }
   const THEMES: ThemeChoice[] = ['system', 'light', 'dark'];
 </script>
 
@@ -97,6 +103,7 @@
     currentPath={entry.shell}
     hideSidebar={entry.hideSidebar}
     now={NOW}
+    {searchPeople}
   >
     {@render specimen()}
   </AppShell>

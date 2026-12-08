@@ -1,17 +1,54 @@
-/** The signed-in person: profile, onboarding, last location, encrypted-chat keys, and user search. */
+/** The signed-in person: profile, onboarding, last location, encrypted-chat keys; user search and other people's public profiles. */
 
-import { LIMITS, normalizePersonLocation, NSID, type KeyBackup, type LatLng, type MediaRef, type ProfileRecord } from '@dogpark/shared';
-import type { UserRow } from '@dogpark/stdb';
+import {
+  LIMITS,
+  normalizePersonLocation,
+  NSID,
+  PROFILE_EVENTS,
+  PROFILE_POSTS,
+  sanitizeFacets,
+  type KeyBackup,
+  type LatLng,
+  type MediaRef,
+  type ProfilePost,
+  type ProfileRecord,
+  type PublicProfile,
+} from '@dogpark/shared';
+import type { GroupRow, PostRow, UserRow } from '@dogpark/stdb';
 import { Hono } from 'hono';
 import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
-import { invalid } from '../errors.ts';
+import { invalid, notFound } from '../errors.ts';
 import type { RateLimiter } from '../http/rate-limit.ts';
 import { canReadGroup, isMember, requireGroup } from '../domain/access.ts';
 import { mediaIdFromUrl, mediaRefFromRow } from '../domain/groups.ts';
-import { meResponse, parseKeyBackup, userSummary } from '../domain/views.ts';
+import { eventSummary, groupSummary, meResponse, parseKeyBackup, userSummary } from '../domain/views.ts';
 import { readJson, readQuery, type Fields } from '../http/validate.ts';
 
 const B64U_RE = /^[A-Za-z0-9_-]+$/;
+
+/** An event without an end counts as on for this long after it starts, as client-core's `upcoming` does. */
+const EVENT_ASSUMED_LENGTH_MS = 6 * 60 * 60 * 1000;
+
+function profilePost(row: PostRow): ProfilePost {
+  let facets: unknown = [];
+  let media: unknown = [];
+  try {
+    facets = JSON.parse(row.facets || '[]');
+    media = JSON.parse(row.media || '[]');
+  } catch {
+    // A malformed column shows the text alone.
+  }
+  return {
+    uri: row.uri,
+    groupDid: row.groupDid,
+    text: row.text,
+    facets: sanitizeFacets(row.text, facets),
+    createdAt: row.createdAt,
+    editedAt: row.editedAt,
+    commentCount: row.commentCount,
+    mediaCount: Array.isArray(media) ? media.length : 0,
+  };
+}
 
 const LOCATION_INVALID = 'Your location could not be read. Allow location access and try again.';
 
@@ -188,6 +225,59 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     }
     scored.sort((a, b) => b.score - a.score || a.did.localeCompare(b.did));
     return c.json({ users: scored.slice(0, limit).map((s) => userSummary(index, s.did)) });
+  });
+
+  app.get('/api/users/:did/profile', auth.requireOnboarded, async (c) => {
+    // A link to a profile is written with the handle, so this takes either.
+    const named = (c.req.param('did') ?? '').replace(/^@/, '');
+    const user = named.startsWith('did:') ? index.getUser(named) : named.length <= 253 ? index.getUserByHandle(named.toLowerCase()) : undefined;
+    if (!user) throw notFound('That person');
+    const viewer = c.var.viewer.did;
+
+    // Public groups only. An unlisted one shows only to someone who belongs to it too, since
+    // listing it here would be a way to find it that search deliberately does not give.
+    const groups: GroupRow[] = [];
+    for (const membership of index.listMembershipsOf(user.did)) {
+      const group = index.getGroup(membership.groupDid);
+      if (!group || group.visibility !== 'public') continue;
+      if (!group.listed && !isMember(index, group.did, viewer)) continue;
+      groups.push(group);
+    }
+    groups.sort((a, b) => b.memberCount - a.memberCount || a.name.localeCompare(b.name));
+    const shown = new Set(groups.map((g) => g.did));
+
+    // A group's events and who is going to them are for its members, public group or not
+    // (`event_rsvps`), so only the groups the viewer belongs to as well contribute events.
+    const at = now();
+    const events = groups
+      .filter((group) => isMember(index, group.did, viewer))
+      .flatMap((group) => index.listEvents(group.did))
+      .filter(
+        (event) =>
+          event.showAttendees &&
+          !event.cancelled &&
+          (event.endsAt || event.startsAt + EVENT_ASSUMED_LENGTH_MS) >= at &&
+          index.getRsvp(event.uri, user.did)?.status === 'going',
+      )
+      .sort((a, b) => a.startsAt - b.startsAt || a.uri.localeCompare(b.uri))
+      .slice(0, PROFILE_EVENTS)
+      .map((event) => eventSummary(index, event));
+
+    const posts = shown.size
+      ? (await index.listPostsBy(user.did))
+          .filter((post) => shown.has(post.groupDid) && !post.hidden)
+          .sort((a, b) => b.createdAt - a.createdAt || a.uri.localeCompare(b.uri))
+          .slice(0, PROFILE_POSTS)
+          .map(profilePost)
+      : [];
+
+    const profile: PublicProfile = {
+      user: { ...userSummary(index, user.did), bio: user.bio },
+      groups: groups.map(groupSummary),
+      events,
+      posts,
+    };
+    return c.json(profile);
   });
 
   return app;

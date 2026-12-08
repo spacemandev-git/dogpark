@@ -6,6 +6,7 @@
   import { LIMITS, type ReportReason, type UserSummary } from '@dogpark/shared';
   import type { RoleRow, UserRow } from '@dogpark/stdb';
   import Avatar from '../ui/Avatar.svelte';
+  import { profilePath } from '../paths.ts';
   import Button from '../ui/Button.svelte';
   import Menu from '../ui/Menu.svelte';
   import type { MenuItem } from '../ui/types.ts';
@@ -85,7 +86,7 @@
     {@const embed = parseEmbed(c.embed)}
     <li class={['comment', { hidden: c.hidden }]}>
       <div class="body">
-        <Avatar name={author?.displayName ?? 'Someone'} seed={c.authorDid} src={author?.avatarUrl} size={32} />
+        <Avatar name={author?.displayName ?? 'Someone'} seed={c.authorDid} src={author?.avatarUrl} size={32} href={author ? profilePath(author.handle) : undefined} />
         <div class="content">
           <div class="bubble">
             <div class="head">

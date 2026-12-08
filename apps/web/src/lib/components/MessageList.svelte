@@ -8,6 +8,7 @@
   import type { RoleRow } from '@dogpark/stdb';
   import { tick, untrack } from 'svelte';
   import Avatar from '../ui/Avatar.svelte';
+  import { profilePath } from '../paths.ts';
   import Button from '../ui/Button.svelte';
   import Menu from '../ui/Menu.svelte';
   import type { MenuItem } from '../ui/types.ts';
@@ -122,7 +123,7 @@
           <div class="unread" role="separator" aria-label="{newCount} new messages"><span>New</span></div>
         {/if}
         <div class={['run', { mine }]}>
-          <Avatar name={author?.displayName ?? 'Someone'} seed={run.authorDid} src={author?.avatarUrl} size={36} />
+          <Avatar name={author?.displayName ?? 'Someone'} seed={run.authorDid} src={author?.avatarUrl} size={36} href={author ? profilePath(author.handle) : undefined} />
           <div class="run-body">
             <div class="run-head">
               <PersonName user={author} flairs={flairsOf(run.authorDid)} maxFlairs={1} />

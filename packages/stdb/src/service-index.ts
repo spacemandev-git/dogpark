@@ -119,6 +119,8 @@ export interface ServiceIndexReads {
   listPosts(groupDid: string): Promise<PostRow[]>;
   listComments(groupDid: string): Promise<CommentRow[]>;
   listChannelMessages(channelId: string): Promise<ChannelMessageRow[]>;
+  /** Every post one person has written, in any group. For their profile; callers filter by group. */
+  listPostsBy(authorDid: string): Promise<PostRow[]>;
 }
 
 export interface ServiceIndexWrites {

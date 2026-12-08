@@ -19,7 +19,7 @@
   import RsvpButtons from '../../components/RsvpButtons.svelte';
   import TicketQr from '../../components/TicketQr.svelte';
   import { eventWhen, plural } from '../../format.ts';
-  import { eventPath, groupPath } from '../../paths.ts';
+  import { eventPath, groupPath, profilePath } from '../../paths.ts';
   import { parseLocation } from '../../rows.ts';
   import type { AttendeeView, LoadStatus, Viewer } from '../../types.ts';
 
@@ -118,8 +118,8 @@
         <ul class="guests" role="list">
           {#each [...going, ...interested] as a (a.user.did)}
             <li>
-              <Avatar name={a.user.displayName} seed={a.user.did} src={a.user.avatarUrl} size={36} />
-              <span class="g-name">{a.user.displayName}</span>
+              <Avatar name={a.user.displayName} seed={a.user.did} src={a.user.avatarUrl} size={36} href={profilePath(a.user.handle)} />
+              <a class="g-name" href={profilePath(a.user.handle)}>{a.user.displayName}</a>
               <span class="muted small">{a.status === 'going' ? 'Going' : 'Interested'}{a.isGuest ? ' · guest' : ''}</span>
             </li>
           {/each}
@@ -199,11 +199,16 @@
     column-gap: var(--space-sm);
     align-items: center;
   }
-  .guests :global(.avatar) {
+  .guests li > :global(:first-child) {
     grid-row: span 2;
   }
   .g-name {
     font-weight: var(--weight-semibold);
+    color: inherit;
+    text-decoration: none;
+  }
+  .g-name:hover {
+    text-decoration: underline;
   }
   .muted :global(svg) {
     display: inline;

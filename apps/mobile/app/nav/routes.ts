@@ -50,6 +50,7 @@ import SafetyNumber from '../screens/chats/SafetyNumber.svelte';
 import Passphrase from '../screens/chats/Passphrase.svelte';
 import Notifications from '../screens/notifications/Notifications.svelte';
 import Person from '../screens/people/Person.svelte';
+import FindPeople from '../screens/people/FindPeople.svelte';
 import ImageViewer from '../screens/media/ImageViewer.svelte';
 
 const link = (url: string) => {
@@ -110,14 +111,23 @@ export const go = {
     });
   },
 
+  /** Someone's profile. `did` may also be a handle. */
   person(did: string) {
     push(Person, {
       source: data.person(did),
       onretry: retry,
       onmessage: async (other: string) => go.chat(await actions.createChat('dm', [other], '')),
       ongroup: (g: string) => go.group(g),
+      onevent: go.event,
+      onpost: go.post,
+      onperson: go.person,
+      onlink: link,
       onsettings: go.settings,
     });
+  },
+
+  findPeople() {
+    push(FindPeople, { onsearch: actions.searchPeople, onperson: go.person });
   },
 
   channel(id: string) {
@@ -199,6 +209,7 @@ export const go = {
       ondecide: (did: string, accept: boolean) => actions.decideRsvp(uri, did, accept),
       onundo: (did: string) => actions.undoCheckIn(uri, did),
       onscan: () => go.checkIn(uri),
+      onperson: go.person,
     });
   },
 
@@ -397,7 +408,7 @@ export const go = {
           oncancel: (member: string) => actions.cancelInvite(did, member),
         });
       case 'moderation':
-        return push(ModQueue, { ...base, onhide: actions.hide, onresolve: (subject: string) => actions.resolveReport(did, subject) });
+        return push(ModQueue, { ...base, onhide: actions.hide, onresolve: (subject: string) => actions.resolveReport(did, subject), onperson: go.person });
     }
   },
 
@@ -461,6 +472,7 @@ export const tabRoots = {
     onchat: go.chat,
     onchannel: go.channel,
     onsettings: go.settings,
+    onfindpeople: go.findPeople,
     oncompose: () => go.compose(),
     oninvites: () => selectTab('groups'),
     onfindgroups: () => selectTab('groups'),

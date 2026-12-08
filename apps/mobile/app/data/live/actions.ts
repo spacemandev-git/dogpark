@@ -145,6 +145,7 @@ export const liveActions: Actions = {
 
   searchGroups: (query) => dp.groups.search(query),
   searchUsers: (query, groupDid) => dp.composer.searchMentions(query, groupDid, 10),
+  searchPeople: (query) => dp.profiles.search(query, 20),
   checkGroupAddress: (address) => dp.groups.checkAddress(address),
   async createGroup(draft) {
     const avatar = draft.avatar ? await upload(draft.avatar, { kind: 'profile', id: '' }) : null;

@@ -8,7 +8,7 @@
   import Skeleton from '../../ui/Skeleton.svelte';
   import TextField from '../../ui/TextField.svelte';
   import PersonName from '../../components/PersonName.svelte';
-  import { groupPath } from '../../paths.ts';
+  import { groupPath, profilePath } from '../../paths.ts';
   import { flairsFor, memberRoleIds } from '../../rows.ts';
   import { plural } from '../../format.ts';
   import type { GroupView, LoadStatus, MemberView } from '../../types.ts';
@@ -49,7 +49,7 @@
     <ul class="list" role="list">
       {#each shown as m (m.user.did)}
         <li class="member">
-          <Avatar name={m.user.displayName} seed={m.user.did} src={m.user.avatarUrl} size={44} />
+          <Avatar name={m.user.displayName} seed={m.user.did} src={m.user.avatarUrl} size={44} href={profilePath(m.user.handle)} />
           <PersonName user={m.user} flairs={flairsFor(memberRoleIds(m.membership), roles)} showHandle maxFlairs={3} />
         </li>
       {/each}

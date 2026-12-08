@@ -22,3 +22,6 @@ export function eventPath(groupHandle: string, eventUri: string, section = ''): 
 }
 
 export const chatPath = (chatId: string, section = '') => `/chats/${encodeURIComponent(chatId)}${section ? `/${section}` : ''}`;
+
+/** A person's profile, named by handle so the link reads well; the API also takes a DID. */
+export const profilePath = (handle: string) => `/u/${encodeURIComponent(handle)}`;

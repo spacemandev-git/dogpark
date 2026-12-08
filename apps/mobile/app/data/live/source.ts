@@ -581,18 +581,45 @@ function composeTargets(): Readable<Loadable<import('../types.ts').ComposeTarget
   );
 }
 
-function person(did: string): Readable<Loadable<import('../types.ts').PersonData>> {
-  const fetched = fromPromise(() => dp.people.fetch([did]));
-  const user = dp.people.attach(readable(did), (d) => [d], (d, users) => users.get(d) ?? null);
-  const all = derived([fetched, user, myGroupDetails(), dp.groups.mine], (v) => v);
-  return screen(all, ([f, row, details, mine]): Loadable<PersonData> => {
-    if (!row) {
-      if (f.status === 'loading') return { status: 'loading' };
-      throw new Missing(f.error ?? 'Dog Park does not know this person yet.');
-    }
-    const shared: import('@dogpark/stdb').GroupRow[] = [];
-    for (const g of mine.data) if (details.get(g.group.did)?.data.members.some((m) => m.did === did)) shared.push(groupRow(g.group));
-    return { status: 'ready', value: { user: row, sharedGroups: shared, isMe: did === myDid(), canMessage: !!row.e2eePublicKey } };
+function person(didOrHandle: string): Readable<Loadable<PersonData>> {
+  const profile = fromPromise(() => dp.profiles.get(didOrHandle));
+  // The profile has no chat key; the public `user` row does, and says whether a chat can start.
+  // The lookup settles first so "cannot message" never flashes up while the row is on its way.
+  const withRow = chain(profile, (p) => p.data?.user.did ?? null, (did) => {
+    const fetched = fromPromise(() => dp.people.fetch([did]));
+    const row = dp.people.attach(readable(did), (d) => [d], (d, users) => users.get(d) ?? null);
+    return derived([fetched, row], ([f, r]) => ({ settled: f.status !== 'loading', row: r }));
+  });
+  const all = derived([withRow, myGroupDids, dp.events.myRsvps], (v) => v);
+  return screen(all, ([{ outer: p, inner }, mine, rsvps]): Loadable<PersonData> => {
+    if (p.status === 'error') return { status: 'error', message: p.error ?? 'Dog Park could not load this profile.' };
+    if (p.status === 'loading' || !p.data || !inner?.settled) return { status: 'loading' };
+    const { user, groups: publicGroups, events: upcoming, posts } = p.data;
+    const me = myDid();
+    const groupsByDid = new Map(publicGroups.map((g) => [g.did, summaryGroupRow(g)]));
+    const groupFor = (did: string, name = 'A group') => groupsByDid.get(did) ?? stubGroupRow(did, name);
+    const myGroups = new Set(mine);
+    return {
+      status: 'ready',
+      value: {
+        user: {
+          did: user.did,
+          handle: user.handle,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          bio: user.bio,
+          e2eePublicKey: inner.row?.e2eePublicKey ?? '',
+          createdAt: 0,
+          updatedAt: 0,
+        },
+        groups: [...groupsByDid.values()],
+        events: upcoming.map((e) => ({ ...sharedEventItem(e, me, rsvps.data.get(e.uri) ?? null), group: groupFor(e.groupDid, e.groupName) })),
+        posts: posts.map((post) => ({ post, group: groupFor(post.groupDid) })),
+        sharesGroup: publicGroups.some((g) => myGroups.has(g.did)),
+        isMe: user.did === me,
+        canMessage: !!inner.row?.e2eePublicKey,
+      },
+    };
   });
 }
 

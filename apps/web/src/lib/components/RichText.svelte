@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { segmentRichText, type Facet } from '@dogpark/shared';
+  import { profilePath } from '../paths.ts';
   import type { People } from '../types.ts';
 
   interface Props {
@@ -23,7 +24,8 @@
     {#if seg.link}
       <a href={seg.link.uri} target="_blank" rel="noopener noreferrer">{seg.text}</a>
     {:else if seg.mention}
-      <span class="mention" title={people?.get(seg.mention.did)?.displayName}>{seg.text}</span>
+      <!-- By DID: the handle typed in the text may since have changed; the profile route takes either. -->
+      <a class="mention" href={profilePath(seg.mention.did)} title={people?.get(seg.mention.did)?.displayName}>{seg.text}</a>
     {:else}
       {seg.text}
     {/if}
@@ -45,8 +47,12 @@
   .mention {
     color: var(--primary-strong);
     font-weight: var(--weight-bold);
+    text-decoration: none;
   }
-  a {
+  .mention:hover {
+    text-decoration: underline;
+  }
+  a:not(.mention) {
     word-break: break-all;
   }
 </style>

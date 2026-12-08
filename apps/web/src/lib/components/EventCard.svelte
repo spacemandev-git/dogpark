@@ -54,6 +54,8 @@
     text-decoration: none;
     overflow: hidden;
     min-width: 0;
+    /* The variant class "row" is also a global layout utility, which centres its children. */
+    align-items: stretch;
   }
   .event-card:hover {
     border-color: var(--control-line);

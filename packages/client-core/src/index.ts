@@ -9,6 +9,7 @@ export { ApiClient, ApiClientError, isApiError, cancelSource, encodeQuery, type 
 export { RealtimeHub, combine, switchOn, fanOut, peek, waitFor, loading, ready, type Loadable, type LoadStatus, type Paged, type ConnectionStatus } from './live.ts';
 export { Session, parseQuery, LOCATION_REFRESH_MS, type SessionState, type ConnectRealtime, type ShareLocationResult } from './session.ts';
 export { People, personFrom, type Person, type PeopleMap } from './people.ts';
+export { Profiles } from './profiles.ts';
 export {
   Groups,
   computeViewer,

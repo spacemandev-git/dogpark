@@ -185,6 +185,7 @@ export function createMemoryIndex(): MemoryIndex {
     listPosts: async (groupDid) => [...posts.values()].filter((p) => p.groupDid === groupDid).map(copy),
     listComments: async (groupDid) => [...comments.values()].filter((c) => c.groupDid === groupDid).map(copy),
     listChannelMessages: async (channelId) => [...messages.values()].filter((m) => m.channelId === channelId).map(copy),
+    listPostsBy: async (authorDid) => [...posts.values()].filter((p) => p.authorDid === authorDid).map(copy),
 
     // ----- Writes --------------------------------------------------------------------------------
     async putUser(row) {

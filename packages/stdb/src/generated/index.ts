@@ -490,6 +490,9 @@ const tablesSchema = __schema({
   post: __table({
     name: 'post',
     indexes: [
+      { accessor: 'authorDid', name: 'post_authorDid_idx_btree', algorithm: 'btree', columns: [
+        'authorDid',
+      ] },
       { accessor: 'byGroupSeq', name: 'post_groupDid_seq_idx_btree', algorithm: 'btree', columns: [
         'groupDid',
         'seq',

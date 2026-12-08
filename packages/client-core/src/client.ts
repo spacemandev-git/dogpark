@@ -19,6 +19,7 @@ import { Media } from './media.ts';
 import { Moderation } from './moderation.ts';
 import { Notifications } from './notifications.ts';
 import { People } from './people.ts';
+import { Profiles } from './profiles.ts';
 import type { Platform } from './platform.ts';
 import { Push } from './push.ts';
 import { Session, type ConnectRealtime } from './session.ts';
@@ -40,6 +41,8 @@ export interface DogPark {
   /** The realtime connection: `offline` until signed in, then `connecting`, `connected` or `disconnected`. */
   connection: Readable<ConnectionStatus>;
   people: People;
+  /** People search and other people's public profiles. */
+  profiles: Profiles;
   groups: Groups;
   feed: Feed;
   channels: Channels;
@@ -89,6 +92,7 @@ export function createDogPark(options: DogParkOptions): DogPark {
     session,
     connection: hub.status,
     people,
+    profiles: new Profiles(session),
     groups,
     feed: new Feed(hub, session, people, groups),
     channels: new Channels(hub, session, people),

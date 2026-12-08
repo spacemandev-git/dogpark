@@ -298,6 +298,11 @@ always empty, and cannot be dropped.
 - `POST /api/events/checkin` takes the event the scanner has open (`eventUri`) and refuses a
   ticket for any other, even another event of the same host.
 - `GET /api/groups/:did` also takes a handle, so a `/g/<handle>` link to an unlisted group opens.
+- `GET /api/users/:did/profile` (also by handle; the web page is `/u/<handle>`) is a person's public
+  profile: their public groups (listed, or unlisted ones the viewer is in too), their newest posts in
+  those, and upcoming events they are going to that show attendees. A group's events and who is
+  going are for its members, public group or not, so events come only from groups the viewer shares.
+  Posts by author come from `ServiceIndex.listPostsBy`, a one-off read on the `post.authorDid` index.
 - `/auth/login` takes `returnTo`, a path in the app to land on after signing in.
 - A shared event link is `<origin>/e/<token>`. The website shows it; the phone apps claim it once
   `ANDROID_CERT_FINGERPRINTS` and `APPLE_APP_IDS` are set, which makes the API serve

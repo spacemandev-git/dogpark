@@ -189,7 +189,8 @@ const post = table(
     uri: t.string().primaryKey(),
     groupDid: t.string(),
     seq: t.u32(),
-    authorDid: t.string(),
+    // Indexed for a person's profile, which lists their posts across groups.
+    authorDid: t.string().index('btree'),
     text: t.string(),
     facets: t.string(),
     media: t.string(),

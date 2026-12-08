@@ -3,6 +3,7 @@
   event that needs approval.
 -->
 <script lang="ts">
+  import { AccessibilityRole } from '@nativescript/core';
   import type { Attendee, EventAdminData, Source } from '../../data/types.ts';
   import Screen from '../../ui/Screen.svelte';
   import StateView from '../../ui/StateView.svelte';
@@ -13,12 +14,13 @@
   import { clockTime } from '../../lib/format.ts';
   import { toastError } from '../../ui/toast.ts';
 
-  let { source, onretry, ondecide, onundo, onscan }: {
+  let { source, onretry, ondecide, onundo, onscan, onperson }: {
     source: Source<EventAdminData>;
     onretry: () => void;
     ondecide: (attendeeDid: string, accept: boolean) => Promise<void>;
     onundo: (attendeeDid: string) => Promise<void>;
     onscan: () => void;
+    onperson: (did: string) => void;
   } = $props();
 
   let view = $state(0);
@@ -62,8 +64,9 @@
             <stackLayout paddingBottom={24}>
               {#each lists[view]! as a (a.rsvp.id)}
                 <gridLayout rows="auto" columns="auto, *, auto" class="row">
-                  <Avatar col={0} name={a.user.displayName} id={a.user.did} src={a.user.avatarUrl} size={40} />
-                  <stackLayout col={1} marginLeft={12} verticalAlignment="middle">
+                  <!-- The row holds buttons, so the avatar and name open the person on their own. -->
+                  <Avatar col={0} name={a.user.displayName} id={a.user.did} src={a.user.avatarUrl} size={40} ontap={() => onperson(a.user.did)} />
+                  <stackLayout col={1} marginLeft={12} verticalAlignment="middle" accessible={true} accessibilityRole={AccessibilityRole.Button} accessibilityLabel={a.user.displayName} ontap={() => onperson(a.user.did)}>
                     <label text={a.user.displayName} class="ink w-bold" />
                     <label text={a.rsvp.checkedInAt ? `Checked in at ${clockTime(a.rsvp.checkedInAt)}` : a.rsvp.status === 'requested' ? 'Asked to go' : a.rsvp.status === 'going' ? 'Not checked in' : a.rsvp.status === 'interested' ? 'Interested' : 'Not going'} class="caption {a.rsvp.checkedInAt ? 'success' : 'soft'}" />
                   </stackLayout>
