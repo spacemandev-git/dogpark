@@ -1,7 +1,14 @@
-/** The signed-in person: profile, onboarding, last location, encrypted-chat keys; user search and other people's public profiles. */
+/**
+ * The signed-in person: profile, onboarding, last location, encrypted-chat keys, notification
+ * settings; user search and other people's public profiles.
+ */
 
 import {
+  isDefaultNotifySettings,
   LIMITS,
+  NOTIFY_SCOPES,
+  notifySettingsJson,
+  parseNotifySettings,
   normalizePersonLocation,
   NSID,
   PROFILE_EVENTS,
@@ -194,6 +201,25 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     const priv = index.getUserPrivate(did)!;
     await index.putUserPrivate({ ...priv, zip: '', zipUpdatedAt: 0, keyBackup: JSON.stringify(keyBackup) });
     await index.putUser({ ...index.getUser(did)!, e2eePublicKey: publicKey, updatedAt: now() });
+    return c.json({ ok: true as const });
+  });
+
+  app.put('/api/notify-settings', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const did = c.var.viewer.did;
+    const scope = body.oneOf('scope', NOTIFY_SCOPES);
+    const target = body.string('target', { max: 1024, trim: false });
+    const settings = parseNotifySettings(scope, body.raw('settings'));
+    if (!settings) throw invalid('settings has a value that setting cannot take.');
+    // Only for something the caller belongs to; anything else answers as if it did not exist.
+    if (scope === 'group' && !isMember(index, target, did)) throw notFound('That group');
+    if (scope === 'chat' && !index.getChatMember(target, did)) throw notFound('That chat');
+    if (scope === 'event') {
+      const event = index.getEvent(target);
+      // A guest who answered through a share link is not a member but is reminded and told of changes too.
+      if (!event || (!isMember(index, event.groupDid, did) && !index.getRsvp(target, did))) throw notFound('That event');
+    }
+    await index.setNotifySetting(did, scope, target, isDefaultNotifySettings(scope, settings) ? '' : notifySettingsJson(scope, settings), now());
     return c.json({ ok: true as const });
   });
 

@@ -1,6 +1,6 @@
 <!--
   The top of a group: banner, avatar, name, privacy and size, and the viewer's way in: join, request,
-  requested (cancel), invited (accept or decline), or member (leave).
+  requested (cancel), invited (accept or decline), or member (notification settings, leave).
 -->
 <script lang="ts">
   import { LIMITS, type JoinPolicy, type ViewerGroupStatus } from '@dogpark/shared';
@@ -28,15 +28,20 @@
     oncancelrequest?: () => void;
     onrespondinvite?: (accept: boolean) => void;
     onleave?: () => void;
+    /** Opens the member's notification settings for this group. */
+    onnotifications?: () => void;
   }
 
-  let { group, status, invitedBy, isAdmin = false, adminHref, busy = false, onjoin, oncancelrequest, onrespondinvite, onleave }: Props = $props();
+  let { group, status, invitedBy, isAdmin = false, adminHref, busy = false, onjoin, oncancelrequest, onrespondinvite, onleave, onnotifications }: Props = $props();
   const policy = $derived(group.joinPolicy as JoinPolicy);
   let requestOpen = $state(false);
   let message = $state('');
   let leaveOpen = $state(false);
 
-  const memberMenu = $derived<MenuItem[]>([{ label: 'Leave group', icon: 'signOut', danger: true, onselect: () => (leaveOpen = true) }]);
+  const memberMenu = $derived<MenuItem[]>([
+    ...(onnotifications ? [{ label: 'Notifications', icon: 'bell', onselect: onnotifications } satisfies MenuItem] : []),
+    ...(onleave ? [{ label: 'Leave group', icon: 'signOut', danger: true, onselect: () => (leaveOpen = true) } satisfies MenuItem] : []),
+  ]);
 </script>
 
 <header class="group-header">
@@ -55,7 +60,7 @@
       {#if status === 'member'}
         <Tag tone="brand" icon="check">Member</Tag>
         {#if isAdmin && adminHref}<Button href={adminHref} icon="settings" size="sm">Manage</Button>{/if}
-        {#if onleave}<Menu label="Membership options" items={memberMenu} />{/if}
+        {#if memberMenu.length}<Menu label="Membership options" items={memberMenu} />{/if}
       {:else if status === 'pending'}
         <Button size="sm" variant="secondary" loading={busy} onclick={oncancelrequest}>Cancel request</Button>
       {:else if status === 'none' && policy === 'open'}

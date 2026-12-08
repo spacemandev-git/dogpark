@@ -40,6 +40,7 @@ import type {
   UserPrivateRow,
   UserRow,
 } from './rows.ts';
+import { notifySettingId } from '@dogpark/shared';
 import { setGlobalLogLevel } from 'spacetimedb';
 import { DbConnection } from './generated/index.ts';
 import { postsByAuthorSql, rowByKeySql, rowsOfContainerSql } from './sql.ts';
@@ -55,6 +56,7 @@ const CACHED_TABLES = [
   'revocation',
   'kv_secret',
   'push_device',
+  'notify_setting',
   'group',
   'role',
   'membership',
@@ -330,6 +332,7 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
     },
     getChatMember: (chatId, memberDid) => db().chatMember.id.find(key(chatId, memberDid)) ?? undefined,
     listChatMembers: (chatId) => [...db().chatMember.chatId.filter(chatId)],
+    getNotifySetting: (did, scope, target) => db().notifySetting.id.find(notifySettingId(did, scope, target)) ?? undefined,
     getPost: (uri) => pointQuery<PostRow>('post', uri),
     getComment: (uri) => pointQuery<CommentRow>('comment', uri),
     getChannelMessage: (uri) => pointQuery<ChannelMessageRow>('channel_message', uri),
@@ -376,6 +379,7 @@ export async function connectServiceIndex(options: ServiceIndexOptions): Promise
     undoCheckIn: (eventUri, attendeeDid) => write('undoCheckIn', { eventUri, attendeeDid }),
     putMedia: (row: MediaRow) => write('putMedia', { row }),
     deleteMedia: (id) => write('deleteMedia', { id }),
+    setNotifySetting: (did, scope, target, settings, at) => write('setNotifySetting', { did, scope, target, settings, updatedAt: at }),
     notify: (items: NotificationInput[]) =>
       items.length === 0 ? Promise.resolve() : write('notify', { items: items.map((i) => ({ ...i, postUri: i.postUri ?? '', id: 0n, readAt: 0 })) }),
 

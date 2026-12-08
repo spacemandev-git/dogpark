@@ -19,6 +19,7 @@ import {
   eventLocationRecord,
   type EventRecord,
   type MediaRef,
+  type NotificationKind,
   type RsvpStatus,
   type SharedEventPreview,
 } from '@dogpark/shared';
@@ -226,6 +227,25 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     hosts: JSON.stringify(f.hosts),
   });
 
+  /** Tells the signed-in people going to or interested in an event that it changed or was cancelled. */
+  const notifyAttendees = async (event: EventRow, kind: NotificationKind, actor: string) => {
+    const at = now();
+    await index.notify(
+      index
+        .listRsvps(event.uri)
+        .filter((r) => (r.status === 'going' || r.status === 'interested') && r.attendeeDid !== actor && index.getUser(r.attendeeDid))
+        .map((r) => ({
+          recipientDid: r.attendeeDid,
+          kind,
+          actorDid: actor,
+          groupDid: event.groupDid,
+          subjectUri: event.uri,
+          preview: excerpt(event.name),
+          createdAt: at,
+        })),
+    );
+  };
+
   app.post('/api/events', auth.requireOnboarded, async (c) => {
     const body = await readJson(c);
     const actor = c.var.viewer.did;
@@ -272,6 +292,7 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     await gateway.putEvent({ actor, groupDid: event.groupDid, rkey: ref.rkey, record: recordOf(fields, event.createdAt, false) });
     const { goingCount: _g, ...rest } = event;
     await index.putEvent({ ...rest, ...rowColumns(fields), updatedAt: now() });
+    await notifyAttendees({ ...event, name: fields.name }, 'eventUpdated', actor);
     return c.json({ ok: true as const });
   });
 
@@ -285,6 +306,7 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     await gateway.putEvent({ actor, groupDid: event.groupDid, rkey: ref.rkey, record: recordOf(fieldsOf(event), event.createdAt, true) });
     const { goingCount: _g, ...rest } = event;
     await index.putEvent({ ...rest, cancelled: true, updatedAt: now() });
+    await notifyAttendees(event, 'eventCancelled', actor);
     return c.json({ ok: true as const });
   });
 
@@ -359,6 +381,21 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       updatedAt: now(),
       ticketCode: next === 'going' ? issueTicket(event, did) : '',
     });
+    // The host hears when someone newly says they are going or interested (not of requests: those
+    // the hosts already see waiting, and the answer to them is the host's own).
+    if ((next === 'going' || next === 'interested') && existing?.status !== next && event.createdBy !== did && index.getUser(did)) {
+      await index.notify([
+        {
+          recipientDid: event.createdBy,
+          kind: 'eventRsvp',
+          actorDid: did,
+          groupDid: event.groupDid,
+          subjectUri: event.uri,
+          preview: excerpt(`${next === 'going' ? 'Going' : 'Interested'}: ${event.name}`),
+          createdAt: now(),
+        },
+      ]);
+    }
     const ticket = next === 'going' ? index.getTicket(event.uri, did) : undefined;
     return c.json({ status: next, ticketCode: ticket?.code ?? null });
   });

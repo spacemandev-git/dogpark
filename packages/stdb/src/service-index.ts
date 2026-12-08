@@ -29,6 +29,7 @@ import type {
   MediaRow,
   MembershipRow,
   NotificationRow,
+  NotifySettingRow,
   PostRow,
   PushDeviceRow,
   RoleRow,
@@ -37,6 +38,7 @@ import type {
   UserPrivateRow,
   UserRow,
 } from './rows.ts';
+import type { NotifyScope } from '@dogpark/shared';
 
 /** Columns the module maintains itself and a writer never supplies. */
 type Maintained<T, K extends keyof T> = Omit<T, K>;
@@ -108,6 +110,8 @@ export interface ServiceIndexReads {
 
   getChatMember(chatId: string, memberDid: string): ChatMemberRow | undefined;
   listChatMembers(chatId: string): ChatMemberRow[];
+  /** A person's notification setting for one group, chat or event, if they changed it from the defaults. */
+  getNotifySetting(did: string, scope: NotifyScope, target: string): NotifySettingRow | undefined;
 
   // Point queries on the tables the API does not cache.
   getPost(uri: string): Promise<PostRow | undefined>;
@@ -188,8 +192,13 @@ export interface ServiceIndexWrites {
   putMedia(row: MediaRow): Promise<void>;
   deleteMedia(id: string): Promise<void>;
 
-  /** Adds notifications. Skips any whose recipient is the actor. */
+  /**
+   * Adds notifications. Skips any whose recipient is the actor, and applies each recipient's
+   * notification settings (`notifyLevelFor`): `off` is not stored, `app` is stored but not pushed.
+   */
   notify(items: NotificationInput[]): Promise<void>;
+  /** Stores a person's notification setting (JSON from `notifySettingsJson`), or deletes it when `settings` is empty. */
+  setNotifySetting(did: string, scope: NotifyScope, target: string, settings: string, at: number): Promise<void>;
 }
 
 export interface ServiceIndexEvents {

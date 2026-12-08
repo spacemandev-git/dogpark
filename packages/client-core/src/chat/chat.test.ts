@@ -394,6 +394,29 @@ describe('chat engine', () => {
     expect((await chatOf(alice, chatId, (c) => c.members.length === 1)).title).toBe('Sunday hikes');
   });
 
+  test('a timed mute quiets a chat until it runs out, and counts for the unread badge', async () => {
+    const { alice, bob } = await setUp();
+    const chatId = await alice.dp.chats.createGroup('', [BOB]);
+    await alice.dp.chats.send(chatId, { text: 'x' });
+    await chatOf(bob, chatId, (c) => c.unread === 1 && !c.muted && c.mutedUntil === 0);
+    expect(await waitFor(bob.dp.chats.unreadTotal, (n) => n === 1)).toBe(1);
+
+    await bob.dp.notifySettings.muteChat(chatId, 400);
+    const muted = await chatOf(bob, chatId, (c) => c.muted);
+    expect(muted.mutedUntil).toBeGreaterThan(Date.now());
+    expect(await waitFor(bob.dp.chats.unreadTotal, (n) => n === 0)).toBe(0);
+    // Nothing else changes when it runs out; the chat is loud again by itself.
+    const after = await chatOf(bob, chatId, (c) => !c.muted);
+    expect(after.mutedUntil).toBe(0);
+    expect(await waitFor(bob.dp.chats.unreadTotal, (n) => n === 1)).toBe(1);
+
+    // "Forever" is the member's own flag, and unmuting clears both.
+    await bob.dp.notifySettings.muteChat(chatId, 'forever');
+    expect((await chatOf(bob, chatId, (c) => c.muted)).mutedUntil).toBe(0);
+    await bob.dp.notifySettings.muteChat(chatId, null);
+    await chatOf(bob, chatId, (c) => !c.muted);
+  });
+
   test('a chat key opened on this device still opens after the person who sealed it replaces their key', async () => {
     const { backend, alice, bob } = await setUp();
     const chatId = await alice.dp.chats.openDm(BOB);

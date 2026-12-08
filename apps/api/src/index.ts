@@ -18,7 +18,7 @@ import { embedRoutes } from './embed/index.ts';
 import { createLogger } from './logger.ts';
 import { createMediaService, mediaRoutes } from './media/index.ts';
 import { createOidcIssuer, mintServiceToken } from './oidc.ts';
-import { createPushService, pushRoutes } from './push/index.ts';
+import { createPushService, createReminders, pushRoutes, type Reminders } from './push/index.ts';
 import { createSecrets } from './secrets.ts';
 import { retireZipCodes } from './retire-zip.ts';
 import { createReconciler, syncRoutes } from './sync/index.ts';
@@ -67,6 +67,7 @@ async function connectIndex(): Promise<ServiceIndex> {
 let index: ServiceIndex | undefined;
 let reconciler: Reconciler | undefined;
 let push: PushService | undefined;
+let reminders: Reminders | undefined;
 
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
@@ -76,6 +77,7 @@ async function shutdown(signal: string): Promise<void> {
   await server.stop(false);
   reconciler?.stop();
   push?.stop();
+  reminders?.stop();
   await index?.close().catch((error: unknown) => log.warn('index close failed', { error }));
   process.exit(0);
 }
@@ -96,6 +98,7 @@ const deps: Deps = { config, index, gateway, secrets, media, log, now };
 const reconcilerReady = createReconciler(deps);
 reconciler = reconcilerReady;
 push = createPushService(deps);
+reminders = createReminders(deps);
 const sync = syncRoutes(deps, reconcilerReady);
 
 const parts: PartFactory[] = [
@@ -108,6 +111,7 @@ const parts: PartFactory[] = [
 current = createApp(deps, { oidc, parts }).app;
 
 push.start();
+reminders.start();
 // With DEV_AUTH the memory gateway forgets records on restart, and a sweep would then delete them
 // from the index; notifications from the routes still reach the reconciler through `/xrpc`.
 if (!config.devAuth) reconcilerReady.start();

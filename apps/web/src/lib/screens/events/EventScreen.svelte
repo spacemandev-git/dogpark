@@ -4,7 +4,7 @@
   to the admin tools for its hosts.
 -->
 <script lang="ts">
-  import type { RsvpStatus } from '@dogpark/shared';
+  import type { EventNotifySettings, RsvpStatus } from '@dogpark/shared';
   import type { EventRow, GroupRow, TicketRow } from '@dogpark/stdb';
   import Avatar from '../../ui/Avatar.svelte';
   import Banner from '../../ui/Banner.svelte';
@@ -15,6 +15,7 @@
   import InlineError from '../../ui/InlineError.svelte';
   import Skeleton from '../../ui/Skeleton.svelte';
   import TextField from '../../ui/TextField.svelte';
+  import EventNotifySection from '../../components/EventNotifySection.svelte';
   import PageHeader from '../../components/PageHeader.svelte';
   import RsvpButtons from '../../components/RsvpButtons.svelte';
   import TicketQr from '../../components/TicketQr.svelte';
@@ -37,18 +38,25 @@
     shareUrl?: string | null;
     rsvpBusy?: boolean;
     now?: number;
+    /** The viewer's notification settings for this event, with the defaults filled in. */
+    notify?: EventNotifySettings;
+    /** Saves a change to them; answers false when it failed. */
+    onnotifychange?: (change: Partial<EventNotifySettings>) => Promise<boolean> | boolean;
     onrsvp: (status: Exclude<RsvpStatus, 'requested'>) => void;
     oncopyshare?: () => void;
     onretry: () => void;
   }
 
-  let { event, status, group, viewer, rsvp, ticket, attendees, isEventAdmin, shareUrl = null, rsvpBusy = false, now = Date.now(), onrsvp, oncopyshare, onretry }: Props = $props();
+  let { event, status, group, viewer, rsvp, ticket, attendees, isEventAdmin, shareUrl = null, rsvpBusy = false, now = Date.now(), notify, onnotifychange, onrsvp, oncopyshare, onretry }: Props = $props();
   const location = $derived(event ? parseLocation(event.location) : null);
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const past = $derived(!!event && (event.endsAt || event.startsAt) < now);
   const full = $derived(!!event && event.capacity > 0 && event.goingCount >= event.capacity);
   const going = $derived(attendees.filter((a) => a.status === 'going'));
   const interested = $derived(attendees.filter((a) => a.status === 'interested'));
+  // Reminders go to people going or interested; changes also reach someone waiting on a host.
+  const attending = $derived(rsvp === 'going' || rsvp === 'interested');
+  const showNotify = $derived(!!event && !event.cancelled && !past && (attending || rsvp === 'requested' || isEventAdmin));
 </script>
 
 <PageHeader title="Event" subtitle={group.name} back={{ href: groupPath(group.handle, 'events'), label: `Back to ${group.name} events` }} />
@@ -137,6 +145,10 @@
           <Button icon="copy" onclick={oncopyshare}>Copy</Button>
         </div>
       </section>
+    {/if}
+
+    {#if showNotify && notify && onnotifychange}
+      <EventNotifySection settings={notify} {attending} {isEventAdmin} onchange={onnotifychange} />
     {/if}
 
     {#if isEventAdmin}

@@ -4,7 +4,7 @@
  * so screens stay presentational and the data layer can be swapped without touching them.
  */
 
-import type { MediaRef, ReportReason, RsvpStatus } from '@dogpark/shared';
+import type { ChatNotifySettings, EventNotifySettings, GroupNotifySettings, MediaRef, ReportReason, RsvpStatus } from '@dogpark/shared';
 import type { RoleRow } from '@dogpark/stdb';
 import { get } from 'svelte/store';
 import { data, actions, retry } from '../data/index.ts';
@@ -24,6 +24,7 @@ import Home from '../screens/home/Home.svelte';
 import Settings from '../screens/home/Settings.svelte';
 import Groups from '../screens/groups/Groups.svelte';
 import Group from '../screens/groups/Group.svelte';
+import GroupNotifications from '../screens/groups/GroupNotifications.svelte';
 import CreateGroup from '../screens/groups/CreateGroup.svelte';
 import GroupAdmin from '../screens/groups/GroupAdmin.svelte';
 import AdminSettings from '../screens/groups/AdminSettings.svelte';
@@ -100,6 +101,7 @@ export const go = {
       oncreateevent: () => go.editEvent(did, null),
       oncreatechannel: (name: string, description: string) => actions.createChannel(did, name, description).then(() => undefined),
       onadmin: () => go.admin(did),
+      onnotifications: (name: string, canManageMembers: boolean) => go.groupNotifications(did, name, canManageMembers),
       onjoin: (message?: string) => actions.joinGroup(did, message),
       onrespond: (accept: boolean) => actions.respondToInvite(did, accept),
       onleave: async () => {
@@ -108,6 +110,17 @@ export const go = {
       },
       onwithdraw: () => actions.leaveGroup(did),
       ...locationProps,
+    });
+  },
+
+  /** My notification settings for one group. */
+  groupNotifications(did: string, groupName: string, canManageMembers: boolean) {
+    push(GroupNotifications, {
+      source: data.notifySettings('group', did),
+      groupName,
+      canManageMembers,
+      onretry: retry,
+      onchange: (settings: GroupNotifySettings) => actions.setNotifySettings('group', did, settings),
     });
   },
 
@@ -153,6 +166,8 @@ export const go = {
     const source = data.event(uri);
     push(EventScreen, {
       source,
+      notify: data.notifySettings('event', uri),
+      onnotify: (settings: EventNotifySettings) => actions.setNotifySettings('event', uri, settings),
       onretry: retry,
       ongroup: (g: string) => go.group(g),
       onperson: go.person,
@@ -277,6 +292,7 @@ export const go = {
     const source = data.chat(id);
     push(ChatMembers, {
       source,
+      notify: data.notifySettings('chat', id),
       onretry: retry,
       onsafety: () => go.safetyNumber(id),
       onsafetywith: (did: string) => go.safetyNumberWith(did),
@@ -296,6 +312,8 @@ export const go = {
       }),
       onremove: (did: string) => actions.removeChatMember(id, did),
       onmute: (muted: boolean) => actions.setChatMuted(id, muted),
+      onmutefor: (mute: number | 'forever' | null) => actions.muteChat(id, mute),
+      onnotify: (settings: ChatNotifySettings) => actions.setNotifySettings('chat', id, settings),
       onrename: (title: string) => actions.renameChat(id, title),
       onperson: go.person,
     });

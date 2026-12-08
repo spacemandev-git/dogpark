@@ -5,7 +5,9 @@ import type { CommentRow } from '@dogpark/stdb';
 import { buildCommentTree, countComments, groupMessages, initials, parseEmbed, parseMedia, parseStringList } from './rows.ts';
 import { parseAppUrl, parsePushPath, targetForNotification } from './links.ts';
 import { multipartPieces, newBoundary } from './multipart.ts';
-import { ago, agoPhrase, eventWhen } from './format.ts';
+import { ago, agoPhrase, eventWhen, untilLabel } from './format.ts';
+import { chatChoice, sameSettings } from './notify.ts';
+import { CHAT_NOTIFY_DEFAULTS } from '@dogpark/shared';
 import { buildStylesheet } from '../theme/stylesheet.ts';
 import { qrMatrix } from './qr.ts';
 import { fitWithin, sampleSizeFor } from './image-fit.ts';
@@ -80,6 +82,13 @@ describe('links', () => {
   test('notification targets', () => {
     expect(targetForNotification({ kind: 'mention', subjectUri: post })).toEqual({ screen: 'post', uri: post });
     expect(targetForNotification({ kind: 'chatMessage', subjectUri: '0b6f7c1e-2d1a-4c55-9d1e-3f1f5f0e8a11' }).screen).toBe('chat');
+    expect(targetForNotification({ kind: 'chatMessage', subjectUri: `dm-${'a1'.repeat(20)}` }).screen).toBe('chat');
+    expect(parsePushPath(`/chats/dm-${'a1'.repeat(20)}`)).toEqual({ target: { screen: 'chat', id: `dm-${'a1'.repeat(20)}` } });
+    const ev = `at:space/${G}/space.dogpark.events/self/${G}/space.dogpark.event/3kev`;
+    for (const kind of ['eventReminder', 'eventUpdated', 'eventCancelled', 'eventRsvp']) {
+      expect(targetForNotification({ kind, subjectUri: ev, groupDid: G })).toEqual({ screen: 'event', uri: ev });
+    }
+    expect(targetForNotification({ kind: 'post', subjectUri: post, groupDid: G })).toEqual({ screen: 'post', uri: post });
     expect(targetForNotification({ kind: 'joinRequest', groupDid: G })).toEqual({ screen: 'joinRequests', groupDid: G });
     const msg = `at:space/${G}/space.dogpark.channel/3kch/${A}/space.dogpark.message/3kmsg`;
     expect(targetForNotification({ kind: 'mention', subjectUri: msg })).toEqual({
@@ -196,5 +205,29 @@ describe('image fit', () => {
     expect(sampleSizeFor({ width: 4032, height: 3024 }, { width: 320, height: 240 })).toBe(8);
     expect(sampleSizeFor({ width: 8000, height: 6000 }, { width: 4096, height: 3072 })).toBe(1);
     expect(sampleSizeFor({ width: 12000, height: 9000 }, { width: 4096, height: 3072 })).toBe(2);
+  });
+});
+
+describe('notification settings', () => {
+  const now = new Date(2026, 11, 8, 10, 0).getTime();
+
+  test('a chat choice reads the timed mute before the flag', () => {
+    expect(chatChoice(false, CHAT_NOTIFY_DEFAULTS, now)).toEqual({ kind: 'all' });
+    expect(chatChoice(false, { ...CHAT_NOTIFY_DEFAULTS, push: false }, now)).toEqual({ kind: 'badge' });
+    expect(chatChoice(true, CHAT_NOTIFY_DEFAULTS, now)).toEqual({ kind: 'forever' });
+    expect(chatChoice(true, { ...CHAT_NOTIFY_DEFAULTS, mutedUntil: now + 1000 }, now)).toEqual({ kind: 'timed', until: now + 1000 });
+    // A timed mute that has run out is over.
+    expect(chatChoice(false, { ...CHAT_NOTIFY_DEFAULTS, mutedUntil: now - 1 }, now)).toEqual({ kind: 'all' });
+  });
+
+  test('until labels', () => {
+    expect(untilLabel(new Date(2026, 11, 8, 17, 0).getTime(), now)).toBe('5:00 PM');
+    expect(untilLabel(new Date(2026, 11, 9, 9, 30).getTime(), now)).toBe('tomorrow at 9:30 AM');
+    expect(untilLabel(new Date(2026, 11, 15, 17, 0).getTime(), now)).toBe('Tue, Dec 15 at 5:00 PM');
+  });
+
+  test('settings compare by value', () => {
+    expect(sameSettings(CHAT_NOTIFY_DEFAULTS, { ...CHAT_NOTIFY_DEFAULTS })).toBe(true);
+    expect(sameSettings(CHAT_NOTIFY_DEFAULTS, { ...CHAT_NOTIFY_DEFAULTS, push: false })).toBe(false);
   });
 });

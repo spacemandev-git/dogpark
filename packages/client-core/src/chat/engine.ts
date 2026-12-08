@@ -39,6 +39,7 @@ import {
   formatCount,
   mediaKindForMime,
   planEncryptedUpload,
+  readNotifySettings,
   type ChatPayload,
   type EncryptedMediaRef,
   type Embed,
@@ -54,6 +55,40 @@ import type { ChatCrypto, EpochContext, Identity, OpenedKey, PublicIdentity } fr
 import { ChatError, keptChatKeysName, type KeyManager, type Pins } from './keys.ts';
 
 export const CHAT_PAGE = 50;
+
+/** setTimeout's longest delay; a mute ending later is looked at again after this long. */
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
+/**
+ * The timed chat mutes still running, by chat ID, from my notification settings. Emits again
+ * when the soonest one runs out, so a chat stops counting as muted without anything else
+ * changing. Always ready: a chat list need not wait for settings, which only ever quiet it.
+ */
+function timedMutes(hub: RealtimeHub): Readable<Loadable<ReadonlyMap<string, number>>> {
+  return derived(
+    hub.view('my_notify_settings', []),
+    (s, set) => {
+      const ends = new Map<string, number>();
+      for (const row of s.data) {
+        if (row.scope !== 'chat') continue;
+        const until = readNotifySettings('chat', row.settings).mutedUntil;
+        if (until > 0) ends.set(row.target, until);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const emit = () => {
+        const now = Date.now();
+        const running = new Map([...ends].filter(([, until]) => until > now));
+        set(ready(running));
+        if (running.size === 0) return;
+        const soonest = Math.min(...running.values());
+        timer = setTimeout(emit, Math.min(soonest - now + 1, TIMER_MAX_MS));
+      };
+      emit();
+      return () => clearTimeout(timer);
+    },
+    ready(new Map<string, number>()) as Loadable<ReadonlyMap<string, number>>,
+  );
+}
 /** Longest side of an encrypted image's thumbnail, and its byte budget. */
 const THUMB_DIMENSION = 320;
 const THUMB_MAX_BYTES = 48 * 1024;
@@ -145,7 +180,13 @@ export interface ChatSummary {
   createdAt: number;
   lastReadSeq: number;
   unread: number;
+  /**
+   * Quiet now: muted until I unmute (`chat_member.muted`), or for a while (`mutedUntil`). Turns
+   * back to false by itself when a timed mute runs out.
+   */
   muted: boolean;
+  /** When a timed mute ends (ms since the epoch), or 0 when there is none running. */
+  mutedUntil: number;
   lastMessage: { sender: Person; isMine: boolean; preview: string; createdAt: number } | null;
 }
 
@@ -354,16 +395,19 @@ export class ChatEngine {
       stableKeys(this.chatsRows, (s) => s.data.map((c) => c.id)),
       (chatId) => hub.view('chat_messages', [chatId, 1]),
     );
-    const base = combine([this.chatsRows, this.memberRows, this.keyRing, derived(session.me, (me) => ready(me?.did ?? null)), pins] as const, (data) => data);
+    const base = combine(
+      [this.chatsRows, this.memberRows, this.keyRing, derived(session.me, (me) => ready(me?.did ?? null)), pins, timedMutes(hub)] as const,
+      (data) => data,
+    );
     const withLast = derived([base, lastMessages], ([b, last]) => ({ b, last }));
     this.chats = people.attach(
       withLast,
       ({ b, last }) => [...b.data[1].map((m) => m.memberDid), ...[...last.values()].flatMap((s) => s.data.map((r) => r.senderDid))],
       ({ b, last }, users) => {
-        const [chats, members, ring, me, pinned] = b.data;
+        const [chats, members, ring, me, pinned, mutes] = b.data;
         const known = me && pinned.did === me ? pinned.keys : null;
         const summaries = chats
-          .map((chat) => this.summarize(chat, members, ring, b.status === 'ready', me, users, last.get(chat.id)?.data ?? [], known))
+          .map((chat) => this.summarize(chat, members, ring, b.status === 'ready', me, users, last.get(chat.id)?.data ?? [], known, mutes.get(chat.id) ?? 0))
           .sort((x, y) => (y.lastMessageAt || y.createdAt) - (x.lastMessageAt || x.createdAt) || x.id.localeCompare(y.id));
         if (b.status === 'ready') for (const chat of chats) this.noticeKeyless(chat, ring);
         return { status: b.status, error: b.error, data: summaries };
@@ -970,6 +1014,8 @@ export class ChatEngine {
     last: readonly ChatMessageRow[],
     /** The public keys this device trusts, or null until they are read. */
     known: ReadonlyMap<string, string> | null,
+    /** The end of a timed mute still running, or 0. */
+    mutedUntil: number,
   ): ChatSummary {
     const kind = chat.kind === 'dm' ? 'dm' : 'group';
     const members = allMembers
@@ -1047,7 +1093,8 @@ export class ChatEngine {
       createdAt: chat.createdAt,
       lastReadSeq,
       unread: Math.max(0, chat.messageSeq - lastReadSeq),
-      muted: mine?.muted ?? false,
+      muted: (mine?.muted ?? false) || mutedUntil > 0,
+      mutedUntil,
       lastMessage,
     };
   }

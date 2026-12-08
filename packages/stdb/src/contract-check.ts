@@ -27,6 +27,7 @@ import type {
   MediaRow,
   MembershipRow,
   NotificationRow,
+  NotifySettingRow,
   PostRow,
   PushDeviceRow,
   RoleRow,
@@ -82,6 +83,7 @@ export type TableChecks = [
   Assert<Same<RowOf<'ticket'>, TicketRow>>,
   Assert<Same<RowOf<'media'>, MediaRow>>,
   Assert<Same<RowOf<'notification'>, NotificationRow>>,
+  Assert<Same<RowOf<'notifySetting'>, NotifySettingRow>>,
   Assert<Same<RowOf<'chat'>, ChatRow>>,
   Assert<Same<RowOf<'dmIndex'>, DmIndexRow>>,
   Assert<Same<RowOf<'chatMember'>, ChatMemberRow>>,
@@ -143,5 +145,6 @@ export type ServiceChecks = [
   Assert<Is<{ row: MediaRow }, ArgsOf<'putMedia'>>>,
   Assert<Is<{ id: string }, ArgsOf<'deleteMedia'>>>,
   Assert<Is<{ items: (Omit<NotificationInput, 'postUri'> & { id: bigint; readAt: number; postUri: string })[] }, ArgsOf<'notify'>>>,
+  Assert<Is<{ did: string; scope: string; target: string; settings: string; updatedAt: number }, ArgsOf<'setNotifySetting'>>>,
   Assert<Is<{ issuer: string; audience: string }, ArgsOf<'configure'>>>,
 ];

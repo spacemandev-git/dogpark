@@ -84,6 +84,7 @@ import SendChatMessageReducer from "./send_chat_message_reducer.ts";
 import SetChatMemberRoleReducer from "./set_chat_member_role_reducer.ts";
 import SetChatMutedReducer from "./set_chat_muted_reducer.ts";
 import SetHiddenReducer from "./set_hidden_reducer.ts";
+import SetNotifySettingReducer from "./set_notify_setting_reducer.ts";
 import SetRsvpReducer from "./set_rsvp_reducer.ts";
 import SweepExpiredReducer from "./sweep_expired_reducer.ts";
 import UndoCheckInReducer from "./undo_check_in_reducer.ts";
@@ -134,11 +135,13 @@ import MyInvitesRow from "./my_invites_table.ts";
 import MyJoinRequestsRow from "./my_join_requests_table.ts";
 import MyMembershipsRow from "./my_memberships_table.ts";
 import MyNotificationsRow from "./my_notifications_table.ts";
+import MyNotifySettingsRow from "./my_notify_settings_table.ts";
 import MyProfileRow from "./my_profile_table.ts";
 import MyRsvpsRow from "./my_rsvps_table.ts";
 import MyTicketsRow from "./my_tickets_table.ts";
 import NotificationRow from "./notification_table.ts";
 import NotificationEventRow from "./notification_event_table.ts";
+import NotifySettingRow from "./notify_setting_table.ts";
 import PostRow from "./post_table.ts";
 import PostByUriRow from "./post_by_uri_table.ts";
 import PostCommentsRow from "./post_comments_table.ts";
@@ -487,6 +490,20 @@ const tablesSchema = __schema({
     ],
     event: true,
   }, NotificationEventRow),
+  notifySetting: __table({
+    name: 'notify_setting',
+    indexes: [
+      { accessor: 'did', name: 'notify_setting_did_idx_btree', algorithm: 'btree', columns: [
+        'did',
+      ] },
+      { accessor: 'id', name: 'notify_setting_id_idx_btree', algorithm: 'btree', columns: [
+        'id',
+      ] },
+    ],
+    constraints: [
+      { name: 'notify_setting_id_key', constraint: 'unique', columns: ['id'] },
+    ],
+  }, NotifySettingRow),
   post: __table({
     name: 'post',
     indexes: [
@@ -761,6 +778,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MyNotificationsRow),
+  myNotifySettings: __table({
+    name: 'my_notify_settings',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyNotifySettingsRow),
   myProfile: __table({
     name: 'my_profile',
     indexes: [
@@ -850,6 +874,7 @@ const reducersSchema = __reducers(
   __reducerSchema("set_chat_member_role", SetChatMemberRoleReducer),
   __reducerSchema("set_chat_muted", SetChatMutedReducer),
   __reducerSchema("set_hidden", SetHiddenReducer),
+  __reducerSchema("set_notify_setting", SetNotifySettingReducer),
   __reducerSchema("set_rsvp", SetRsvpReducer),
   __reducerSchema("sweep_expired", SweepExpiredReducer),
   __reducerSchema("undo_check_in", UndoCheckInReducer),
@@ -903,6 +928,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "my_memberships": Omit<typeof tablesSchema.schemaType.tables["myMemberships"], "accessorName"> & { readonly accessorName: "my_memberships" };
     /** @deprecated Use `myNotifications` instead. This alias will be removed in the next major version. */
     readonly "my_notifications": Omit<typeof tablesSchema.schemaType.tables["myNotifications"], "accessorName"> & { readonly accessorName: "my_notifications" };
+    /** @deprecated Use `myNotifySettings` instead. This alias will be removed in the next major version. */
+    readonly "my_notify_settings": Omit<typeof tablesSchema.schemaType.tables["myNotifySettings"], "accessorName"> & { readonly accessorName: "my_notify_settings" };
     /** @deprecated Use `myProfile` instead. This alias will be removed in the next major version. */
     readonly "my_profile": Omit<typeof tablesSchema.schemaType.tables["myProfile"], "accessorName"> & { readonly accessorName: "my_profile" };
     /** @deprecated Use `myRsvps` instead. This alias will be removed in the next major version. */
@@ -953,6 +980,7 @@ const tableAccessorAliases = {
   "my_join_requests": "myJoinRequests",
   "my_memberships": "myMemberships",
   "my_notifications": "myNotifications",
+  "my_notify_settings": "myNotifySettings",
   "my_profile": "myProfile",
   "my_rsvps": "myRsvps",
   "my_tickets": "myTickets",
@@ -1022,6 +1050,8 @@ export type Tables = __TablesBase & {
   readonly "my_memberships": __TablesBase["myMemberships"];
   /** @deprecated Use `myNotifications` instead. This alias will be removed in the next major version. */
   readonly "my_notifications": __TablesBase["myNotifications"];
+  /** @deprecated Use `myNotifySettings` instead. This alias will be removed in the next major version. */
+  readonly "my_notify_settings": __TablesBase["myNotifySettings"];
   /** @deprecated Use `myProfile` instead. This alias will be removed in the next major version. */
   readonly "my_profile": __TablesBase["myProfile"];
   /** @deprecated Use `myRsvps` instead. This alias will be removed in the next major version. */

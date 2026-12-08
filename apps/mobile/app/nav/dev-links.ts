@@ -63,6 +63,7 @@ function open(screen: string, page: string, id: string, query: Record<string, st
     case 'sharedEvent': return go.sharedEvent(id);
     case 'chat': selectTab('chats'); return go.chat(id);
     case 'chatMembers': selectTab('chats'); return go.chatMembers(id);
+    case 'groupNotifications': selectTab('groups'); return go.groupNotifications(id, query.name ?? '', query.manage === '1');
     case 'safety': selectTab('chats'); return go.safetyNumber(id);
     case 'person': return go.person(id);
   }

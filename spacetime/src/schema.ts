@@ -368,6 +368,23 @@ const notification = table(
   },
 );
 
+/**
+ * A person's notification settings for one group, chat or event, as JSON (`notifySettingsJson`
+ * in packages/shared). App-private: no atproto record holds them, so this table is never dropped.
+ * No row means the defaults; the API deletes a row set back to them.
+ */
+const notifySetting = table(
+  { name: 'notify_setting' },
+  {
+    id: t.string().primaryKey(),
+    did: t.string().index('btree'),
+    scope: t.string(),
+    target: t.string(),
+    settings: t.string(),
+    updatedAt: t.f64(),
+  },
+);
+
 const chat = table(
   { name: 'chat' },
   {
@@ -521,6 +538,7 @@ const spacetimedb = schema(
     notificationEvent,
     chatMessageEvent,
     sweepTimer,
+    notifySetting,
   },
   { CASE_CONVERSION_POLICY: CaseConversionPolicy.None },
 );
@@ -544,6 +562,7 @@ export {
   rsvp,
   ticket,
   notification,
+  notifySetting,
   chat,
   chatMember,
   chatKey,

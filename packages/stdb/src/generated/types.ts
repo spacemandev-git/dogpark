@@ -403,6 +403,9 @@ export const MyNotifications = __t.object("MyNotifications", {
 });
 export type MyNotifications = __Infer<typeof MyNotifications>;
 
+export const MyNotifySettings = __t.object("MyNotifySettings", {});
+export type MyNotifySettings = __Infer<typeof MyNotifySettings>;
+
 export const MyProfile = __t.object("MyProfile", {});
 export type MyProfile = __Infer<typeof MyProfile>;
 
@@ -439,6 +442,16 @@ export const NotificationEvent = __t.object("NotificationEvent", {
   postUri: __t.string(),
 });
 export type NotificationEvent = __Infer<typeof NotificationEvent>;
+
+export const NotifySetting = __t.object("NotifySetting", {
+  id: __t.string(),
+  did: __t.string(),
+  scope: __t.string(),
+  target: __t.string(),
+  settings: __t.string(),
+  updatedAt: __t.f64(),
+});
+export type NotifySetting = __Infer<typeof NotifySetting>;
 
 export const Post = __t.object("Post", {
   uri: __t.string(),

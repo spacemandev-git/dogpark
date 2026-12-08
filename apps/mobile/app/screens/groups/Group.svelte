@@ -43,6 +43,7 @@
     oncreateevent,
     oncreatechannel,
     onadmin,
+    onnotifications,
     onjoin,
     onrespond,
     onleave,
@@ -62,6 +63,8 @@
     oncreateevent: () => void;
     oncreatechannel: (name: string, description: string) => Promise<void>;
     onadmin: () => void;
+    /** The viewer's notification settings for this group; `canManageMembers` decides whether join requests are offered. */
+    onnotifications: (groupName: string, canManageMembers: boolean) => void;
     onjoin: (message?: string) => Promise<'admitted' | 'pending'>;
     onrespond: (accept: boolean) => Promise<void>;
     onleave: () => Promise<void>;
@@ -93,7 +96,12 @@
   const status = (d: GroupData) => (local && local.from === d.viewer.status ? local.status : d.viewer.status);
 
   function actionsFor(d: GroupData): HeaderAction[] {
-    return isAdmin(d) ? [{ icon: 'admin', label: 'Manage group', ontap: onadmin }] : [];
+    const list: HeaderAction[] = [];
+    if (status(d) === 'member') {
+      list.push({ icon: 'notifications', label: 'Notification settings', ontap: () => onnotifications(d.group.name, d.viewer.powers.includes('manageMembers')) });
+    }
+    if (isAdmin(d)) list.push({ icon: 'admin', label: 'Manage group', ontap: onadmin });
+    return list;
   }
 
   async function join(d: GroupData) {

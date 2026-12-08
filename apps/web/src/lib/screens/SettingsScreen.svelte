@@ -192,6 +192,7 @@
     {:else}
       <Toggle label="Push notifications on this device" description="Mentions, replies, invites, event updates and new chat messages. Chat previews never include message text." checked={push === 'on'} disabled={pushBusy} onchange={onpush} />
     {/if}
+    <p class="small muted">Each group, chat and event has its own notification settings: open a group's member menu, a chat's People page or an event to choose what it tells you about.</p>
   </section>
 
   <section class="card stack" aria-labelledby="set-chat">

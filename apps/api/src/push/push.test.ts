@@ -160,7 +160,11 @@ describe('content', () => {
     [{ kind: 'roleChanged', preview: 'You are now a Moderator' }, { title: 'Your role in Corgi Club changed', body: 'You are now a Moderator' }],
     [{ kind: 'eventCreated', subjectUri: event, preview: 'Beach day' }, { title: 'New event in Corgi Club', body: 'Beach day', url: `${g}/events/3kevent` }],
     [{ kind: 'eventRsvpDecision', subjectUri: event, preview: 'You are going' }, { url: `${g}/events/3kevent` }],
-    [{ kind: 'eventReminder', subjectUri: event, preview: 'Beach day starts in 1 hour' }, { title: 'Coming up in Corgi Club' }],
+    [{ kind: 'eventReminder', subjectUri: event, preview: 'Beach day starts in 1 hour' }, { title: 'Coming up in Corgi Club', url: `${g}/events/3kevent` }],
+    [{ kind: 'post', subjectUri: post, preview: 'New pup!' }, { title: 'Sam posted in Corgi Club', body: 'New pup!', url: `${g}/posts/did%3Aplc%3Asam/3kpost` }],
+    [{ kind: 'eventUpdated', subjectUri: event, preview: 'Beach day' }, { title: 'An event in Corgi Club changed', body: 'Beach day', url: `${g}/events/3kevent` }],
+    [{ kind: 'eventCancelled', subjectUri: event, preview: 'Beach day' }, { title: 'Cancelled: an event in Corgi Club', url: `${g}/events/3kevent` }],
+    [{ kind: 'eventRsvp', subjectUri: event, preview: 'Going: Beach day' }, { title: 'Sam replied to your event', body: 'Going: Beach day', url: `${g}/events/3kevent` }],
     [{ kind: 'chatAdded', groupDid: '', subjectUri: 'chat-9' }, { title: 'Sam added you to a chat', body: '', url: '/chats/chat-9' }],
     [{ kind: 'mention', actorDid: 'did:plc:unknown' }, { title: 'Someone mentioned you' }],
   ];
@@ -232,6 +236,39 @@ describe('chat messages', () => {
     expect(sent[1]!.message.body).toBe('');
     // A quiet window afterwards sends nothing more.
     await Bun.sleep(100);
+    expect(sent).toHaveLength(2);
+    service.stop();
+  });
+
+  test('a chat muted for a while, or with pushes off, is not pushed; showSender false names nobody', async () => {
+    const { index, sent, service } = chatSetup();
+    index.notifySettings.set(`${BEA}#chat#${CHAT}`, JSON.stringify({ mutedUntil: Date.now() + 60_000 }));
+    index.notifySettings.set(`${DEE}#chat#${CHAT}`, JSON.stringify({ push: false }));
+    index.emitChatMessage(chatRow(1));
+    await Bun.sleep(20);
+    expect(sent).toHaveLength(0);
+    // A mute that has run out no longer counts.
+    index.notifySettings.set(`${BEA}#chat#${CHAT}`, JSON.stringify({ mutedUntil: Date.now() - 1, showSender: false }));
+    index.emitChatMessage(chatRow(2));
+    await until(() => sent.length === 1);
+    expect(sent[0]!.token).toContain(BEA);
+    expect(sent[0]!.message).toEqual({ title: 'New message', body: '', url: '/chats/chat-1', tag: 'chat:chat-1' });
+    service.stop();
+  });
+
+  test('the burst follow-up follows the settings as they are when it goes', async () => {
+    const { index, sent, service } = chatSetup();
+    index.devices.delete(DEE);
+    index.notifySettings.set(`${BEA}#chat#${CHAT}`, JSON.stringify({ showSender: false }));
+    index.emitChatMessage(chatRow(1));
+    index.emitChatMessage(chatRow(2));
+    await until(() => sent.length === 1);
+    await until(() => sent.length === 2, 500);
+    expect(sent[1]!.message.title).toBe('New message');
+    // Muted for a while during the next burst: the follow-up stays quiet.
+    index.emitChatMessage(chatRow(3));
+    index.notifySettings.set(`${BEA}#chat#${CHAT}`, JSON.stringify({ mutedUntil: Date.now() + 60_000 }));
+    await Bun.sleep(120);
     expect(sent).toHaveLength(2);
     service.stop();
   });

@@ -28,6 +28,7 @@ import type {
   JoinRequestRow,
   MembershipRow,
   NotificationRow,
+  NotifySettingRow,
   PostRow,
   RealtimeClient,
   RealtimeStatus,
@@ -59,6 +60,7 @@ export interface FakeTables {
   rsvp: RsvpRow[];
   ticket: TicketRow[];
   notification: NotificationRow[];
+  notifySetting: NotifySettingRow[];
   chat: ChatRow[];
   dmIndex: DmIndexRow[];
   chatMember: ChatMemberRow[];
@@ -69,7 +71,7 @@ export interface FakeTables {
 function emptyTables(): FakeTables {
   return {
     user: [], userPrivate: [], group: [], role: [], membership: [], invite: [], joinRequest: [], post: [], comment: [],
-    channel: [], channelMessage: [], channelRead: [], event: [], rsvp: [], ticket: [], notification: [],
+    channel: [], channelMessage: [], channelRead: [], event: [], rsvp: [], ticket: [], notification: [], notifySetting: [],
     chat: [], dmIndex: [], chatMember: [], chatKey: [], chatMessage: [],
   };
 }
@@ -186,6 +188,7 @@ export class FakeServer {
         .filter((n) => n.recipientDid === me)
         .sort((a, b) => (a.id < b.id ? 1 : -1))
         .slice(0, limit),
+    my_notify_settings: (t, me) => t.notifySetting.filter((r) => r.did === me),
     my_chats: (t, me) => t.chat.filter((c) => !!chatMember(t, c.id, me)),
     my_chat_members: (t, me) => t.chatMember.filter((m) => !!chatMember(t, m.chatId, me)),
     my_chat_keys: (t, me) => t.chatKey.filter((k) => k.recipientDid === me),

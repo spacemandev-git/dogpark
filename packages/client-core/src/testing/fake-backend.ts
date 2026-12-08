@@ -1,10 +1,22 @@
 /**
  * A whole fake Dog Park for tests: the in-memory SpacetimeDB of `fake-realtime.ts` plus the API
- * routes a signed-in client needs (`me`, encrypted-chat keys, realtime tokens, encrypted media).
+ * routes a signed-in client needs (`me`, encrypted-chat keys, realtime tokens, encrypted media,
+ * notification settings).
  * Each simulated person gets their own platform and their own `createDogPark` client.
  */
 
-import { STDB_DATABASE, parseLocationColumn, type KeyBackup, type LatLng, type MeResponse } from '@dogpark/shared';
+import {
+  STDB_DATABASE,
+  isDefaultNotifySettings,
+  isNotifyScope,
+  notifySettingId,
+  notifySettingsJson,
+  parseLocationColumn,
+  parseNotifySettings,
+  type KeyBackup,
+  type LatLng,
+  type MeResponse,
+} from '@dogpark/shared';
 import { createDogPark, type DogPark } from '../client.ts';
 import type { ChatCrypto } from '../chat/crypto.ts';
 import { createFakePlatform, type FakeHttpHandler, type FakeHttpReply, type FakePlatform } from './fake-platform.ts';
@@ -97,6 +109,22 @@ export class FakeBackend {
         return { body: this.me(did) };
       case 'GET /api/me/e2ee/backup':
         return { body: { keyBackup: this.backups.get(did) ?? null } };
+      case 'PUT /api/notify-settings': {
+        // As the API stores it, without the membership check: tests here are about the client.
+        const body = request.json as { scope: unknown; target: string; settings: unknown };
+        if (!isNotifyScope(body.scope)) return { status: 400, body: { error: 'InvalidRequest', message: 'scope' } };
+        const scope = body.scope;
+        const settings = parseNotifySettings(scope, body.settings);
+        if (!settings) return { status: 400, body: { error: 'InvalidRequest', message: 'settings' } };
+        const id = notifySettingId(did, scope, body.target);
+        this.server.write((t) => {
+          t.notifySetting = t.notifySetting.filter((r) => r.id !== id);
+          if (!isDefaultNotifySettings(scope, settings)) {
+            t.notifySetting.push({ id, did, scope, target: body.target, settings: notifySettingsJson(scope, settings), updatedAt: Date.now() });
+          }
+        });
+        return { body: { ok: true } };
+      }
       case 'POST /api/media/encrypted': {
         const id = `m${this.nextMedia++}`;
         this.media.set(id, (request.body as Uint8Array).slice());

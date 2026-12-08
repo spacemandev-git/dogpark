@@ -21,6 +21,7 @@ import spacetimedb, {
   userPrivate,
 } from './schema.ts';
 import { addNotification, id, nowMs, requireOwner, type Ctx } from './helpers.ts';
+import { notifySettingId, type NotifyScope } from '../../packages/shared/src/notify-settings.ts';
 
 const appSessionRow = t.object('AppSessionInput', {
   tokenHash: t.string(),
@@ -452,6 +453,22 @@ export const notify = spacetimedb.reducer({ items: t.array(notification.rowType)
     addNotification(ctx, item);
   }
 });
+
+/** Stores one notification setting, or deletes it when `settings` is empty (the defaults). */
+export const set_notify_setting = spacetimedb.reducer(
+  { did: t.string(), scope: t.string(), target: t.string(), settings: t.string(), updatedAt: t.f64() },
+  (ctx, row) => {
+    requireOwner(ctx);
+    const rowId = notifySettingId(row.did, row.scope as NotifyScope, row.target);
+    if (!row.settings) {
+      ctx.db.notifySetting.id.delete(rowId);
+      return;
+    }
+    const next = { id: rowId, ...row };
+    if (ctx.db.notifySetting.id.find(rowId)) ctx.db.notifySetting.id.update(next);
+    else ctx.db.notifySetting.insert(next);
+  },
+);
 
 // ---- Helpers (not exported: the module entry may export only reducers and views) ----------
 

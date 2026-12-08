@@ -238,7 +238,7 @@ adb shell am start -a android.intent.action.VIEW -d 'dogpark://dev/open/passphra
 
 `open` takes: home, groups, chats, events, notifications, settings, group, admin[/page],
 createGroup, post, compose, channel, event, eventEdit, eventAdmin, checkIn, sharedEvent, chat,
-chatMembers, safety, newChat, passphrase/setup|unlock|reset, person, with `?id=` where the screen
+chatMembers, groupNotifications (`&manage=1` shows join requests), safety, newChat, passphrase/setup|unlock|reset, person, with `?id=` where the screen
 needs one.
 
 ## Things that differ from the web

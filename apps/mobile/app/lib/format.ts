@@ -168,3 +168,17 @@ export function formatCount(n: number): string {
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`;
 }
+
+/** When something set for later ends, in the device's zone: "5:00 PM", "tomorrow at 5:00 PM", "Tue, Dec 15 at 5:00 PM". */
+export function untilLabel(ms: number, now = Date.now()): string {
+  const startOf = (t: number) => {
+    const d = new Date(t);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const days = Math.round((startOf(ms) - startOf(now)) / 86_400_000);
+  const time = fmt(ms, 'h:mm a');
+  if (days <= 0) return time;
+  if (days === 1) return `tomorrow at ${time}`;
+  return `${fmt(ms, 'EEE, MMM d')} at ${time}`;
+}

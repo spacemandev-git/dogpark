@@ -2,7 +2,15 @@
 <script lang="ts">
   import { AccessibilityRole, AccessibilityState } from '@nativescript/core';
   import { glyph, type IconName } from './icons.ts';
-  let { text, on = false, icon, ontap, ...rest }: { text: string; on?: boolean; icon?: IconName; ontap?: () => void; [key: string]: unknown } = $props();
+  let { text, on = false, icon, ontap, a11y = '', ...rest }: {
+    text: string;
+    on?: boolean;
+    icon?: IconName;
+    ontap?: () => void;
+    /** What a screen reader says instead of `text`, when the chip's text alone is ambiguous ("Off" among several rows). */
+    a11y?: string;
+    [key: string]: unknown;
+  } = $props();
 </script>
 
 <label
@@ -10,7 +18,7 @@
   class="chip {on ? 'on' : ''}"
   accessible={true}
   accessibilityRole={AccessibilityRole.Button}
-  accessibilityLabel={text}
+  accessibilityLabel={a11y || text}
   accessibilityState={on ? AccessibilityState.Selected : undefined}
   minHeight={36}
   verticalAlignment="middle"

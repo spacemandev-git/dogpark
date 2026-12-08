@@ -333,6 +333,23 @@ export interface NotificationRow {
   postUri: string;
 }
 
+/**
+ * A person's notification settings for one group, chat or event. App-private. Absent means the
+ * defaults (`NOTIFY_DEFAULTS` in `@dogpark/shared`); a row equal to them is deleted.
+ */
+export interface NotifySettingRow {
+  /** `<did>#<scope>#<target>` (`notifySettingId`). */
+  id: string;
+  did: string;
+  /** A `NotifyScope`: `group`, `chat` or `event`. */
+  scope: string;
+  /** The group DID, chat ID or event URI. */
+  target: string;
+  /** JSON of the scope's settings (`notifySettingsJson`); read with `readNotifySettings`. */
+  settings: string;
+  updatedAt: number;
+}
+
 export interface ChatRow {
   /** Random UUID chosen by the creating client. */
   id: string;

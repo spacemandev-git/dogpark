@@ -1,8 +1,8 @@
 /**
  * What a push says. Built from the notification row plus names from the index; the paths mirror
  * `apps/web/src/lib/paths.ts`, which the mobile app also understands. A chat push names the
- * sender and nothing else: the message itself is end-to-end encrypted and never leaves the device
- * that can read it.
+ * sender and nothing else (not even that, when the recipient's chat setting says so): the message
+ * itself is end-to-end encrypted and never leaves the device that can read it.
  */
 
 import { NSID, parseRecordUri, parseSpaceUri } from '@dogpark/shared';
@@ -79,6 +79,14 @@ export async function notificationMessage(index: ServiceIndex, row: Notification
       return { ...base, title: `Your role in ${groupName} changed`, body: preview, url: inGroup };
     case 'eventCreated':
       return { ...base, title: `New event in ${groupName}`, body: preview, url: group ? eventPath(handle, row.subjectUri) : '/notifications' };
+    case 'post':
+      return { ...base, title: `${actor} posted in ${groupName}`, body: preview, url: group ? await contentPath(index, handle, row.subjectUri) : '/notifications' };
+    case 'eventUpdated':
+      return { ...base, title: `An event in ${groupName} changed`, body: preview, url: group ? eventPath(handle, row.subjectUri) : '/notifications' };
+    case 'eventCancelled':
+      return { ...base, title: `Cancelled: an event in ${groupName}`, body: preview, url: group ? eventPath(handle, row.subjectUri) : '/notifications' };
+    case 'eventRsvp':
+      return { ...base, title: `${actor} replied to your event`, body: preview, url: group ? eventPath(handle, row.subjectUri) : '/notifications' };
     case 'eventRsvpDecision':
       return { ...base, title: `Update on your RSVP in ${groupName}`, body: preview, url: group ? eventPath(handle, row.subjectUri) : '/notifications' };
     case 'eventReminder':
@@ -91,12 +99,15 @@ export async function notificationMessage(index: ServiceIndex, row: Notification
   }
 }
 
-/** The push for one or more new chat messages. Never any content: only who sent them. */
+/**
+ * The push for one or more new chat messages. Never any content: only who sent them, and with no
+ * `senders` (the recipient turned `showSender` off) not even that.
+ */
 export function chatMessage(chatId: string, senders: readonly string[], count: number): PushMessage {
   const [first] = senders;
-  const from = senders.length > 1 ? `${first} and others` : (first ?? 'Someone');
+  const from = !first ? '' : senders.length > 1 ? ` from ${first} and others` : ` from ${first}`;
   return {
-    title: count > 1 ? `${count} new messages from ${from}` : `New message from ${from}`,
+    title: count > 1 ? `${count} new messages${from}` : `New message${from}`,
     body: '',
     url: chatPath(chatId),
     tag: `chat:${chatId}`,

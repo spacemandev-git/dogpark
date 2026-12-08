@@ -7,7 +7,7 @@
 
 import { derived, readable, writable, type Readable } from 'svelte/store';
 import { fanOut, personFrom, type ChannelGroup, type ChatSummary, type GroupDetail, type Loadable as CoreLoadable, type MyGroup } from '@dogpark/client-core';
-import type { GroupPreview, MeResponse } from '@dogpark/shared';
+import type { GroupPreview, MeResponse, NotifyScope, NotifySettingsByScope } from '@dogpark/shared';
 import type { LocationPermission } from '@dogpark/client-core';
 import { API_URL, dp } from './client.ts';
 import { nativeClientPlatform } from './platform.ts';
@@ -623,6 +623,11 @@ function person(didOrHandle: string): Readable<Loadable<PersonData>> {
   });
 }
 
+/** Settings with the defaults filled in, held back until the view has answered so a screen never shows defaults it then corrects. */
+function notifySettings<S extends NotifyScope>(scope: S, target: string): Readable<Loadable<NotifySettingsByScope[S]>> {
+  return screen(derived([dp.notifySettings.rows, dp.notifySettings.of(scope, target)], (v) => v), ([rows, settings]) => stateOf(rows, () => settings));
+}
+
 const badges = derived([dp.notifications.unreadCount, dp.chats.unreadTotal], ([notificationCount, chatCount]) => ({ notifications: notificationCount, chats: chatCount }));
 
 export const liveSource: DataSource = {
@@ -637,6 +642,7 @@ export const liveSource: DataSource = {
   event: (uri) => live(() => event(uri)),
   eventAdmin: (uri) => live(() => eventAdmin(uri)),
   sharedEvent: (token) => live(() => sharedEvent(token)),
+  notifySettings: (scope, target) => live(() => notifySettings(scope, target)),
   chats: () => live(chats),
   chat: (id) => live(() => chat(id)),
   notifications: () => live(notifications),

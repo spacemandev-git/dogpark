@@ -42,7 +42,7 @@ export const ENTRIES: GalleryEntry[] = [
   { id: 'settings', title: 'Settings', area: 'app', states: ['default', 'push-on', 'push-denied', 'push-unsupported', 'install-available', 'install-ios', 'chat-locked', 'chat-not-set-up', 'saving', 'location-off', 'location-error', 'passphrase-error', 'sign-out-everywhere', 'sign-out-everywhere-error'], shell: '/settings' },
   { id: 'inbox', title: 'Chats and channels (narrow tab)', area: 'app', states: ['populated', ...LOADING_EMPTY_ERROR], shell: '/inbox', hideSidebar: true },
 
-  { id: 'group-posts', title: 'Group: posts', area: 'groups', states: ['admin', 'member', 'area-outside', 'area-no-location', 'public-visitor', 'private-visitor', 'requested', 'invited', 'loading', 'empty', 'error'], shell: '/g' },
+  { id: 'group-posts', title: 'Group: posts', area: 'groups', states: ['admin', 'member', 'notifications-admin', 'notifications-member', 'area-outside', 'area-no-location', 'public-visitor', 'private-visitor', 'requested', 'invited', 'loading', 'empty', 'error'], shell: '/g' },
   { id: 'group-events', title: 'Group: events', area: 'groups', states: ['populated', 'as-member', ...LOADING_EMPTY_ERROR], shell: '/g' },
   { id: 'group-channels', title: 'Group: channels', area: 'groups', states: ['populated', 'as-member', 'loading', 'empty'], shell: '/g' },
   { id: 'group-members', title: 'Group: members', area: 'groups', states: ['populated', 'loading'], shell: '/g' },
@@ -68,7 +68,7 @@ export const ENTRIES: GalleryEntry[] = [
   { id: 'chats', title: 'Chats', area: 'chats', states: ['populated', 'key-changed', 'locked', 'not-set-up', ...LOADING_EMPTY_ERROR], shell: '/chats', hideSidebar: true },
   { id: 'chat', title: 'Chat', area: 'chats', states: ['group', 'direct', 'new-direct', 'uploads', 'key-changed', 'key-changed-group', 'accepting-key', 'accept-key-error', 'send-refused', 'unreadable', 'loading-older', 'loading', 'error'], shell: '/chats/x', hideSidebar: true },
   { id: 'new-chat', title: 'New chat', area: 'chats', states: ['default', 'creating', 'error', 'key-changed'], shell: '/chats/new', hideSidebar: true },
-  { id: 'chat-members', title: 'Chat members', area: 'chats', states: ['as-admin', 'key-changed', 'direct', 'busy', 'error', 'add-key-changed', 'rename-refused'], shell: '/chats/x', hideSidebar: true },
+  { id: 'chat-members', title: 'Chat members', area: 'chats', states: ['as-admin', 'key-changed', 'direct', 'badge-only', 'muted-for-a-while', 'muted-for-good', 'busy', 'error', 'add-key-changed', 'rename-refused'], shell: '/chats/x', hideSidebar: true },
   { id: 'safety', title: 'Safety numbers', area: 'chats', states: ['group', 'direct', 'member', 'changed', 'accepting', 'accept-error', 'locked'], shell: '/chats/x', hideSidebar: true },
   { id: 'chat-locked', title: 'Unlock chats', area: 'chats', states: ['default', 'unlocking', 'wrong-passphrase'], shell: '/chats', hideSidebar: true },
 ];

@@ -29,6 +29,7 @@ import type {
   JoinRequestRow,
   MembershipRow,
   NotificationRow,
+  NotifySettingRow,
   PostRow,
   RoleRow,
   RsvpRow,
@@ -90,6 +91,8 @@ export interface Views {
 
   /** My newest `limit` notifications. */
   my_notifications: { args: [limit: number]; row: NotificationRow };
+  /** My notification settings for groups, chats and events. Set through `PUT /api/notify-settings`. */
+  my_notify_settings: { args: []; row: NotifySettingRow };
 
   my_chats: { args: []; row: ChatRow };
   /** Every member row of every chat I am in. */

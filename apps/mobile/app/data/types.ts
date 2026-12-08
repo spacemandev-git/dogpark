@@ -27,6 +27,8 @@ import type {
   JoinPolicy,
   FlairColor,
   ResolvedMention,
+  NotifyScope,
+  NotifySettingsByScope,
 } from '@dogpark/shared';
 import type {
   ChannelMessageRow,
@@ -339,6 +341,8 @@ export interface DataSource {
   safetyNumber(chatId: string): Source<SafetyData>;
   /** The safety number with one person, for members of a group chat. */
   safetyNumberWith(did: string): Source<SafetyData>;
+  /** My notification settings for one group, chat or event, defaults filled in. */
+  notifySettings<S extends NotifyScope>(scope: S, target: string): Source<NotifySettingsByScope[S]>;
   /** Unread counts for the tab bar. `notifications` counts only the loaded window. */
   badges: Readable<{ notifications: number; chats: number }>;
 }
@@ -487,6 +491,13 @@ export interface Actions {
   leaveChat(chatId: string): Promise<void>;
   renameChat(chatId: string, title: string): Promise<void>;
   setChatMuted(chatId: string, muted: boolean): Promise<void>;
+  /** Mutes a chat for this many milliseconds from now, until it is turned back on (`forever`), or not at all (null). */
+  muteChat(chatId: string, mute: number | 'forever' | null): Promise<void>;
+  /**
+   * Saves a group's, chat's or event's notification settings. Screens send every key, so two quick
+   * changes in a row cannot undo each other while the first is still on its way back.
+   */
+  setNotifySettings<S extends NotifyScope>(scope: S, target: string, settings: NotifySettingsByScope[S]): Promise<void>;
   /** Trusts a person's new chat key after the safety numbers were compared. */
   acceptChatKey(did: string, publicKey: string): Promise<void>;
   /** Opens a post's, comment's or message's attachment: photos in the app, other files outside it. */

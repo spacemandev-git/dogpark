@@ -1,6 +1,6 @@
 <!--
-  Notifications: mentions, replies, join requests and approvals, invites, role changes, events and
-  chats, newest first. Unread ones are tinted. Tapping one opens what it is about; opening the tab
+  Notifications: new posts, mentions, replies, join requests and approvals, invites, role changes,
+  events (new, changed, cancelled, reminders, RSVPs) and chats, newest first. Unread ones are tinted. Tapping one opens what it is about; opening the tab
   marks them read.
 -->
 <script lang="ts">
@@ -27,6 +27,7 @@
   const ICON: Record<NotificationKind, IconName> = {
     mention: 'tag', comment: 'comment', reply: 'reply', joinRequest: 'howToReg', joinApproved: 'checkCircle', invite: 'mail',
     roleChanged: 'badge', eventCreated: 'event', eventRsvpDecision: 'event', eventReminder: 'schedule', chatMessage: 'lock', chatAdded: 'chat',
+    post: 'forum', eventUpdated: 'edit', eventCancelled: 'cancel', eventRsvp: 'howToReg',
   };
 
   function sentence(n: NotificationItem): string {
@@ -42,7 +43,11 @@
       case 'roleChanged': return `Your roles in ${where} changed`;
       case 'eventCreated': return `New event in ${where}`;
       case 'eventRsvpDecision': return `A host answered your RSVP in ${where}`;
-      case 'eventReminder': return `An event in ${where} starts soon`;
+      case 'eventReminder': return `Reminder: an event in ${where} is coming up`;
+      case 'post': return `${who} posted in ${where}`;
+      case 'eventUpdated': return `An event you RSVPed to in ${where} changed`;
+      case 'eventCancelled': return `An event you RSVPed to in ${where} was cancelled`;
+      case 'eventRsvp': return `${who} RSVPed to an event you host in ${where}`;
       case 'chatMessage': return `New encrypted message from ${who}`;
       case 'chatAdded': return `${who} added you to a chat`;
       default: return 'Something happened in your groups';
@@ -71,7 +76,7 @@
     {#snippet ready(d: NotificationsData)}
       {@const list = d.items}
       {#if list.length === 0}
-        <EmptyState icon="notifications" title="You are all caught up" body="Mentions, replies, invites and event updates will show up here." />
+        <EmptyState icon="notifications" title="You are all caught up" body="Mentions, replies, invites and event updates will show up here. Each group, chat and event has its own notification settings." />
       {:else}
         <scrollView>
           <stackLayout paddingBottom={24}>

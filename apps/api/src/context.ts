@@ -112,6 +112,7 @@ export function viewerIfAny(c: { get(key: 'viewer'): Viewer | undefined }): View
 //   src/media/index.ts          createMediaService(base: Omit<Deps, 'media'>): MediaService
 //                               mediaRoutes: RoutesPart          (/api/media*, /media/*)
 //   src/push/index.ts           createPushService(deps: Deps): PushService
+//                               createReminders(deps): Reminders  (the event reminder sweep)
 //                               pushRoutes: RoutesPart           (/api/push/*)
 //   src/embed/index.ts          embedRoutes: RoutesPart          (/api/embed*)
 //   src/atproto/live/index.ts   createLiveGateway(base: GatewayDeps): Promise<Gateway>

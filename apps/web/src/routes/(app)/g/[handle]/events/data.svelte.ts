@@ -1,13 +1,14 @@
 // Data for a group event and its pages: detail, edit, manage and check-in. Each page builds its data
 // once per event (inside `{#key}`), so everything here reads the live stores through getters.
 import type { EventDetail, RsvpView } from '@dogpark/client-core';
-import { NSID, recordUri, type EventInput, type RsvpStatus } from '@dogpark/shared';
+import { NSID, recordUri, type EventInput, type EventNotifySettings, type RsvpStatus } from '@dogpark/shared';
 import type { TicketRow } from '@dogpark/stdb';
 import { act } from '#lib/data/act.ts';
 import { eventRow, userRow } from '#lib/data/adapt.ts';
 import { dp, live } from '#lib/data/client.ts';
 import { clock } from '#lib/data/clock.svelte.ts';
 import { uploadImage } from '#lib/data/images.ts';
+import { notifySettingsOf, saveNotifySettings } from '#lib/data/notify.svelte.ts';
 import { retry } from '#lib/data/retry.ts';
 import { session } from '#lib/data/session.svelte.ts';
 import { messageOf } from '#lib/errors.ts';
@@ -100,6 +101,10 @@ export function eventData(did: string, getView: () => GroupView, rkey: string) {
     get now() {
       return clock.now;
     },
+    get notify() {
+      return notifySettingsOf('event', uri);
+    },
+    onnotifychange: (change: Partial<EventNotifySettings>) => saveNotifySettings('event', uri, change),
     async onrsvp(status: Exclude<RsvpStatus, 'requested'>) {
       state.rsvpBusy = true;
       const done = await act(() => dp.events.rsvp(uri, status));

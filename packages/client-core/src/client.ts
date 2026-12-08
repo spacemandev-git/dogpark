@@ -20,6 +20,7 @@ import { Moderation } from './moderation.ts';
 import { Notifications } from './notifications.ts';
 import { People } from './people.ts';
 import { Profiles } from './profiles.ts';
+import { NotifySettings } from './notify-settings.ts';
 import type { Platform } from './platform.ts';
 import { Push } from './push.ts';
 import { Session, type ConnectRealtime } from './session.ts';
@@ -48,6 +49,8 @@ export interface DogPark {
   channels: Channels;
   events: Events;
   notifications: Notifications;
+  /** My notification settings per group, chat and event. */
+  notifySettings: NotifySettings;
   /** This device's encrypted-chat key: setup, unlock, passphrase changes. */
   e2ee: KeyManager;
   chats: ChatEngine;
@@ -87,6 +90,8 @@ export function createDogPark(options: DogParkOptions): DogPark {
     if (state === 'foreground' && session.current.status === 'signedIn') void session.refreshMe().catch(() => {});
   });
 
+  const chats = new ChatEngine(hub, session, people, e2ee, crypto, platform);
+
   return {
     api: session.api,
     session,
@@ -98,8 +103,9 @@ export function createDogPark(options: DogParkOptions): DogPark {
     channels: new Channels(hub, session, people),
     events: new Events(hub, session, people, groups),
     notifications: new Notifications(hub, people),
+    notifySettings: new NotifySettings(hub, session, (chatId, muted) => chats.setMuted(chatId, muted)),
     e2ee,
-    chats: new ChatEngine(hub, session, people, e2ee, crypto, platform),
+    chats,
     media: new Media(session),
     composer: new Composer(session),
     moderation: new Moderation(session),

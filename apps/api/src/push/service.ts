@@ -4,6 +4,7 @@
  * service says its token is gone is forgotten. Nothing here may throw into the index's listener.
  */
 
+import { chatMutedAt, readNotifySettings, type ChatNotifySettings } from '@dogpark/shared';
 import type { ChatMessageRow, NotificationRow, PushDeviceRow } from '@dogpark/stdb';
 import type { Deps, PushService } from '../context.ts';
 import { chatMessage, notificationMessage, personName } from './payload.ts';
@@ -74,7 +75,7 @@ interface Burst {
 }
 
 export function createPushService(deps: Deps, options: PushOptions = {}): PushService {
-  const { index, log } = deps;
+  const { index, log, now } = deps;
   const transports = options.transports ?? transportsFromConfig(deps.config, log);
   const collapseMs = options.collapseMs ?? DEFAULT_COLLAPSE_MS;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -126,12 +127,25 @@ export function createPushService(deps: Deps, options: PushOptions = {}): PushSe
     });
   }
 
+  /**
+   * A member's chat setting, or null when nothing should be pushed to them: they muted the chat
+   * for good (`chat_member.muted`), for a while (`mutedUntil`), or turned its pushes off.
+   */
+  function chatPushSettings(chatId: string, did: string): ChatNotifySettings | null {
+    const member = index.getChatMember(chatId, did);
+    if (!member) return null;
+    const settings = readNotifySettings('chat', index.getNotifySetting(did, 'chat', chatId)?.settings);
+    return chatMutedAt(member.muted, settings, now()) || !settings.push ? null : settings;
+  }
+
   function onChatMessage(row: ChatMessageRow): void {
     if (row.deleted) return;
     detach('chat message', async () => {
       const sender = personName(index, row.senderDid);
       for (const member of index.listChatMembers(row.chatId)) {
-        if (member.memberDid === row.senderDid || member.muted) continue;
+        if (member.memberDid === row.senderDid) continue;
+        const settings = chatPushSettings(row.chatId, member.memberDid);
+        if (!settings) continue;
         const key = `${row.chatId}#${member.memberDid}`;
         const burst = bursts.get(key);
         if (burst) {
@@ -141,7 +155,7 @@ export function createPushService(deps: Deps, options: PushOptions = {}): PushSe
           continue;
         }
         openWindow(key, row.chatId, member.memberDid);
-        await deliver(member.memberDid, chatMessage(row.chatId, [sender], 1));
+        await deliver(member.memberDid, chatMessage(row.chatId, settings.showSender ? [sender] : [], 1));
       }
     });
   }
@@ -153,10 +167,11 @@ export function createPushService(deps: Deps, options: PushOptions = {}): PushSe
       timer: setTimeout(() => {
         bursts.delete(key);
         if (burst.count === 0 || !running) return;
-        // Someone muted the chat during the burst: stay quiet.
-        if (index.getChatMember(chatId, recipient)?.muted !== false) return;
+        // The settings as they are now: someone who muted the chat during the burst hears nothing more.
+        const settings = chatPushSettings(chatId, recipient);
+        if (!settings) return;
         openWindow(key, chatId, recipient);
-        detach('chat burst', () => deliver(recipient, chatMessage(chatId, burst.senders, burst.count)));
+        detach('chat burst', () => deliver(recipient, chatMessage(chatId, settings.showSender ? burst.senders : [], burst.count)));
       }, collapseMs),
     };
     (burst.timer as { unref?: () => void }).unref?.();

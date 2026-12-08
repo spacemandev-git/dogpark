@@ -45,6 +45,10 @@
     eventReminder: 'clock',
     chatMessage: 'lock',
     chatAdded: 'groups',
+    post: 'edit',
+    eventUpdated: 'refresh',
+    eventCancelled: 'xCircle',
+    eventRsvp: 'userPlus',
   };
 
   function sentence(n: NotificationRow): string {
@@ -70,7 +74,15 @@
       case 'eventRsvpDecision':
         return `A host answered your RSVP`;
       case 'eventReminder':
-        return `Starting soon`;
+        return group ? `Coming up soon in ${group}` : 'An event you are going to is coming up soon';
+      case 'post':
+        return `${who} posted in ${group}`;
+      case 'eventUpdated':
+        return `An event in ${group} was changed`;
+      case 'eventCancelled':
+        return `An event in ${group} was cancelled`;
+      case 'eventRsvp':
+        return `New RSVP from ${who} in ${group}`;
       case 'chatMessage':
         return `New message from ${who}`;
       case 'chatAdded':

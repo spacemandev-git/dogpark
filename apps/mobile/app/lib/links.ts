@@ -24,7 +24,8 @@ export type AppTarget =
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const CODE_RE = /^[A-Za-z0-9._~-]{8,512}$/;
-const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A group chat's ID is a UUID; a direct message's is derived from its two people (`dmChatId`).
+const CHAT_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dm-[0-9a-f]{40})$/i;
 
 function splitUrl(url: string): { scheme: string; host: string; path: string[]; query: Record<string, string> } | null {
   const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?/i.exec(url.trim());

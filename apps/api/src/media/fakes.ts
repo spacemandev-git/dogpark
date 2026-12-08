@@ -32,6 +32,8 @@ export interface FakeIndex extends ServiceIndex {
   devices: Map<string, PushDeviceRow>;
   events: Map<string, EventRow>;
   rsvps: Map<string, RsvpRow>;
+  /** Notification settings JSON by `notifySettingId`. */
+  notifySettings: Map<string, string>;
   addUser(did: string, displayName?: string): void;
   addGroup(did: string, name: string, visibility: 'public' | 'private'): void;
   addMember(groupDid: string, memberDid: string): void;
@@ -49,6 +51,7 @@ export function fakeIndex(): FakeIndex {
   const devices = new Map<string, PushDeviceRow>();
   const events = new Map<string, EventRow>();
   const rsvps = new Map<string, RsvpRow>();
+  const notifySettings = new Map<string, string>();
   const notificationListeners = new Set<(row: NotificationRow) => void>();
   const chatListeners = new Set<(row: ChatMessageRow) => void>();
 
@@ -61,6 +64,12 @@ export function fakeIndex(): FakeIndex {
     devices,
     events,
     rsvps,
+    notifySettings,
+    getNotifySetting: (did, scope, target) => {
+      const id = `${did}#${scope}#${target}`;
+      const settings = notifySettings.get(id);
+      return settings ? { id, did, scope, target, settings, updatedAt: 0 } : undefined;
+    },
     listEvents: (groupDid) => [...events.values()].filter((e) => e.groupDid === groupDid),
     getEventByShareToken: (token) => [...events.values()].find((e) => e.shareToken !== '' && e.shareToken === token),
     getRsvp: (eventUri, did) => rsvps.get(`${eventUri}#${did}`),

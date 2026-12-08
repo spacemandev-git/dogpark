@@ -10,6 +10,7 @@ export { RealtimeHub, combine, switchOn, fanOut, peek, waitFor, loading, ready, 
 export { Session, parseQuery, LOCATION_REFRESH_MS, type SessionState, type ConnectRealtime, type ShareLocationResult } from './session.ts';
 export { People, personFrom, type Person, type PeopleMap } from './people.ts';
 export { Profiles } from './profiles.ts';
+export { NotifySettings, type ChatMute } from './notify-settings.ts';
 export {
   Groups,
   computeViewer,

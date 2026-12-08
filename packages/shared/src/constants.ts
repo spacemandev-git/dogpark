@@ -95,6 +95,14 @@ export const NOTIFICATION_KINDS = [
   'eventReminder',
   'chatMessage',
   'chatAdded',
+  /** A new post in a group whose notification settings ask for every post. */
+  'post',
+  /** An event someone is going to or interested in was changed. */
+  'eventUpdated',
+  /** An event someone is going to or interested in was cancelled. */
+  'eventCancelled',
+  /** Someone said they are going to or interested in an event; for its host. */
+  'eventRsvp',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

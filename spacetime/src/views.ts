@@ -20,6 +20,7 @@ import spacetimedb, {
   joinRequest,
   membership,
   notification,
+  notifySetting,
   post,
   role,
   rsvp,
@@ -330,6 +331,11 @@ export const my_notifications = spacetimedb.view(
     return rows.slice(0, want);
   },
 );
+
+export const my_notify_settings = spacetimedb.view(opts('my_notify_settings'), t.array(notifySetting.rowType), (ctx) => {
+  const me = didOf(ctx.db, ctx.sender);
+  return me ? [...ctx.db.notifySetting.did.filter(me)] : [];
+});
 
 // ---- Chats -----------------------------------------------------------------------------
 

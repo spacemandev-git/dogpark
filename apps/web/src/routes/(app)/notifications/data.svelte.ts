@@ -30,10 +30,17 @@ export function hrefOf(n: Pick<NotificationRow, 'kind' | 'groupDid' | 'subjectUr
     case 'invite':
     case 'roleChanged':
       return groupPath(handle);
+    case 'post':
+      return postPath(handle, n.subjectUri);
     case 'eventCreated':
     case 'eventReminder':
     case 'eventRsvpDecision':
+    case 'eventUpdated':
+    case 'eventCancelled':
       return eventPath(handle, n.subjectUri);
+    case 'eventRsvp':
+      // The host wants to see who is coming.
+      return eventPath(handle, n.subjectUri, 'manage');
     default: {
       const ref = parseRecordUri(n.subjectUri);
       if (!ref) return n.groupDid ? groupPath(handle) : '/notifications';

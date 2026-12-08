@@ -1,11 +1,11 @@
 <!--
-  Who's in a chat. In group chats, owners and admins add and remove people and rename the chat;
+  Who's in a chat, and how it notifies this person. In group chats, owners and admins add and remove people and rename the chat;
   anyone can leave. Every change starts a new key, so people removed can't read what comes next and
   new people can't read what came before; the screen says so. Each other person has a safety number
   to compare, and a marker while their encryption key has changed.
 -->
 <script lang="ts">
-  import type { UserSummary } from '@dogpark/shared';
+  import type { ChatNotifySettings, UserSummary } from '@dogpark/shared';
   import Avatar from '../../ui/Avatar.svelte';
   import Banner from '../../ui/Banner.svelte';
   import Button from '../../ui/Button.svelte';
@@ -13,10 +13,10 @@
   import Modal from '../../ui/Modal.svelte';
   import Tag from '../../ui/Tag.svelte';
   import TextField from '../../ui/TextField.svelte';
-  import Toggle from '../../ui/Toggle.svelte';
   import IconButton from '../../ui/IconButton.svelte';
   import { LIMITS } from '@dogpark/shared';
   import { afterSend } from '../../send.ts';
+  import ChatNotifySection, { type ChatMuteChoice } from '../../components/ChatNotifySection.svelte';
   import ConfirmDialog from '../../components/ConfirmDialog.svelte';
   import PageHeader from '../../components/PageHeader.svelte';
   import type { MenuItem } from '../../ui/types.ts';
@@ -35,7 +35,15 @@
     onremove: (did: string) => void;
     onsetrole: (did: string, role: 'admin' | 'member') => void;
     onleave: () => void;
-    onmute: (muted: boolean) => void;
+    /** This chat's notification settings, with the defaults filled in. */
+    notify: ChatNotifySettings;
+    now: number;
+    notifyBusy?: boolean;
+    /** Mutes for a while or for good; answers false when it failed. */
+    onmute: (mute: ChatMuteChoice) => Promise<boolean> | boolean;
+    /** Unmutes, with or without alerts; answers false when it failed. */
+    onunmute: (push: boolean) => Promise<boolean> | boolean;
+    onnotifychange: (change: Partial<ChatNotifySettings>) => Promise<boolean> | boolean;
     /** Where the safety number with one person is. */
     safetyHref?: (did: string) => string;
     /** Group chats: renames; answers false when it failed, which keeps the dialog open. */
@@ -56,7 +64,12 @@
     onremove,
     onsetrole,
     onleave,
+    notify,
+    now,
+    notifyBusy = false,
     onmute,
+    onunmute,
+    onnotifychange,
     safetyHref,
     onrename,
     renaming = false,
@@ -130,9 +143,7 @@
     {/each}
   </ul>
 
-  <div class="card stack">
-    <Toggle label="Mute notifications" description="You'll still get messages, just no push notifications." checked={chat.muted} onchange={onmute} />
-  </div>
+  <ChatNotifySection muted={chat.muted} settings={notify} {now} busy={notifyBusy} {onmute} {onunmute} onchange={onnotifychange} />
 
   {#if isGroup}
     <p class="small muted">When people join or leave, the chat gets a new key. People who leave can't read new messages, and people who join can't read earlier ones.</p>
@@ -219,11 +230,5 @@
   }
   .changed {
     margin-top: 2px;
-  }
-  .card {
-    padding: var(--space-md) var(--space-lg);
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--line);
-    background: var(--surface);
   }
 </style>

@@ -10,6 +10,7 @@ import {
   NSID,
   parseRecordUri,
   parseSpaceUri,
+  readNotifySettings,
   SELF,
   spaceUri,
   tid,
@@ -57,6 +58,19 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     }
     if (items.length > 0) await index.notify(items);
   };
+
+  /**
+   * Members whose group setting asks to hear of every new post. Posts are off by default, so this
+   * is usually few people. Accounts with no user row (the service account) are left out.
+   */
+  const postFollowers = (groupDid: string): string[] =>
+    index
+      .listMembers(groupDid)
+      .map((m) => m.memberDid)
+      .filter((did) => {
+        const setting = index.getNotifySetting(did, 'group', groupDid);
+        return setting !== undefined && readNotifySettings('group', setting.settings).posts !== 'off' && index.getUser(did) !== undefined;
+      });
 
   /** Who a mention on a group's board may name: anyone signed in for a public group, members otherwise. */
   const boardReader = (group: GroupRow) => (did: string) =>
@@ -107,7 +121,11 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     await index.putPost({ uri: written.uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: at, editedAt: 0, hidden: false });
     await notifyFor(
       { actorDid: actor, groupDid: group.did, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at },
-      content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+      [
+        // A mention first, so someone both mentioned and following every post hears of it once, as the mention.
+        ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+        ...postFollowers(group.did).map((did) => ({ did, kind: 'post' as const })),
+      ],
     );
     return c.json({ uri: written.uri });
   });

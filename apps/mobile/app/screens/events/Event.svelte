@@ -1,11 +1,14 @@
 <!--
   An event: banner, time in the event's own zone (with a note when that is not the phone's zone),
   place, RSVP, the guest list or a note that it is hidden, the person's QR ticket when they are going,
-  share, and the host's tools.
+  notification settings (changes and a reminder for guests, new RSVPs for hosts), share, and the
+  host's tools.
 -->
 <script lang="ts">
   import { AccessibilityRole } from '@nativescript/core';
-  import type { RsvpStatus } from '@dogpark/shared';
+  import type { EventNotifySettings, NotifyLevel, RsvpStatus } from '@dogpark/shared';
+  import NotifyLevelRow from '../../components/NotifyLevelRow.svelte';
+  import { REMIND_LABELS, sameSettings } from '../../lib/notify.ts';
   import type { EventData, Source } from '../../data/types.ts';
   import { mediaSrc } from '../../data/media.ts';
   import Screen from '../../ui/Screen.svelte';
@@ -25,6 +28,8 @@
 
   let {
     source,
+    notify,
+    onnotify,
     onretry,
     ongroup,
     onperson,
@@ -37,6 +42,9 @@
     oncancel,
   }: {
     source: Source<EventData>;
+    /** My notification settings for this event. */
+    notify: Source<EventNotifySettings>;
+    onnotify: (settings: EventNotifySettings) => Promise<void>;
     onretry: () => void;
     ongroup: (did: string) => void;
     onperson: (did: string) => void;
@@ -51,6 +59,22 @@
 
   let mine = $state<RsvpStatus | null | undefined>(undefined);
   let busy = $state(false);
+  /** Settings just chosen, shown until the saved row comes back (or the save fails). */
+  let localNotify = $state<EventNotifySettings | null>(null);
+
+  $effect(() => {
+    if (localNotify && $notify.status === 'ready' && sameSettings(localNotify, $notify.value)) localNotify = null;
+  });
+
+  async function saveNotify(next: EventNotifySettings) {
+    localNotify = next;
+    try {
+      await onnotify(next);
+    } catch (e) {
+      localNotify = null;
+      toastError(e);
+    }
+  }
 
   const loaded = $derived($source.status === 'ready' ? $source.value : null);
 
@@ -144,6 +168,29 @@
                   {/if}
                 {/if}
               </stackLayout>
+            </Section>
+          {/if}
+
+          {#if $notify.status === 'ready' && !e.cancelled && !past && ((d.viewer.isMember && (status === 'going' || status === 'interested' || status === 'requested')) || d.viewer.isAdmin)}
+            {@const ns = localNotify ?? $notify.value}
+            {@const attending = status === 'going' || status === 'interested' || status === 'requested'}
+            <Section title="Notifications" marginTop={16}>
+              {#if attending}
+                <NotifyLevelRow title="Changes to this event" description="It is changed or cancelled, or a host answers your request to come." level={ns.updates} onchange={(l: NotifyLevel) => saveNotify({ ...ns, updates: l })} />
+                <stackLayout padding="8 16">
+                  <label text="Reminder" class="ink w-semibold" accessibilityHidden={true} />
+                  <label text="How long before it starts" class="caption soft" marginTop={2} accessibilityHidden={true} />
+                  <wrapLayout marginTop={6}>
+                    {#each REMIND_LABELS as r (r.value)}
+                      <Chip text={r.label} on={ns.remindBefore === r.value} a11y={r.value === 0 ? 'No reminder' : `Reminder ${r.label} before`} marginRight={8} marginBottom={6}
+                        ontap={() => ns.remindBefore !== r.value && saveNotify({ ...ns, remindBefore: r.value })} />
+                    {/each}
+                  </wrapLayout>
+                </stackLayout>
+              {/if}
+              {#if d.viewer.isAdmin}
+                <NotifyLevelRow title="New RSVPs" description="Someone says they are going or interested." level={ns.rsvps} onchange={(l: NotifyLevel) => saveNotify({ ...ns, rsvps: l })} />
+              {/if}
             </Section>
           {/if}
 

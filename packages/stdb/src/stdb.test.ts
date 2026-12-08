@@ -1179,6 +1179,79 @@ describe('notifications', () => {
   });
 });
 
+describe('notification settings', () => {
+  const groupDid = 'did:plc:settingsgroup';
+  const actor = 'did:plc:settingsactor';
+  const note = (recipientDid: string, kind: string, preview: string) => ({
+    recipientDid,
+    kind,
+    actorDid: actor,
+    groupDid,
+    subjectUri: 'at://x/space.dogpark.post/1',
+    preview,
+    createdAt: now(),
+  });
+
+  test('my_notify_settings hands out only the caller\'s own rows, and the index caches them', async () => {
+    const a = 'did:plc:settingsa';
+    const b = 'did:plc:settingsb';
+    await user(a);
+    await user(b);
+    await index.setNotifySetting(a, 'group', groupDid, '{"posts":"push"}', now());
+    await index.setNotifySetting(a, 'chat', 'chat-1', '{"push":false}', now());
+    await index.setNotifySetting(b, 'group', groupDid, '{"posts":"app"}', now());
+    expect(index.getNotifySetting(a, 'group', groupDid)?.settings).toBe('{"posts":"push"}');
+    expect(index.getNotifySetting(a, 'event', 'at://none')).toBeUndefined();
+    const ca = client(a);
+    const rows = await settled(watch(ca, 'my_notify_settings', []), 2);
+    expect(rows.every((r) => r.did === a)).toBe(true);
+    expect(rows.map((r) => r.id).sort()).toEqual([`${a}#chat#chat-1`, `${a}#group#${groupDid}`]);
+    ca.close();
+  });
+
+  test('off stores nothing, app stores without a push, push does both', async () => {
+    const off = 'did:plc:settingsoff';
+    const app = 'did:plc:settingsapp';
+    const push = 'did:plc:settingspush';
+    for (const d of [off, app, push]) await user(d);
+    await index.setNotifySetting(off, 'group', groupDid, '{"comments":"off"}', now());
+    await index.setNotifySetting(app, 'group', groupDid, '{"comments":"app"}', now());
+    const pushed: string[] = [];
+    const stop = index.onNotification((row) => {
+      if (row.groupDid === groupDid) pushed.push(row.recipientDid);
+    });
+    await index.notify([note(off, 'comment', 'o'), note(app, 'comment', 'a'), note(push, 'comment', 'p')]);
+    // A kind no setting covers is kept and pushed whatever the group setting says.
+    await index.notify([note(off, 'roleChanged', 'r')]);
+    const seen = async (did: string, n: number) => {
+      const c = client(did);
+      const rows = await settled(watch(c, 'my_notifications', [50]), n);
+      c.close();
+      return rows.map((r) => r.preview).sort();
+    };
+    expect(await seen(off, 1)).toEqual(['r']);
+    expect(await seen(app, 1)).toEqual(['a']);
+    expect(await seen(push, 1)).toEqual(['p']);
+    await until(() => pushed.length, (n) => n === 2, 'onNotification');
+    await Bun.sleep(150);
+    expect(pushed.sort()).toEqual([off, push].sort());
+    stop();
+  });
+
+  test('a setting set back to the defaults is deleted', async () => {
+    const d = 'did:plc:settingsreset';
+    await user(d);
+    await index.setNotifySetting(d, 'event', 'at://e/1', '{"updates":"off"}', now());
+    const c = client(d);
+    const w = watch(c, 'my_notify_settings', []);
+    await settled(w, 1);
+    await index.setNotifySetting(d, 'event', 'at://e/1', '', now());
+    await settled(w, 0);
+    expect(index.getNotifySetting(d, 'event', 'at://e/1')).toBeUndefined();
+    c.close();
+  });
+});
+
 // ---- Profile ---------------------------------------------------------------------------------
 
 describe('profile', () => {

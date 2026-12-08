@@ -1,6 +1,6 @@
 <!-- Gallery specimens for group pages, channels and the admin area. -->
 <script lang="ts">
-  import { BUILTIN_ROLES } from '@dogpark/shared';
+  import { BUILTIN_ROLES, GROUP_NOTIFY_DEFAULTS, type GroupNotifySettings } from '@dogpark/shared';
   import { BIRDS, CHANNELS, CHANNEL_LAST_READ, CHANNEL_MESSAGES, CHANNEL_UNREAD, CH_GENERAL, CH_LEADERS, DOGS, EVENTS, GARDEN, JOIN_REQUESTS, ME, MEMBERSHIPS, MENTIONABLE, MOD_QUEUE, NOW, PEOPLE, POSTS, ROLES, RUNNERS, SOURDOUGH, TENANTS, TOOLS, INVITES } from '../fixtures/index.ts';
   import { VIEWER, VIEWER_NO_LOCATION, canSeePost, flairsIn, groupView, holdersOf, memberViews, rsvpOf } from '../fixtures/views.ts';
   import { previewComposer, previewPostActions } from './preview.svelte.ts';
@@ -31,7 +31,8 @@
 
   const postsView = $derived.by((): GroupView => {
     switch (sample) {
-      case 'member': return asMember(RUNNERS);
+      case 'member':
+      case 'notifications-member': return asMember(RUNNERS);
       case 'area-outside': return asPlainMember(TENANTS);
       case 'area-no-location': return asPlainMember(GARDEN);
       case 'public-visitor': return asStatus(BIRDS, 'none');
@@ -71,12 +72,26 @@
     if (sample === 'built-in-admin') return roles.find((r) => r.roleId === BUILTIN_ROLES.admin);
     return roles.find((r) => r.roleId === 'moderator');
   });
+  const groupNotify = $derived<GroupNotifySettings>(
+    sample === 'notifications-admin' ? { posts: 'app', comments: 'push', mentions: 'push', events: 'off', requests: 'app' } : GROUP_NOTIFY_DEFAULTS,
+  );
   const errorText = 'The group host refused the change: your roles may have changed. Reload and try again.';
 </script>
 
 {#if id.startsWith('group-')}
   {#key `${id}-${sample}`}
-    <GroupFrame view={frameView} {tab} invitedBy="Lena Park" onjoin={noop} oncancelrequest={noop} onrespondinvite={noop} onleave={noop}>
+    <GroupFrame
+      view={frameView}
+      {tab}
+      invitedBy="Lena Park"
+      onjoin={noop}
+      oncancelrequest={noop}
+      onrespondinvite={noop}
+      onleave={noop}
+      notifySettings={groupNotify}
+      onnotifychange={() => true}
+      notifyOpen={sample.startsWith('notifications-')}
+    >
       {#if id === 'group-posts'}
         <GroupPostsTab
           view={postsView}

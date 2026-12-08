@@ -39,7 +39,8 @@ There are three stores, and each fact has exactly one home.
    memberships, join requests and invites are the group host's.
 2. **SpacetimeDB (index plus app-private data).** A queryable, realtime copy of the atproto data,
    and the only home of what is not an atproto record: people's last locations, RSVPs, tickets and
-   check-ins, notifications, read markers, push device tokens, sessions, and encrypted chats.
+   check-ins, notifications and notification settings, read markers, push device tokens, sessions,
+   and encrypted chats.
 3. **Object storage.** Media bytes. Rows in the `media` table say who may read each object.
 
 Everything in SpacetimeDB that mirrors atproto can be rebuilt from atproto. The app-private data
@@ -237,8 +238,8 @@ always empty, and cannot be dropped.
 - **Schema changes.** A column can never be renamed, retyped, reordered or removed once it holds
   data; a new column must go at the end with a default. Put anything likely to change in a JSON
   string column. Index tables that mirror atproto may be dropped and rebuilt; never do that to
-  `user_private`, `chat*`, `rsvp`, `ticket`, `notification`, `push_device`, `app_session`,
-  `kv_secret`, `media` or `revocation`.
+  `user_private`, `chat*`, `rsvp`, `ticket`, `notification`, `notify_setting`, `push_device`,
+  `app_session`, `kv_secret`, `media` or `revocation`.
 - **Publishing a new column.** SpacetimeDB counts a column added to a table clients can see as
   breaking them, and `spacetime publish` stops ("Publishing aborted by user") unless told to go
   on. The data migrates fine. `bun run dev` passes `--break-clients` itself (a local database);
@@ -249,6 +250,15 @@ always empty, and cannot be dropped.
   keeps their newest 500 notifications (`NOTIFICATIONS_KEPT`). One person can start 30 chats and
   name 500 people in them per hour (`chat_quota`). `group.memberCount` is recounted from the
   memberships and leaves out holders of a bot role, so the service account is not counted.
+- **Notification settings.** A person's settings for one group, chat or event are a JSON row in
+  `notify_setting` (shapes, defaults and parsing in `packages/shared/src/notify-settings.ts`),
+  set through `PUT /api/notify-settings` and read by clients from `my_notify_settings`. No row
+  means the defaults; a row set back to them is deleted. The module applies them where it stores
+  every notification (`addNotification`, through `notifyLevelFor`): `off` stores nothing, `app`
+  stores the row without the `notification_event` row that drives push. The API applies them to
+  what it decides itself: chat pushes, who hears of every new post, and event reminders. A chat
+  muted "until I turn it back on" is `chat_member.muted`; a timed mute is the setting's
+  `mutedUntil`, and client-core's `ChatSummary.muted` is either.
 - **Search.** There is no full-text search. Group search runs in the API over its cached `group`
   table.
 - **What the API caches.** `ServiceIndex` keeps most tables in memory on its one connection and
@@ -304,6 +314,9 @@ always empty, and cannot be dropped.
   going are for its members, public group or not, so events come only from groups the viewer shares.
   Posts by author come from `ServiceIndex.listPostsBy`, a one-off read on the `post.authorDid` index.
 - `/auth/login` takes `returnTo`, a path in the app to land on after signing in.
+- Event reminders (`apps/api/src/push/reminders.ts`) are a sweep once a minute, started beside the
+  push service, that remembers in memory only the moment it last ran, starting at boot. A
+  reminder that fell due while the API was down is never sent.
 - A shared event link is `<origin>/e/<token>`. The website shows it; the phone apps claim it once
   `ANDROID_CERT_FINGERPRINTS` and `APPLE_APP_IDS` are set, which makes the API serve
   `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association`

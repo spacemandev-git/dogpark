@@ -1,7 +1,9 @@
 // Data seam shared by every page under /g/[handle]: the group, the viewer's standing in it, and join actions.
+import type { GroupNotifySettings } from '@dogpark/shared';
 import { act } from '#lib/data/act.ts';
 import { dp, live } from '#lib/data/client.ts';
 import { groupDetail, groupViewFor, resolveGroup } from '#lib/data/groups.svelte.ts';
+import { notifySettingsOf, saveNotifySettings } from '#lib/data/notify.svelte.ts';
 import type { GroupView } from '#lib/types.ts';
 import { toasts } from '#lib/ui/toast.svelte.ts';
 
@@ -49,5 +51,9 @@ export function groupFrameData(getDid: () => string) {
     oncancelrequest: () => run(() => dp.groups.leave(getDid()), 'Request cancelled.'),
     onrespondinvite: (accept: boolean) => run(() => dp.groups.respondToInvite(getDid(), accept), accept ? 'You joined the group.' : 'Invite declined.'),
     onleave: () => run(() => dp.groups.leave(getDid()), 'You left the group.'),
+    get notifySettings() {
+      return notifySettingsOf('group', getDid());
+    },
+    onnotifychange: (change: Partial<GroupNotifySettings>) => saveNotifySettings('group', getDid(), change),
   };
 }

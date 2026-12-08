@@ -2,12 +2,13 @@
 // key, new chats and unlocking. Everything comes from client-core's chat engine, which decrypts on
 // this device.
 import { goto } from '$app/navigation';
-import type { ChatMessageView as CoreMessage, ChatSummary } from '@dogpark/client-core';
-import { LIMITS, planEncryptedUpload, type UserSummary } from '@dogpark/shared';
+import type { ChatMute, ChatMessageView as CoreMessage, ChatSummary } from '@dogpark/client-core';
+import { LIMITS, planEncryptedUpload, type ChatNotifySettings, type UserSummary } from '@dogpark/shared';
 import type { ChatMemberRow, UserRow } from '@dogpark/stdb';
 import { act } from '#lib/data/act.ts';
 import { chatPreview, userRow } from '#lib/data/adapt.ts';
 import { dp, live } from '#lib/data/client.ts';
+import { notifySettingsOf, saveNotifySettings } from '#lib/data/notify.svelte.ts';
 import { clock } from '#lib/data/clock.svelte.ts';
 import { chatComposer } from '#lib/data/composer.svelte.ts';
 import { retry } from '#lib/data/retry.ts';
@@ -223,8 +224,15 @@ function memberRow(chat: ChatSummary, m: ChatSummary['members'][number]): ChatMe
 }
 
 export function chatMembersData(id: string, getChat: () => ChatSummary) {
-  const state = $state({ results: [] as UserSummary[], busy: false, error: null as string | null, renaming: false, renameError: null as string | null });
+  const state = $state({ results: [] as UserSummary[], busy: false, error: null as string | null, renaming: false, renameError: null as string | null, notifyBusy: false });
   let searchSeq = 0;
+
+  async function notifyWrite(work: () => Promise<void>): Promise<boolean> {
+    state.notifyBusy = true;
+    const ok = (await act(() => work().then(() => true))) ?? false;
+    state.notifyBusy = false;
+    return ok;
+  }
 
   async function run(work: () => Promise<void>, after?: () => void) {
     state.busy = true;
@@ -287,9 +295,23 @@ export function chatMembersData(id: string, getChat: () => ChatSummary) {
         () => void goto('/chats'),
       );
     },
-    onmute(muted: boolean) {
-      void run(() => dp.chats.setMuted(id, muted));
+    get notify() {
+      return notifySettingsOf('chat', id);
     },
+    get now() {
+      return clock.now;
+    },
+    get notifyBusy() {
+      return state.notifyBusy;
+    },
+    onmute: (mute: ChatMute) => notifyWrite(() => dp.notifySettings.muteChat(id, mute)),
+    // One settings write for both keys: two in a row would each start from the same old row.
+    onunmute: (push: boolean) =>
+      notifyWrite(async () => {
+        if (getChat().muted) await dp.chats.setMuted(id, false);
+        await dp.notifySettings.set('chat', id, { push, mutedUntil: 0 });
+      }),
+    onnotifychange: (change: Partial<ChatNotifySettings>) => saveNotifySettings('chat', id, change),
     safetyHref: (did: string) => safetyHref(id, did),
     get renaming() {
       return state.renaming;

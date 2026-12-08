@@ -1,6 +1,6 @@
 <!-- Gallery specimens for events: list, detail in every RSVP sample, editor, admin, check-in, share link. -->
 <script lang="ts">
-  import { hasPower, type RsvpStatus } from '@dogpark/shared';
+  import { EVENT_NOTIFY_DEFAULTS, hasPower, type RsvpStatus } from '@dogpark/shared';
   import type { EventRow } from '@dogpark/stdb';
   import { ALL_GROUPS, DOGS, EV_5K, EV_CANCELLED, EV_PAST, EV_PUPPY, EV_QA, EV_WALK, EV_WORKDAY, GARDEN, MY_TICKET, NOW, PRIYA, ME } from '../fixtures/index.ts';
   import { ALL_MY_EVENTS, MY_GROUP_VIEWS, VIEWER, attendeesOf, sharedPreviewOf } from '../fixtures/views.ts';
@@ -63,6 +63,8 @@
       shareUrl={detail.e.shareToken ? `https://dogpark.space/e/${detail.e.shareToken}` : null}
       rsvpBusy={sample === 'rsvp-busy'}
       now={NOW}
+      notify={sample === 'interested' ? { ...EVENT_NOTIFY_DEFAULTS, updates: 'app', remindBefore: 1440 } : sample === 'as-event-admin' ? { ...EVENT_NOTIFY_DEFAULTS, rsvps: 'push' } : EVENT_NOTIFY_DEFAULTS}
+      onnotifychange={() => true}
       onrsvp={noop}
       oncopyshare={noop}
       onretry={noop}

@@ -6,4 +6,5 @@ export * from './richtext.ts';
 export * from './powers.ts';
 export * from './records.ts';
 export * from './api.ts';
+export * from './notify-settings.ts';
 export * from './media.ts';

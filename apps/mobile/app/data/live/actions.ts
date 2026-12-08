@@ -307,6 +307,8 @@ export const liveActions: Actions = {
   leaveChat: (chatId) => dp.chats.leave(chatId),
   renameChat: (chatId, title) => dp.chats.rename(chatId, title),
   setChatMuted: (chatId, muted) => dp.chats.setMuted(chatId, muted),
+  muteChat: (chatId, mute) => dp.notifySettings.muteChat(chatId, mute),
+  setNotifySettings: (scope, target, settings) => dp.notifySettings.set(scope, target, settings),
   acceptChatKey: (did, publicKey) => dp.e2ee.acceptKey(did, publicKey),
   async openMedia(ref) {
     if (ref.kind === 'image' && imageViewer) return imageViewer(dp.media.url(ref.id), ref.name ?? 'Photo');

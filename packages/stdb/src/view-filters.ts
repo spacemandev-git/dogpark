@@ -71,6 +71,7 @@ export const viewSelectors: { [V in ViewName]: Selector<V> } = {
   my_tickets: all,
   my_notifications: (rows, [limit]) =>
     [...rows].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)).slice(0, capped(limit)),
+  my_notify_settings: all,
   my_chats: all,
   my_chat_members: all,
   my_chat_keys: all,

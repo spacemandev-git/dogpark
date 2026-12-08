@@ -6,6 +6,7 @@
 import { Range, SenderError, type InferSchema, type ReadonlyDbView, type ReducerCtx } from 'spacetimedb/server';
 import type { Identity } from 'spacetimedb';
 import spacetimedb from './schema.ts';
+import { notifyLevelFor, notifySettingId } from '../../packages/shared/src/notify-settings.ts';
 
 export { LIMITS, STDB_SERVICE_SUBJECT } from '../../packages/shared/src/constants.ts';
 export { parseStdbSubject } from '../../packages/shared/src/stdb-subject.ts';
@@ -139,13 +140,19 @@ export function newestRows<Row extends { seq: number }>(
  */
 export const NOTIFICATIONS_KEPT = 500;
 
-/** Stores a notification, announces it to the API for push, and drops the recipient's oldest past the ceiling. */
+/**
+ * Stores a notification and announces it to the API for push, as the recipient's notification
+ * settings say: `off` stores nothing, `app` stores the row but does not announce it (the event
+ * table exists only to drive push). Then drops the recipient's oldest past the ceiling.
+ */
 export function addNotification(
   ctx: Ctx,
   item: { recipientDid: string; kind: string; actorDid: string; groupDid: string; subjectUri: string; preview: string; createdAt: number; postUri?: string },
 ): void {
+  const level = notifyLevelFor(item, (scope, target) => ctx.db.notifySetting.id.find(notifySettingId(item.recipientDid, scope, target))?.settings);
+  if (level === 'off') return;
   const row = ctx.db.notification.insert({ ...item, postUri: item.postUri ?? '', id: 0n, readAt: 0 });
-  ctx.db.notificationEvent.insert(row);
+  if (level === 'push') ctx.db.notificationEvent.insert(row);
   const mine = [...ctx.db.notification.recipientDid.filter(item.recipientDid)];
   if (mine.length <= NOTIFICATIONS_KEPT) return;
   mine.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

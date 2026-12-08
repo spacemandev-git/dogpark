@@ -21,6 +21,7 @@ import type {
 import type { Power } from './powers.ts';
 import type { Embed, EventLocation, FlairColor, KeyBackup } from './records.ts';
 import type { Facet } from './richtext.ts';
+import type { NotifyScope } from './notify-settings.ts';
 import type { GroupArea, LastLocation, LatLng } from './area.ts';
 
 export const API_ERROR_CODES = [
@@ -378,6 +379,12 @@ export interface ApiRoutes {
   'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; limit?: number }>;
   /** Someone's public profile. `:did` may also be their handle, which is how a link to a profile names them. */
   'GET /api/users/:did/profile': Route<PublicProfile>;
+  /**
+   * Sets the caller's notification settings for one group, chat or event they belong to.
+   * `settings` is a partial object over the scope's defaults (`parseNotifySettings`); settings
+   * equal to the defaults remove the row. Clients read their settings from `my_notify_settings`.
+   */
+  'PUT /api/notify-settings': Route<Ok, { scope: NotifyScope; target: string; settings: Record<string, unknown> }>;
 
   'GET /api/groups/search': Route<{ groups: GroupSummary[] }, never, { q?: string; limit?: number }>;
   'GET /api/groups/check-address': Route<{ available: boolean; handle: string }, never, { address: string }>;

@@ -54,6 +54,7 @@ export const viewSql: { [V in ViewName]: (...args: ViewArgs<V>) => string } = {
   my_rsvps: () => call('my_rsvps'),
   my_tickets: () => call('my_tickets'),
   my_notifications: (limit) => call('my_notifications', [sqlU32(limit)]),
+  my_notify_settings: () => call('my_notify_settings'),
   my_chats: () => call('my_chats'),
   my_chat_members: () => call('my_chat_members'),
   my_chat_keys: () => call('my_chat_keys'),

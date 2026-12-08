@@ -1,5 +1,6 @@
 <!-- Gallery specimens for encrypted chats. -->
 <script lang="ts">
+  import { CHAT_NOTIFY_DEFAULTS } from '@dogpark/shared';
   import { CHATS, CHAT_MEMBERS, CHAT_MESSAGES, FELIX, HANA, MENTIONABLE, NOW, PEOPLE, PRIYA, SAFETY_NUMBERS, SAM } from '../fixtures/index.ts';
   import { VIEWER } from '../fixtures/views.ts';
   import { previewComposer } from './preview.svelte.ts';
@@ -83,7 +84,7 @@
   />
 {:else if id === 'chat-members'}
   <ChatMembersScreen
-    chat={sample === 'direct' ? dm : sample === 'key-changed' ? { ...groupChat, changedKeys: [SAM] } : groupChat}
+    chat={sample === 'direct' ? dm : sample === 'key-changed' ? { ...groupChat, changedKeys: [SAM] } : sample === 'muted-for-good' ? { ...groupChat, muted: true } : groupChat}
     viewer={VIEWER}
     members={sample === 'direct' ? CHAT_MEMBERS.filter((m) => m.user.did === VIEWER.user.did).concat([{ user: dm.others[0]!, member: { ...CHAT_MEMBERS[1]!.member, memberDid: dm.others[0]!.did, role: 'member' } }]) : CHAT_MEMBERS}
     searchResults={MENTIONABLE}
@@ -97,7 +98,12 @@
     onremove={noop}
     onsetrole={noop}
     onleave={noop}
-    onmute={noop}
+    notify={{ ...CHAT_NOTIFY_DEFAULTS, ...(sample === 'muted-for-a-while' ? { mutedUntil: NOW + 8 * 3_600_000 } : sample === 'badge-only' ? { push: false, showSender: false } : {}) }}
+    now={NOW}
+    notifyBusy={sample === 'busy'}
+    onmute={() => true}
+    onunmute={() => true}
+    onnotifychange={() => true}
   />
 {:else if id === 'safety'}
   {@const single = sample === 'direct' || sample === 'locked'}

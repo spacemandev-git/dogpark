@@ -4,7 +4,7 @@
  * passes against it exercises the same contract the SpacetimeDB module implements.
  */
 
-import { compositeId } from '@dogpark/shared';
+import { compositeId, notifyLevelFor, notifySettingId } from '@dogpark/shared';
 import type {
   AppSessionRow,
   ChannelMessageRow,
@@ -20,6 +20,7 @@ import type {
   MediaRow,
   MembershipRow,
   NotificationRow,
+  NotifySettingRow,
   PostRow,
   PushDeviceRow,
   RoleRow,
@@ -68,6 +69,7 @@ export function createMemoryIndex(): MemoryIndex {
   const media = new Map<string, MediaRow>();
   const chatMembers = new Map<string, ChatMemberRow>();
   const notifications: NotificationRow[] = [];
+  const notifySettings = new Map<string, NotifySettingRow>();
   const notificationListeners = new Set<(row: NotificationRow) => void>();
   const chatListeners = new Set<(row: ChatMessageRow) => void>();
   let nextNotificationId = 1n;
@@ -176,6 +178,10 @@ export function createMemoryIndex(): MemoryIndex {
     listMediaIn: (scopeKind, scopeId) => [...media.values()].filter((m) => m.scopeKind === scopeKind && m.scopeId === scopeId).map(copy),
     getChatMember: (chatId, did) => {
       const row = chatMembers.get(compositeId(chatId, did));
+      return row ? copy(row) : undefined;
+    },
+    getNotifySetting: (did, scope, target) => {
+      const row = notifySettings.get(notifySettingId(did, scope, target));
       return row ? copy(row) : undefined;
     },
     listChatMembers: (chatId) => [...chatMembers.values()].filter((m) => m.chatId === chatId).map(copy),
@@ -396,10 +402,18 @@ export function createMemoryIndex(): MemoryIndex {
     async notify(items) {
       for (const item of items) {
         if (item.recipientDid === item.actorDid) continue;
+        // As the module's addNotification: `off` keeps nothing, `app` keeps the row without a push.
+        const level = notifyLevelFor(item, (scope, target) => notifySettings.get(notifySettingId(item.recipientDid, scope, target))?.settings);
+        if (level === 'off') continue;
         const row: NotificationRow = { ...item, postUri: item.postUri ?? '', id: nextNotificationId++, readAt: 0 };
         notifications.push(row);
-        for (const listener of notificationListeners) listener(copy(row));
+        if (level === 'push') for (const listener of notificationListeners) listener(copy(row));
       }
+    },
+    async setNotifySetting(did, scope, target, settings, at) {
+      const id = notifySettingId(did, scope, target);
+      if (!settings) notifySettings.delete(id);
+      else notifySettings.set(id, { id, did, scope, target, settings, updatedAt: at });
     },
 
     onNotification(listener) {
