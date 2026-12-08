@@ -5,7 +5,13 @@
  */
 
 import type { ChatPayload, LastLocation, MediaKind, MeResponse, Power, RsvpStatus, UserSummary, ViewerGroupStatus } from '@dogpark/shared';
-import type { ChannelRow, ChatMemberRow, ChatRow, GroupRow, MembershipRow, RoleRow, UserRow } from '@dogpark/stdb';
+import type { ChannelRow, ChatMemberRow, ChatRow, GroupRow, MembershipRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
+
+/**
+ * A post as the screens take it: the index's row, plus my vote in its poll (from `my_poll_votes`,
+ * which the row does not carry). Omitted or null means I have not voted.
+ */
+export type PostItem = PostRow & { myVote?: number | null };
 
 /** Public profiles by DID. Missing entries render as "Someone" until they load. */
 export type People = ReadonlyMap<string, UserRow>;
@@ -84,6 +90,8 @@ export interface ComposerSubmit {
   mentions: { handle: string; did: string }[];
   mediaIds: string[];
   replyTo?: string;
+  /** Set when a new group post is a poll: its options as typed; the text is the question. */
+  poll?: { options: string[] };
 }
 
 export interface ChannelPreview {

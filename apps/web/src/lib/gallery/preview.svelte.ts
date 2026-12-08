@@ -19,6 +19,10 @@ export const previewPostActions: PostActions = {
   ondelete: notConnected('Delete'),
   onhide: notConnected('Hide'),
   onreport: notConnected('Report'),
+  onvote: () => {
+    notConnected('Vote')();
+    return false;
+  },
 };
 
 let nextId = 1;

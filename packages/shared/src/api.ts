@@ -216,6 +216,18 @@ export interface ContentInput {
 
 export interface CreatePostRequest extends ContentInput {
   groupDid: string;
+  /**
+   * Makes the post a poll: `text` is the question (required), `options` are 2 to 6 answers
+   * (`checkPollOptions`). It runs `POLL_DURATION_MS` from now. Edits never change it.
+   */
+  poll?: { options: string[] };
+}
+
+export interface PollVoteRequest {
+  /** The post with the poll. */
+  uri: string;
+  /** Index into the poll's options, or null to take my vote back. */
+  option: number | null;
 }
 
 export interface CreateCommentRequest extends ContentInput {
@@ -409,6 +421,8 @@ export interface ApiRoutes {
   'POST /api/posts': Route<{ uri: string }, CreatePostRequest>;
   'PATCH /api/posts': Route<Ok, ContentInput & { uri: string }>;
   'DELETE /api/posts': Route<Ok, never, { uri: string }>;
+  /** Votes in a post's poll, changes my vote, or takes it back, while the poll is open. Members only. */
+  'POST /api/posts/vote': Route<Ok, PollVoteRequest>;
   'POST /api/comments': Route<{ uri: string }, CreateCommentRequest>;
   'PATCH /api/comments': Route<Ok, ContentInput & { uri: string }>;
   'DELETE /api/comments': Route<Ok, never, { uri: string }>;

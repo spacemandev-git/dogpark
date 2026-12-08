@@ -20,8 +20,8 @@ import type {
   RoleView,
 } from '@dogpark/client-core';
 import type { EventSummary, GroupSummary, MeResponse, UserSummary } from '@dogpark/shared';
-import type { ChannelMessageRow, ChannelRow, ChatRow, CommentRow, EventRow, GroupRow, MembershipRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
-import type { ChannelPreview, ChatPreview, GroupView, MemberView, Viewer } from '../types.ts';
+import type { ChannelMessageRow, ChannelRow, ChatRow, CommentRow, EventRow, GroupRow, MembershipRow, RoleRow, UserRow } from '@dogpark/stdb';
+import type { ChannelPreview, ChatPreview, GroupView, MemberView, PostItem, Viewer } from '../types.ts';
 
 const json = (value: unknown) => JSON.stringify(value);
 
@@ -135,7 +135,7 @@ export function groupViewOf(detail: GroupDetail & { group: CoreGroupView }): Gro
   };
 }
 
-export function postRow(p: PostView): PostRow {
+export function postRow(p: PostView): PostItem {
   return {
     uri: p.uri,
     groupDid: p.groupDid,
@@ -149,6 +149,9 @@ export function postRow(p: PostView): PostRow {
     editedAt: p.editedAt,
     commentCount: p.commentCount,
     hidden: p.hidden,
+    poll: p.poll ? json({ options: p.poll.options.map((o) => o.text), endsAt: p.poll.endsAt }) : '',
+    pollTally: p.poll ? json(p.poll.options.map((o) => o.votes)) : '',
+    myVote: p.poll?.myVote ?? null,
   };
 }
 

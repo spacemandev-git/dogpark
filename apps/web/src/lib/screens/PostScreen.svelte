@@ -1,7 +1,7 @@
 <!-- A post on its own page with its whole comment thread and a comment composer. -->
 <script lang="ts">
   import { LIMITS, hasPower, type ReportReason } from '@dogpark/shared';
-  import type { CommentRow, GroupRow, PostRow, RoleRow } from '@dogpark/stdb';
+  import type { CommentRow, GroupRow, RoleRow } from '@dogpark/stdb';
   import EmptyState from '../ui/EmptyState.svelte';
   import InlineError from '../ui/InlineError.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
@@ -15,7 +15,7 @@
   import { plural } from '../format.ts';
   import type { PostActions } from '../actions.ts';
   import { afterSend } from '../send.ts';
-  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, SendResult, Viewer } from '../types.ts';
+  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, PostItem, SendResult, Viewer } from '../types.ts';
 
   interface Props {
     group: GroupRow;
@@ -23,7 +23,7 @@
     viewer: Viewer;
     people: People;
     /** Null while loading, or when the post is gone or not readable. */
-    post: PostRow | null;
+    post: PostItem | null;
     status: LoadStatus;
     comments: readonly CommentRow[];
     commentsStatus: LoadStatus;
@@ -72,6 +72,7 @@
       ondelete={() => actions.ondelete(post.uri)}
       onhide={(hidden) => actions.onhide(post.uri, hidden)}
       onreport={isMember ? (r) => actions.onreport(group.did, post.uri, r) : undefined}
+      onvote={isMember ? (option) => actions.onvote(post.uri, option) : undefined}
     />
 
     <section class="comments stack" aria-labelledby="comments-title">

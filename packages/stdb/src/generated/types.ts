@@ -406,6 +406,9 @@ export type MyNotifications = __Infer<typeof MyNotifications>;
 export const MyNotifySettings = __t.object("MyNotifySettings", {});
 export type MyNotifySettings = __Infer<typeof MyNotifySettings>;
 
+export const MyPollVotes = __t.object("MyPollVotes", {});
+export type MyPollVotes = __Infer<typeof MyPollVotes>;
+
 export const MyProfile = __t.object("MyProfile", {});
 export type MyProfile = __Infer<typeof MyProfile>;
 
@@ -453,6 +456,16 @@ export const NotifySetting = __t.object("NotifySetting", {
 });
 export type NotifySetting = __Infer<typeof NotifySetting>;
 
+export const PollVote = __t.object("PollVote", {
+  id: __t.string(),
+  postUri: __t.string(),
+  groupDid: __t.string(),
+  voterDid: __t.string(),
+  option: __t.u32(),
+  votedAt: __t.f64(),
+});
+export type PollVote = __Infer<typeof PollVote>;
+
 export const Post = __t.object("Post", {
   uri: __t.string(),
   groupDid: __t.string(),
@@ -466,6 +479,8 @@ export const Post = __t.object("Post", {
   editedAt: __t.f64(),
   commentCount: __t.u32(),
   hidden: __t.bool(),
+  poll: __t.string(),
+  pollTally: __t.string(),
 });
 export type Post = __Infer<typeof Post>;
 

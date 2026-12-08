@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import { hasPower, type RsvpStatus } from '@dogpark/shared';
-  import type { EventRow, GroupRow, PostRow, RoleRow } from '@dogpark/stdb';
+  import type { EventRow, GroupRow, RoleRow } from '@dogpark/stdb';
   import Avatar from '../ui/Avatar.svelte';
   import Button from '../ui/Button.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
@@ -20,12 +20,12 @@
   import { postingFor } from '../rows.ts';
   import type { PostActions } from '../actions.ts';
   import { afterSend } from '../send.ts';
-  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, SendResult, Viewer } from '../types.ts';
+  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, PostItem, SendResult, Viewer } from '../types.ts';
 
   interface Props {
     viewer: Viewer;
     people: People;
-    feed: readonly { post: PostRow; group: GroupRow }[];
+    feed: readonly { post: PostItem; group: GroupRow }[];
     feedStatus: LoadStatus;
     hasMore?: boolean;
     loadingMore?: boolean;
@@ -47,6 +47,7 @@
 
   let composing = $state(false);
   let draft = $state('');
+  let poll = $state<string[] | null>(null);
   let groupDid = $state('');
   const groupOptions = $derived([...groups.values()].map((v) => ({ value: v.group.did, label: v.group.name })));
   $effect(() => {
@@ -72,9 +73,12 @@
           placeholder="Share news, ask a question, or post photos…"
           {posting}
           autofocus
+          allowPoll
+          bind:poll
           onsubmit={(d) =>
             afterSend(onpost(groupDid, d), () => {
               draft = '';
+              poll = null;
               composing = false;
             })}
         />
@@ -146,6 +150,7 @@
               ondelete={() => actions.ondelete(item.post.uri)}
               onhide={(hidden) => actions.onhide(item.post.uri, hidden)}
               onreport={(r) => actions.onreport(item.group.did, item.post.uri, r)}
+              onvote={(option) => actions.onvote(item.post.uri, option)}
             />
           </li>
         {/each}

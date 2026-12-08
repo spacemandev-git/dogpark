@@ -55,5 +55,8 @@ export function postActions(find: (uri: string) => ContentView | undefined): Pos
     },
     onhide: (uri, hidden) => setHidden(uri, hidden),
     onreport: report,
+    async onvote(uri, option) {
+      return (await act(async () => (await dp.feed.vote(uri, option), true))) === true;
+    },
   };
 }

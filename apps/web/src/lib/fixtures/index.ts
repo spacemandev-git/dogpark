@@ -7,6 +7,7 @@
 import {
   BUILTIN_ROLES,
   NSID,
+  POLL_DURATION_MS,
   SELF,
   buildFacets,
   compositeId,
@@ -39,7 +40,7 @@ import type {
   UserRow,
 } from '@dogpark/stdb';
 import type { MediaResolver } from '../media.ts';
-import type { ChatMessageView, ChatPreview, MapConfig } from '../types.ts';
+import type { ChatMessageView, ChatPreview, MapConfig, PostItem } from '../types.ts';
 import { fx } from './media/index.ts';
 
 export const NOW = Date.now();
@@ -253,8 +254,15 @@ function img(name: string, alt: string, width = 800, height = 600): MediaRef {
 }
 
 let seq = 0;
-function post(g: GroupRow, author: UserRow, rkey: string, text: string, createdAt: number, opts: Partial<PostRow> & { mentions?: UserRow[]; mediaRefs?: MediaRef[]; embedValue?: Embed } = {}): PostRow {
-  const { mentions = [], mediaRefs = [], embedValue, ...rest } = opts;
+function post(
+  g: GroupRow,
+  author: UserRow,
+  rkey: string,
+  text: string,
+  createdAt: number,
+  opts: Partial<PostItem> & { mentions?: UserRow[]; mediaRefs?: MediaRef[]; embedValue?: Embed; pollValue?: { options: string[]; tally: number[] } } = {},
+): PostItem {
+  const { mentions = [], mediaRefs = [], embedValue, pollValue, ...rest } = opts;
   return {
     uri: postUri(g, author, rkey),
     groupDid: g.did,
@@ -268,6 +276,8 @@ function post(g: GroupRow, author: UserRow, rkey: string, text: string, createdA
     editedAt: 0,
     commentCount: 0,
     hidden: false,
+    poll: pollValue ? JSON.stringify({ options: pollValue.options, endsAt: createdAt + POLL_DURATION_MS }) : '',
+    pollTally: pollValue ? JSON.stringify(pollValue.tally) : '',
     ...rest,
   };
 }
@@ -290,7 +300,7 @@ export const EMBED_LINK: Embed = {
   siteName: 'Portland.gov',
 };
 
-export const POSTS: PostRow[] = [
+export const POSTS: PostItem[] = [
   post(DOGS, PRIYA, '3lcpost0000a', `Saturday pack walk is on! Meet at the east entrance at 9. We'll do the long loop, about 50 minutes. @${JONAH.handle} is bringing the spare leashes. Photos from last week:`, ago(42 * MIN), {
     mentions: [JONAH],
     mediaRefs: [img('park', 'Dogs on the grass by the big oak in Laurelhurst Park'), img('river', 'The river path at sunrise')],
@@ -318,6 +328,16 @@ export const POSTS: PostRow[] = [
   post(TENANTS, ROSA, '3lcpost0000h', 'Building meeting moved to Thursday at 7 in the community room. Agenda: the elevator repair timeline and the rent increase notice.', ago(4 * DAY), { commentCount: 12 }),
   post(GARDEN, HANA, '3lcpost0000i', 'The seed library has new arrivals: three kinds of beans, calendula and a lot of kale. Help yourself, and bring back what you save at the end of the season.', ago(5 * DAY), {
     mediaRefs: [img('garden', 'Rows in the community garden'), img('seedlings', 'Seed packets'), img('park', 'The garden gate'), img('run', 'Path to the garden'), img('river', 'Compost bins')],
+  }),
+  // Polls come last so the indexes above, which other fixtures use, stay put.
+  post(DOGS, PRIYA, '3lcpost0000j', 'What time works best for the weekday evening walk?', ago(5 * HOUR + 20 * MIN), {
+    pollValue: { options: ['5:30 pm', '6:30 pm', '7:30 pm, after dinner'], tally: [4, 9, 3] },
+    commentCount: 2,
+  }),
+  post(RUNNERS, THEO, '3lcpost0000k', 'Which route should we run for the December group 10K?', ago(2 * DAY + 6 * HOUR), {
+    pollValue: { options: ['Esplanade and Steel Bridge', 'Forest Park, Leif Erikson Drive', 'Springwater Corridor'], tally: [11, 14, 6] },
+    myVote: 1,
+    commentCount: 5,
   }),
 ];
 export const POSTS_BY_URI = new Map(POSTS.map((p) => [p.uri, p]));

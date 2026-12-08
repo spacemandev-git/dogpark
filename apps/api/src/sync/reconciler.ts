@@ -26,6 +26,8 @@
 import {
   LIMITS,
   NSID,
+  pollFromRecord,
+  samePoll,
   SELF,
   spaceUri,
   type SpaceRef,
@@ -327,12 +329,17 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       posts.set(rec.uri, { createdAt });
       const hidden = takedowns.has(rec.uri);
       const { facetList: _f, ...columns } = content;
+      // A malformed poll is left out and the post kept. It closes a day after the post was first indexed.
+      const pollOf = pollFromRecord(v.poll, existing?.createdAt ?? createdAt);
+      const poll = pollOf ? JSON.stringify(pollOf) : '';
+      const postColumns = (row: { text: string; facets: string; media: string; embed: string; editedAt: number; poll: string }) => ({ ...contentColumns(row), poll: row.poll });
       if (!existing) {
-        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt, editedAt: 0, hidden });
-      } else if (existing.text !== columns.text || existing.facets !== columns.facets || existing.media !== columns.media || existing.embed !== columns.embed) {
+        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt, editedAt: 0, hidden, poll });
+      } else if (existing.text !== columns.text || existing.facets !== columns.facets || existing.media !== columns.media || existing.embed !== columns.embed || !samePoll(existing.poll, poll)) {
         // An edit. If the author made it through Dog Park just now, the route has indexed it already.
-        if (!untouched(pass, contentColumns(existing), contentColumns(await index.getPost(rec.uri)))) continue;
-        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt: existing.createdAt, editedAt: at, hidden });
+        const live = await index.getPost(rec.uri);
+        if (!untouched(pass, postColumns(existing), live && postColumns(live))) continue;
+        await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt: existing.createdAt, editedAt: at, hidden, poll: samePoll(existing.poll, poll) ? existing.poll : poll });
       } else if (existing.hidden !== hidden) {
         await index.setHidden(rec.uri, hidden);
       }

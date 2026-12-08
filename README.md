@@ -28,6 +28,9 @@ the code, and [infra/README.md](infra/README.md) is the operator runbook.
     invite, remove, assign roles), moderate, manage channels, manage events.
   - Posts with images, video, files and link embeds; comments with nested replies; @mentions in
     posts and comments.
+  - Polls: a post can ask a question with 2 to 6 answers. Members vote for one, can change or
+    take back their vote, and the poll closes after 24 hours. Everyone sees the counts; nobody
+    sees who voted for what.
   - A group can set an **area**: a point on a map and a radius in miles or kilometres. Members
     whose last location is outside it can read the group but not post, comment or write in its
     channels. Admins who can manage the group are not held to it.
@@ -77,7 +80,7 @@ There are three stores, and each fact lives in exactly one of them:
    role flairs and profiles are records. Groups, roles, memberships, join requests and invites
    belong to the group host.
 2. **SpacetimeDB** holds a realtime, queryable copy of that content, plus everything that is not an
-   atproto record: people's last locations, RSVPs, tickets and check-ins, notifications, read markers, push
+   atproto record: people's last locations, RSVPs, tickets and check-ins, poll votes, notifications, read markers, push
    device tokens, sessions and encrypted chats.
 3. **Object storage** holds media bytes.
 
@@ -167,14 +170,14 @@ run the parts against each other.
 
 **The smoke test** drives the client library the website and the phone apps are built on, as four
 people, against a running API and a real SpacetimeDB. It covers sign-in, a public group, posts
-with mentions, threaded comments, an image upload, a role with a flair and a power, moderation, a
+with mentions, threaded comments, a poll, an image upload, a role with a flair and a power, moderation, a
 channel with unread counts, an event with RSVPs, QR tickets and check-in, a group area, a
 private group with join requests, encrypted chats with an attachment, a removed member and a
 second device, and signing out everywhere.
 
 ```sh
 bun run dev      # in one terminal
-bun run smoke    # in another: 17 steps
+bun run smoke    # in another: 18 steps
 ```
 
 **Against real atproto servers.** `scripts/atproto-dev` runs a PLC directory, a PDS and a group
@@ -184,12 +187,12 @@ production: real OAuth, real groups on the group host, no `DEV_AUTH`.
 ```sh
 DOGPARK_API_PORT=8791 ./scripts/atproto-dev/start.sh
 bun run dev --live       # the API on the live gateway, port 8791
-bun run smoke --live     # the same 17 steps, with accounts made on the local PDS
+bun run smoke --live     # the same 18 steps, with accounts made on the local PDS
 ./scripts/atproto-dev/stop.sh
 ```
 
 `bun scripts/atproto-dev/e2e.ts` checks the gateway and the reconciler on their own against the
-same servers, in 45 steps. It listens on the API's port, so stop `bun run dev --live` first.
+same servers, in 47 steps. It listens on the API's port, so stop `bun run dev --live` first.
 
 Two things to know about the live mode. A browser cannot finish signing in, because the local PDS
 sends it back to an address only the local servers can resolve; the smoke test signs in the way

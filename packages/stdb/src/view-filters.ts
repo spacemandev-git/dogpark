@@ -57,6 +57,7 @@ export const viewSelectors: { [V in ViewName]: Selector<V> } = {
     ),
   post_by_uri: (rows, [postUri]) => rows.filter((r) => r.uri === postUri),
   post_comments: (rows, [postUri]) => rows.filter((r) => r.postUri === postUri),
+  my_poll_votes: all,
   my_channels: all,
   channel_messages: (rows, [channelId, limit]) =>
     newestBy(

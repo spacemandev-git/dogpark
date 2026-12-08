@@ -207,7 +207,8 @@ export const liveActions: Actions = {
     return upload(file, { kind: scope.kind, id: scope.id }, onProgress);
   },
   previewLink: (url) => dp.composer.embed(url),
-  createPost: (groupDid, draft) => dp.feed.createPost(groupDid, content(draft)),
+  createPost: (groupDid, draft, poll) => dp.feed.createPost(groupDid, { ...content(draft), ...(poll ? { poll } : {}) }),
+  vote: (postUri, option) => dp.feed.vote(postUri, option),
   createComment: (postUri, parentUri, draft) => dp.feed.createComment(postUri, { ...content(draft), ...(parentUri ? { parentUri } : {}) }),
   async sendChannelMessage(channelId, draft, replyTo) {
     await dp.channels.send(channelId, { ...content(draft), ...(replyTo ? { replyTo } : {}) });

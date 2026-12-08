@@ -23,4 +23,6 @@ export default __t.row({
   editedAt: __t.f64(),
   commentCount: __t.u32(),
   hidden: __t.bool(),
+  poll: __t.string(),
+  pollTally: __t.string(),
 });

@@ -51,6 +51,12 @@
 
   let { sample }: { sample: string } = $props();
   const noop = () => {};
+  const openPoll = POSTS.find((p) => p.poll && !p.myVote)!;
+  const pollSpecimens = [openPoll, { ...openPoll, myVote: 1, pollTally: '[4,10,3]' }, POSTS.find((p) => p.poll && p.myVote != null)!];
+  function voteNowhere() {
+    toasts.show('Vote: not sent. This is the sample gallery, which isn’t connected to a server.', 'info');
+    return false;
+  }
   let modalOpen = $state(false);
   let sheetOpen = $state(false);
   let tab = $state('posts');
@@ -197,6 +203,10 @@
     <Card><RichText text={post.text} facets={JSON.parse(post.facets)} people={PEOPLE} /></Card>
     {@render section('Post card')}
     <PostCard post={post} author={PEOPLE.get(post.authorDid)} flairs={flairs(post.authorDid)} group={DOGS} groupHref="#" href="#" people={PEOPLE} canModerate now={NOW} onedit={noop} ondelete={noop} onhide={noop} onreport={noop} />
+    {@render section('Polls: open, voted, closed')}
+    {#each pollSpecimens as pollPost, i (i)}
+      <PostCard post={pollPost} author={PEOPLE.get(pollPost.authorDid)} flairs={flairs(pollPost.authorDid)} href="#" people={PEOPLE} now={NOW} onvote={voteNowhere} />
+    {/each}
     {@render section('Media and embeds')}
     <MediaGrid media={JSON.parse(POSTS[8]!.media)} />
     <EmbedCard embed={EMBED_LINK} />

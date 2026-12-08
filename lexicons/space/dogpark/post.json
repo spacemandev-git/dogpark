@@ -14,8 +14,18 @@
           "facets": { "type": "array", "items": { "type": "ref", "ref": "space.dogpark.richtext#facet" } },
           "media": { "type": "array", "maxLength": 10, "items": { "type": "ref", "ref": "space.dogpark.defs#mediaRef" } },
           "embed": { "type": "ref", "ref": "space.dogpark.defs#embed" },
+          "poll": { "type": "ref", "ref": "#poll" },
           "createdAt": { "type": "string", "format": "datetime" }
         }
+      }
+    },
+    "poll": {
+      "type": "object",
+      "description": "A poll. The post's text is its question. Dog Park closes it 24 hours after the post's createdAt and keeps the votes itself, not in records.",
+      "required": ["options", "endsAt"],
+      "properties": {
+        "options": { "type": "array", "minLength": 2, "maxLength": 6, "items": { "type": "string", "maxLength": 1000, "maxGraphemes": 100 } },
+        "endsAt": { "type": "string", "format": "datetime" }
       }
     }
   }

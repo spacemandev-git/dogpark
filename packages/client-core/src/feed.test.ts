@@ -20,7 +20,7 @@ function groupRow(did: string, postSeq: number, extra: Partial<GroupRow> = {}): 
 }
 
 function postRow(groupDid: string, seq: number, createdAt: number): PostRow {
-  return { uri: `at:space/${groupDid}/space.dogpark.board/self/${ME}/space.dogpark.post/${groupDid.slice(8)}-${seq}`, groupDid, seq, authorDid: ME, text: `${groupDid} ${seq}`, facets: '', media: '', embed: '', createdAt, editedAt: 0, commentCount: 0, hidden: false };
+  return { uri: `at:space/${groupDid}/space.dogpark.board/self/${ME}/space.dogpark.post/${groupDid.slice(8)}-${seq}`, groupDid, seq, authorDid: ME, text: `${groupDid} ${seq}`, facets: '', media: '', embed: '', createdAt, editedAt: 0, commentCount: 0, hidden: false, poll: '', pollTally: '' };
 }
 
 describe('mergeHomeFeed', () => {

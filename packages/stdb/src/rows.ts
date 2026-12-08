@@ -174,6 +174,10 @@ export interface PostRow {
   editedAt: number;
   commentCount: number;
   hidden: boolean;
+  /** JSON `Poll` (options and `endsAt`), or empty when the post is not a poll. */
+  poll: string;
+  /** JSON number[]: votes per option. Maintained by the module from `poll_vote`. Empty without a poll. */
+  pollTally: string;
 }
 
 export interface CommentRow {
@@ -274,6 +278,21 @@ export interface RsvpRow {
   /** 0 until checked in. */
   checkedInAt: number;
   checkedInBy: string;
+}
+
+/**
+ * One person's vote in a post's poll. App-private: not an atproto record, and not rebuilt from
+ * one. Who voted for what is never handed to anyone but the voter; others see `post.pollTally`.
+ */
+export interface PollVoteRow {
+  /** `<postUri>#<voterDid>`. */
+  id: string;
+  postUri: string;
+  groupDid: string;
+  voterDid: string;
+  /** Index into the poll's options. */
+  option: number;
+  votedAt: number;
 }
 
 export interface TicketRow {

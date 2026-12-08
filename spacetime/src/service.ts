@@ -22,6 +22,7 @@ import spacetimedb, {
 } from './schema.ts';
 import { addNotification, id, nowMs, requireOwner, type Ctx } from './helpers.ts';
 import { notifySettingId, type NotifyScope } from '../../packages/shared/src/notify-settings.ts';
+import { parsePoll } from '../../packages/shared/src/poll.ts';
 
 const appSessionRow = t.object('AppSessionInput', {
   tokenHash: t.string(),
@@ -155,6 +156,7 @@ export const delete_group = spacetimedb.reducer({ did: t.string() }, (ctx, { did
   ctx.db.groupInvite.groupDid.delete(did);
   ctx.db.joinRequest.groupDid.delete(did);
   ctx.db.post.byGroupSeq.delete(did);
+  ctx.db.pollVote.groupDid.delete(did);
   ctx.db.comment.groupDid.delete(did);
   for (const ch of [...ctx.db.channel.groupDid.filter(did)]) removeChannel(ctx, ch.id);
   ctx.db.channelMessage.groupDid.delete(did);
@@ -233,7 +235,10 @@ export const put_post = spacetimedb.reducer({ row: post.rowType }, (ctx, { row }
   const existing = ctx.db.post.uri.find(row.uri);
   if (existing) {
     if (existing.groupDid !== row.groupDid) throw new SenderError('A post cannot move to another group.');
-    ctx.db.post.uri.update({ ...row, seq: existing.seq, commentCount: existing.commentCount });
+    // Votes name options by position, so they mean nothing once the options change.
+    const samePoll = (parsePoll(existing.poll)?.options ?? []).join('\n') === (parsePoll(row.poll)?.options ?? []).join('\n');
+    if (!samePoll) ctx.db.pollVote.postUri.delete(row.uri);
+    ctx.db.post.uri.update({ ...row, seq: existing.seq, commentCount: existing.commentCount, pollTally: samePoll ? existing.pollTally : tallyOf(ctx, row.uri, row.poll) });
     return;
   }
   const g = ctx.db.group.did.find(row.groupDid);
@@ -242,14 +247,39 @@ export const put_post = spacetimedb.reducer({ row: post.rowType }, (ctx, { row }
   ctx.db.group.did.update({ ...g, postSeq: seq });
   let comments = 0;
   for (const _ of ctx.db.comment.postUri.filter(row.uri)) comments++;
-  ctx.db.post.insert({ ...row, seq, commentCount: comments });
+  // Votes outlive a post only when it leaves the index and comes back unchanged (a reactivated account).
+  ctx.db.post.insert({ ...row, seq, commentCount: comments, pollTally: tallyOf(ctx, row.uri, row.poll) });
 });
 
 export const delete_post = spacetimedb.reducer({ uri: t.string() }, (ctx, { uri }) => {
   requireOwner(ctx);
   ctx.db.post.uri.delete(uri);
   ctx.db.comment.postUri.delete(uri);
+  ctx.db.pollVote.postUri.delete(uri);
 });
+
+/** `option` -1 takes the vote back. */
+export const set_poll_vote = spacetimedb.reducer(
+  { postUri: t.string(), voterDid: t.string(), option: t.i32(), at: t.f64() },
+  (ctx, a) => {
+    requireOwner(ctx);
+    const p = ctx.db.post.uri.find(a.postUri);
+    const poll = p ? parsePoll(p.poll) : null;
+    if (!p || !poll) throw new SenderError('That post has no poll.');
+    if (p.hidden) throw new SenderError('This post has been hidden by the moderators.');
+    if (a.at >= poll.endsAt || nowMs(ctx) >= poll.endsAt) throw new SenderError('This poll has closed.');
+    const rowId = id(a.postUri, a.voterDid);
+    if (a.option < 0) {
+      ctx.db.pollVote.id.delete(rowId);
+    } else {
+      if (a.option >= poll.options.length) throw new SenderError('That poll has no such option.');
+      const row = { id: rowId, postUri: a.postUri, groupDid: p.groupDid, voterDid: a.voterDid, option: a.option, votedAt: a.at };
+      if (ctx.db.pollVote.id.find(rowId)) ctx.db.pollVote.id.update(row);
+      else ctx.db.pollVote.insert(row);
+    }
+    ctx.db.post.uri.update({ ...p, pollTally: tallyOf(ctx, a.postUri, p.poll) });
+  },
+);
 
 export const put_comment = spacetimedb.reducer({ row: comment.rowType }, (ctx, { row }) => {
   requireOwner(ctx);
@@ -499,6 +529,15 @@ function rolesOf(json: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** `post.pollTally`, counted from the votes: empty without a poll. */
+function tallyOf(ctx: Ctx, postUri: string, pollJson: string): string {
+  const poll = parsePoll(pollJson);
+  if (!poll) return '';
+  const counts: number[] = poll.options.map(() => 0);
+  for (const v of ctx.db.pollVote.postUri.filter(postUri)) if (v.option < counts.length) counts[v.option]!++;
+  return JSON.stringify(counts);
 }
 
 function adjustCommentCount(ctx: Ctx, postUri: string, delta: number): void {

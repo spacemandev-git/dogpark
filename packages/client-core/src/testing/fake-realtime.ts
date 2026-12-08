@@ -29,6 +29,7 @@ import type {
   MembershipRow,
   NotificationRow,
   NotifySettingRow,
+  PollVoteRow,
   PostRow,
   RealtimeClient,
   RealtimeStatus,
@@ -61,6 +62,7 @@ export interface FakeTables {
   ticket: TicketRow[];
   notification: NotificationRow[];
   notifySetting: NotifySettingRow[];
+  pollVote: PollVoteRow[];
   chat: ChatRow[];
   dmIndex: DmIndexRow[];
   chatMember: ChatMemberRow[];
@@ -71,7 +73,7 @@ export interface FakeTables {
 function emptyTables(): FakeTables {
   return {
     user: [], userPrivate: [], group: [], role: [], membership: [], invite: [], joinRequest: [], post: [], comment: [],
-    channel: [], channelMessage: [], channelRead: [], event: [], rsvp: [], ticket: [], notification: [], notifySetting: [],
+    channel: [], channelMessage: [], channelRead: [], event: [], rsvp: [], ticket: [], notification: [], notifySetting: [], pollVote: [],
     chat: [], dmIndex: [], chatMember: [], chatKey: [], chatMessage: [],
   };
 }
@@ -158,6 +160,7 @@ export class FakeServer {
     },
     post_by_uri: (t, me, [uri]) => visibleContent(t, t.post.filter((p) => p.uri === uri && readable(t, p.groupDid, me)), me),
     post_comments: (t, me, [uri]) => visibleContent(t, t.comment.filter((c) => c.postUri === uri && readable(t, c.groupDid, me)), me),
+    my_poll_votes: (t, me) => t.pollVote.filter((v) => v.voterDid === me && readable(t, v.groupDid, me)),
     my_channels: (t, me) =>
       t.channel.filter((c) => {
         const m = t.membership.find((x) => x.groupDid === c.groupDid && x.memberDid === me);

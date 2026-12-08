@@ -199,6 +199,24 @@ const post = table(
     editedAt: t.f64(),
     commentCount: t.u32(),
     hidden: t.bool(),
+    poll: t.string().default(''),
+    pollTally: t.string().default(''),
+  },
+);
+
+/**
+ * One person's vote in a post's poll. App-private: no atproto record holds it, so this table is
+ * never dropped. No view hands out anyone's row but the voter's own.
+ */
+const pollVote = table(
+  { name: 'poll_vote' },
+  {
+    id: t.string().primaryKey(),
+    postUri: t.string().index('btree'),
+    groupDid: t.string().index('btree'),
+    voterDid: t.string().index('btree'),
+    option: t.u32(),
+    votedAt: t.f64(),
   },
 );
 
@@ -539,6 +557,7 @@ const spacetimedb = schema(
     chatMessageEvent,
     sweepTimer,
     notifySetting,
+    pollVote,
   },
   { CASE_CONVERSION_POLICY: CaseConversionPolicy.None },
 );
@@ -554,6 +573,7 @@ export {
   groupInvite,
   joinRequest,
   post,
+  pollVote,
   comment,
   channel,
   channelMessage,

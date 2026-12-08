@@ -78,6 +78,7 @@ export const go = {
       onperson: go.person,
       onlink: link,
       onmedia: go.media,
+      onvote: actions.vote,
       searchUsers: (q: string) => actions.searchUsers(q, groupOfUri(uri)),
       upload: uploadTo('group', groupOfUri(uri)),
       oncomment: (parentUri: string | null, draft: Parameters<typeof actions.createComment>[2]) => actions.createComment(uri, parentUri, draft).then(() => undefined),
@@ -93,6 +94,7 @@ export const go = {
       tab,
       onretry: retry,
       onpost: go.post,
+      onvote: actions.vote,
       onperson: go.person,
       onlink: link,
       onevent: go.event,
@@ -355,8 +357,8 @@ export const go = {
       searchUsers: actions.searchUsers,
       upload: (file: PickedFile, g: string, onProgress: (p: UploadProgress) => void) => actions.uploadMedia(file, { kind: 'group', id: g }, onProgress),
       previewLink: actions.previewLink,
-      onpost: async (g: string, draft: Parameters<typeof actions.createPost>[1]) => {
-        await actions.createPost(g, draft);
+      onpost: async (g: string, draft: Parameters<typeof actions.createPost>[1], poll?: { options: string[] }) => {
+        await actions.createPost(g, draft, poll);
         toast('Posted');
       },
       onclose: () => dismiss(),
@@ -483,6 +485,7 @@ export const tabRoots = {
     source: data.home(),
     onretry: retry,
     onpost: go.post,
+    onvote: actions.vote,
     ongroup: (did: string) => go.group(did),
     onperson: go.person,
     onlink: link,

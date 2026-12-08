@@ -35,6 +35,7 @@
     tab = 0,
     onretry,
     onpost,
+    onvote,
     onperson,
     onlink,
     onevent,
@@ -55,6 +56,7 @@
     tab?: number;
     onretry: () => void;
     onpost: (uri: string) => void;
+    onvote: (uri: string, option: number | null) => Promise<void>;
     onperson: (did: string) => void;
     onlink: (url: string) => void;
     onevent: (uri: string) => void;
@@ -246,7 +248,7 @@
                 <EmptyState icon="forum" title="No posts yet" body={status(d) === 'member' ? 'Start the conversation: introduce yourself and your dog.' : 'Nobody has posted here yet.'} />
               {:else}
                 {#each d.posts as item (item.post.uri)}
-                  <PostCard {item} showGroup={false} onopen={() => onpost(item.post.uri)} {onperson} {onlink} />
+                  <PostCard {item} showGroup={false} onvote={(option: number | null) => onvote(item.post.uri, option)} onopen={() => onpost(item.post.uri)} {onperson} {onlink} />
                 {/each}
                 {#if d.postPager.hasMore}
                   <Button text="Show older posts" variant="quiet" size="sm" horizontalAlignment="center" marginBottom={16} busy={d.postPager.loadingMore} disabled={d.postPager.loadingMore} ontap={d.postPager.more} />

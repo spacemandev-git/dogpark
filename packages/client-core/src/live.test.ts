@@ -21,7 +21,7 @@ function seed(server: FakeServer, posts: number): void {
 }
 
 function post(seq: number): PostRow {
-  return { uri: `at:space/${G}/space.dogpark.board/self/${ME}/space.dogpark.post/p${seq}`, groupDid: G, seq, authorDid: ME, text: `post ${seq}`, facets: '', media: '', embed: '', createdAt: seq * 1000, editedAt: 0, commentCount: 0, hidden: false };
+  return { uri: `at:space/${G}/space.dogpark.board/self/${ME}/space.dogpark.post/p${seq}`, groupDid: G, seq, authorDid: ME, text: `post ${seq}`, facets: '', media: '', embed: '', createdAt: seq * 1000, editedAt: 0, commentCount: 0, hidden: false, poll: '', pollTally: '' };
 }
 
 describe('RealtimeHub', () => {

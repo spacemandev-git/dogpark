@@ -46,6 +46,7 @@ export const viewSql: { [V in ViewName]: (...args: ViewArgs<V>) => string } = {
   group_posts: (groupDid, limit) => call('group_posts', [sqlString(groupDid), sqlU32(limit)]),
   post_by_uri: (postUri) => call('post_by_uri', [sqlString(postUri)]),
   post_comments: (postUri) => call('post_comments', [sqlString(postUri)]),
+  my_poll_votes: () => call('my_poll_votes'),
   my_channels: () => call('my_channels'),
   channel_messages: (channelId, limit) => call('channel_messages', [sqlString(channelId), sqlU32(limit)]),
   my_channel_reads: () => call('my_channel_reads'),

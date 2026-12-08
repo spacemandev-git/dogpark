@@ -35,11 +35,12 @@ There are three stores, and each fact has exactly one home.
 
 1. **atproto (canonical for group content).** Posts, comments, channel messages, events, group
    settings, role flairs and profiles are atproto records. A member's records live in that member's
-   own repo on their own PDS, inside a space whose authority is the group. Groups, roles,
+   own repo on their own PDS, inside a space whose authority is the group. A poll's question and
+   options are part of its post's record. Groups, roles,
    memberships, join requests and invites are the group host's.
 2. **SpacetimeDB (index plus app-private data).** A queryable, realtime copy of the atproto data,
    and the only home of what is not an atproto record: people's last locations, RSVPs, tickets and
-   check-ins, notifications and notification settings, read markers, push device tokens, sessions,
+   check-ins, poll votes, notifications and notification settings, read markers, push device tokens, sessions,
    and encrypted chats.
 3. **Object storage.** Media bytes. Rows in the `media` table say who may read each object.
 
@@ -238,8 +239,8 @@ always empty, and cannot be dropped.
 - **Schema changes.** A column can never be renamed, retyped, reordered or removed once it holds
   data; a new column must go at the end with a default. Put anything likely to change in a JSON
   string column. Index tables that mirror atproto may be dropped and rebuilt; never do that to
-  `user_private`, `chat*`, `rsvp`, `ticket`, `notification`, `notify_setting`, `push_device`,
-  `app_session`, `kv_secret`, `media` or `revocation`.
+  `user_private`, `chat*`, `rsvp`, `ticket`, `poll_vote`, `notification`, `notify_setting`,
+  `push_device`, `app_session`, `kv_secret`, `media` or `revocation`.
 - **Publishing a new column.** SpacetimeDB counts a column added to a table clients can see as
   breaking them, and `spacetime publish` stops ("Publishing aborted by user") unless told to go
   on. The data migrates fine. `bun run dev` passes `--break-clients` itself (a local database);
@@ -259,6 +260,12 @@ always empty, and cannot be dropped.
   what it decides itself: chat pushes, who hears of every new post, and event reminders. A chat
   muted "until I turn it back on" is `chat_member.muted`; a timed mute is the setting's
   `mutedUntil`, and client-core's `ChatSummary.muted` is either.
+- **Polls.** A post may carry a poll (`packages/shared/src/poll.ts`): its text is the question,
+  2 to 6 options, and it closes 24 hours after the post was created, whatever a record says.
+  The options are in the record and in `post.poll`; the votes are `poll_vote` rows, one per
+  person, set through `POST /api/posts/vote` and counted by the module into `post.pollTally`.
+  Votes are anonymous: `my_poll_votes` hands a person only their own. An edit never changes a
+  poll; options changed by another app drop the votes. Voting is not held to the group's area.
 - **Search.** There is no full-text search. Group search runs in the API over its cached `group`
   table.
 - **What the API caches.** `ServiceIndex` keeps most tables in memory on its one connection and
@@ -472,7 +479,7 @@ bun run dev              # local stack: SpacetimeDB, module publish, API, web
                          #   --no-hot --no-web: an API that stays put, for an emulator or a second Vite server
 bun test                 # unit tests
 bun run typecheck        # every workspace, and scripts/
-bun run smoke            # 17 steps through client-core against a running `bun run dev`
+bun run smoke            # 18 steps through client-core against a running `bun run dev`
 bun run stdb:publish     # publish the module to the local SpacetimeDB
 bun run stdb:generate    # regenerate packages/stdb/src/generated
 bun run secrets:generate # print fresh values for every secret (never written to the repo)
@@ -484,7 +491,7 @@ The live gateway and the reconciler are checked against real servers, not mocks:
 
 ```sh
 DOGPARK_API_PORT=8791 ./scripts/atproto-dev/start.sh   # local PLC, PDS and group host (needs Docker)
-bun scripts/atproto-dev/e2e.ts                         # 45 steps: sign-in, groups, records, sync
+bun scripts/atproto-dev/e2e.ts                         # 47 steps: sign-in, groups, records, polls, sync
 bun run dev --live                                     # the whole API on the live gateway (port 8791)
 bun run smoke --live                                   # the smoke test, with real accounts and OAuth
 ./scripts/atproto-dev/stop.sh

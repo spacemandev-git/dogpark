@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { NSID, SELF, tid, type SpaceRef } from '@dogpark/shared';
+import { NSID, parsePoll, POLL_DURATION_MS, SELF, tid, type SpaceRef } from '@dogpark/shared';
 import type { ServiceIndex } from '@dogpark/stdb';
 import type { Gateway } from '../atproto/gateway.ts';
 import { createHarness, type Harness, type TestUser } from '../testing/harness.ts';
@@ -146,6 +146,10 @@ describe('what a pass writes', () => {
     expect((await h.request('PATCH', `/api/groups/${groupDid}`, { token: owner.token, body: { area: AREA } })).status).toBe(200);
     const post = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Anyone at Holly Park today?' } });
     expect((await h.request('POST', '/api/comments', { token: owner.token, body: { postUri: post.body.uri, text: 'On my way.' } })).status).toBe(200);
+    const poll = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Which park?', poll: { options: ['Holly', 'Dolores'] } } });
+    expect((await h.request('POST', '/api/posts/vote', { token: owner.token, body: { uri: poll.body.uri, option: 1 } })).status).toBe(200);
+    h.clock.now += 1000;
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri: poll.body.uri, text: 'Which park on Sunday?' } })).status).toBe(200);
     const channel = await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'lost-and-found' } });
     expect((await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: channel.body.channelId, text: 'Found a red leash.' } })).status).toBe(200);
     expect((await h.request('POST', '/api/events', { token: owner.token, body: { groupDid, ...EVENT } })).status).toBe(200);
@@ -181,6 +185,32 @@ describe('what a pass writes', () => {
     await h.gateway.deleteRecord({ actor: member.did, ref: { ...board(groupDid), repo: member.did, collection: NSID.post, rkey } });
     await reconciler.reconcileSpace(board(groupDid));
     expect(await h.index.getPost(written.uri)).toBeUndefined();
+  });
+
+  test('a poll another app wrote: options checked, closing time fixed a day after the post, votes kept across edits', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const reconciler = createReconciler(h.deps);
+    const rkey = tid();
+    const createdAt = h.clock.now;
+    const record = { $type: NSID.post, text: 'Which park?', poll: { options: ['Holly', 'Dolores'], endsAt: new Date(createdAt + 30 * POLL_DURATION_MS).toISOString() }, createdAt: new Date(createdAt).toISOString() };
+    const written = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey, record });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(parsePoll((await h.index.getPost(written.uri))!.poll)).toEqual({ options: ['Holly', 'Dolores'], endsAt: createdAt + POLL_DURATION_MS });
+
+    expect((await h.request('POST', '/api/posts/vote', { token: owner.token, body: { uri: written.uri, option: 0 } })).status).toBe(200);
+    await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey, record: { ...record, text: 'Which park, again?' } });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect((await h.index.getPost(written.uri))!.pollTally).toBe('[1,0]');
+
+    // Changed options make the old votes meaningless, so they go.
+    await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey, record: { ...record, poll: { ...record.poll, options: ['Holly', 'Alamo'] } } });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect((await h.index.getPost(written.uri))!.pollTally).toBe('[0,0]');
+
+    // A malformed poll is dropped; the post stays.
+    const bad = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record: { ...record, poll: { options: Array.from({ length: 9 }, (_, i) => `o${i}`) } } });
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(bad.uri)).toMatchObject({ text: 'Which park?', poll: '', pollTally: '' });
   });
 
   test('what an author outside the area wrote elsewhere is not indexed, and the group\'s managers are exempt', async () => {

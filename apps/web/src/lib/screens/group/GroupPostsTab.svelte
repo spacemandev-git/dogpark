@@ -1,7 +1,7 @@
 <!-- A group's posts, newest first, with the composer for members (or why they cannot post: the group's area). -->
 <script lang="ts">
   import { hasPower } from '@dogpark/shared';
-  import type { PostRow, RoleRow } from '@dogpark/stdb';
+  import type { RoleRow } from '@dogpark/stdb';
   import EmptyState from '../../ui/EmptyState.svelte';
   import InlineError from '../../ui/InlineError.svelte';
   import LoadMore from '../../ui/LoadMore.svelte';
@@ -12,13 +12,13 @@
   import { postingFor } from '../../rows.ts';
   import type { PostActions } from '../../actions.ts';
   import { afterSend } from '../../send.ts';
-  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, SendResult, Viewer } from '../../types.ts';
+  import type { ComposerKit, ComposerSubmit, GroupView, LoadStatus, People, PostItem, SendResult, Viewer } from '../../types.ts';
 
   interface Props {
     view: GroupView;
     viewer: Viewer;
     people: People;
-    posts: readonly PostRow[];
+    posts: readonly PostItem[];
     status: LoadStatus;
     hasMore?: boolean;
     loadingMore?: boolean;
@@ -33,6 +33,7 @@
 
   let { view, viewer, people, posts, status, hasMore = false, loadingMore = false, flairsOf, composer, actions, now, onpost, onloadmore, onretry }: Props = $props();
   let draft = $state('');
+  let poll = $state<string[] | null>(null);
   const isMember = $derived(view.status === 'member');
   const posting = $derived(postingFor(view, viewer));
   const canModerate = $derived(hasPower(view.powers, 'moderate'));
@@ -47,7 +48,13 @@
       label="Write a post in {view.group.name}"
       placeholder="Write something to the group…"
       {posting}
-      onsubmit={(d) => afterSend(onpost(d), () => (draft = ''))}
+      allowPoll
+      bind:poll
+      onsubmit={(d) =>
+        afterSend(onpost(d), () => {
+          draft = '';
+          poll = null;
+        })}
     />
   {/if}
 
@@ -76,6 +83,7 @@
             ondelete={() => actions.ondelete(post.uri)}
             onhide={(hidden) => actions.onhide(post.uri, hidden)}
             onreport={isMember ? (r) => actions.onreport(view.group.did, post.uri, r) : undefined}
+            onvote={isMember ? (option) => actions.onvote(post.uri, option) : undefined}
           />
         </li>
       {/each}

@@ -5,7 +5,7 @@
  */
 
 import type { Readable } from 'svelte/store';
-import type { ChatMessageView, ChatSummary, LocationPermission, ShareLocationResult } from '@dogpark/client-core';
+import type { ChatMessageView, ChatSummary, LocationPermission, PollView, ShareLocationResult } from '@dogpark/client-core';
 import type {
   CheckInResult,
   EncryptedMediaRef,
@@ -83,6 +83,8 @@ export interface PostItem {
   facets: Facet[];
   media: MediaRef[];
   embed: Embed | null;
+  /** Null unless the post is a poll; its question is the post's text. */
+  poll: PollView | null;
 }
 
 export interface CommentItem {
@@ -457,7 +459,10 @@ export interface Actions {
 
   uploadMedia(file: PickedFile, scope: { kind: 'group' | 'chat' | 'profile'; id: string }, onProgress: (p: UploadProgress) => void): Promise<MediaRef>;
   previewLink(url: string): Promise<Embed | null>;
-  createPost(groupDid: string, draft: ContentDraft): Promise<string>;
+  /** With `poll`, a poll whose question is the draft's text; it runs 24 hours. */
+  createPost(groupDid: string, draft: ContentDraft, poll?: { options: string[] }): Promise<string>;
+  /** Votes for an option of a post's poll, changes the vote, or with null takes it back. */
+  vote(postUri: string, option: number | null): Promise<void>;
   createComment(postUri: string, parentUri: string | null, draft: ContentDraft): Promise<string>;
   sendChannelMessage(channelId: string, draft: ContentDraft, replyTo: string | null): Promise<void>;
   markChannelRead(channelId: string, seq: number): Promise<void>;

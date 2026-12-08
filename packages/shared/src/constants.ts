@@ -62,6 +62,10 @@ export const LIMITS = {
   bioMax: 300,
   joinMessageMax: 2_000,
   altTextMax: 1_000,
+  /** A poll has this many options at least and at most. */
+  pollOptionsMin: 2,
+  pollOptionsMax: 6,
+  pollOptionMax: 100,
 } as const;
 
 export const VISIBILITIES = ['public', 'private'] as const;

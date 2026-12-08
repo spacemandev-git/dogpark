@@ -2,13 +2,16 @@
   The composer for posts, comments and channel or chat messages: text with @mention autocomplete,
   links (turned into a preview by the parent through `onlink`), and up to ten attachments. It checks
   files with `planUpload` (or `planEncryptedUpload`) before handing them over, and shows why
-  instead of the editor when the person may not write here (a group's area).
+  instead of the editor when the person may not write here (a group's area). A new group post can
+  be a poll (`allowPoll`): the text is then the question, and 2 to 6 options go under it.
 -->
 <script lang="ts">
   import {
     ACCEPTED_MIMES,
     LIMITS,
+    POLL_DURATION_MS,
     buildFacets,
+    checkPollOptions,
     firstLink,
     planEncryptedUpload,
     planUpload,
@@ -41,6 +44,10 @@
     error?: string | null;
     encrypted?: boolean;
     autofocus?: boolean;
+    /** Offer to make this a poll. Only for new group posts. */
+    allowPoll?: boolean;
+    /** The poll's options as typed, or null when this is not a poll. Bound so the parent can clear it after sending. */
+    poll?: string[] | null;
     onsubmit: (draft: ComposerSubmit) => void;
     onattach?: (files: File[]) => void;
     onremoveupload?: (localId: string) => void;
@@ -66,6 +73,8 @@
     error = null,
     encrypted = false,
     autofocus = false,
+    allowPoll = false,
+    poll = $bindable(null),
     onsubmit,
     onattach,
     onremoveupload,
@@ -92,7 +101,29 @@
       .slice(0, 6);
   });
   const busy = $derived(uploads.some((u) => u.status === 'uploading' || u.status === 'compressing'));
-  const canSend = $derived(!submitting && !busy && (value.trim().length > 0 || uploads.some((u) => u.status === 'ready')) && value.length <= maxLength);
+  const polling = $derived(allowPoll && poll !== null);
+  const pollCheck = $derived(polling ? checkPollOptions(poll) : null);
+  // Shown only once every option has text, so an unfinished poll is not scolded.
+  const pollProblem = $derived(pollCheck && 'error' in pollCheck && poll!.every((o) => o.trim()) ? pollCheck.error : null);
+  const hasBody = $derived(polling ? value.trim().length > 0 && !!pollCheck && 'options' in pollCheck : value.trim().length > 0 || uploads.some((u) => u.status === 'ready'));
+  const canSend = $derived(!submitting && !busy && hasBody && value.length <= maxLength);
+  const pollHours = POLL_DURATION_MS / 3_600_000;
+
+  function togglePoll() {
+    poll = poll === null ? ['', ''] : null;
+  }
+
+  function addOption() {
+    if (poll && poll.length < LIMITS.pollOptionsMax) {
+      poll = [...poll, ''];
+      const index = poll.length - 1;
+      requestAnimationFrame(() => document.getElementById(`${uid}-opt-${index}`)?.focus());
+    }
+  }
+
+  function removeOption(index: number) {
+    if (poll && poll.length > LIMITS.pollOptionsMin) poll = poll.filter((_, i) => i !== index);
+  }
 
   $effect(() => {
     const link = firstLink(buildFacets(value));
@@ -161,11 +192,13 @@
   function submit() {
     if (!canSend) return;
     const text = value.trim();
-    onsubmit({
+    const draft: ComposerSubmit = {
       text,
       mentions: resolved.filter((m) => text.toLowerCase().includes(`@${m.handle.toLowerCase()}`)),
       mediaIds: uploads.filter((u) => u.status === 'ready' && u.mediaId).map((u) => u.mediaId!),
-    });
+    };
+    if (pollCheck && 'options' in pollCheck) draft.poll = { options: pollCheck.options };
+    onsubmit(draft);
   }
 
   function pickFiles(event: Event) {
@@ -215,7 +248,7 @@
         id="{uid}-text"
         bind:this={textarea}
         bind:value
-        {placeholder}
+        placeholder={polling ? 'Ask a question…' : placeholder}
         rows={variant === 'card' ? 3 : 1}
         maxlength={maxLength}
         role="combobox"
@@ -254,6 +287,45 @@
       {/if}
     </div>
 
+    {#if polling && poll}
+      <fieldset class="poll">
+        <legend class="visually-hidden">Poll options</legend>
+        {#each poll as option, i (i)}
+          <div class="option">
+            <label for="{uid}-opt-{i}" class="visually-hidden">Option {i + 1}</label>
+            <input
+              id="{uid}-opt-{i}"
+              value={option}
+              oninput={(e) => (poll = poll!.map((o, j) => (j === i ? e.currentTarget.value : o)))}
+              placeholder="Option {i + 1}"
+              maxlength={LIMITS.pollOptionMax}
+              autocomplete="off"
+              onkeydown={(e) => {
+                if (e.key === 'Enter' && !(e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  if (i === poll!.length - 1) addOption();
+                  else document.getElementById(`${uid}-opt-${i + 1}`)?.focus();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            {#if poll.length > LIMITS.pollOptionsMin}
+              <IconButton icon="close" label="Remove option {i + 1}" size={36} onclick={() => removeOption(i)} />
+            {/if}
+          </div>
+        {/each}
+        <div class="poll-foot">
+          {#if poll.length < LIMITS.pollOptionsMax}
+            <Button variant="ghost" size="sm" icon="plus" onclick={addOption}>Add option</Button>
+          {/if}
+          <p class="poll-note">Closes {pollHours} hours after you post. Votes are anonymous: everyone sees the counts, nobody sees who voted for what.</p>
+        </div>
+        {#if pollProblem}<p class="problem" role="alert"><Icon name="alert" size={16} /> {pollProblem}</p>{/if}
+      </fieldset>
+    {/if}
+
     {#if embed}<EmbedCard {embed} onremove={onremoveembed} />{/if}
     <AttachmentTray {uploads} onremove={onremoveupload} />
     {#each rejections as problem (problem)}
@@ -270,6 +342,9 @@
           disabled={uploads.length >= LIMITS.attachmentsPerItem}
           onclick={() => fileInput?.click()}
         />
+      {/if}
+      {#if allowPoll}
+        <Button variant={polling ? 'soft' : 'ghost'} size="sm" icon="poll" aria-pressed={polling} title={polling ? 'Remove the poll' : 'Make this post a poll'} onclick={togglePoll}>Poll</Button>
       {/if}
       {#if encrypted}<span class="enc"><Icon name="lock" size={16} /> Encrypted</span>{/if}
       <span class="spacer"></span>
@@ -424,6 +499,50 @@
   .count.over {
     color: var(--danger);
     font-weight: var(--weight-bold);
+  }
+  .poll {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  .option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+  .option input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: var(--space-sm) var(--space-md);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--control-line);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .option input::placeholder {
+    color: var(--ink-muted);
+  }
+  .option input:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 0;
+    border-color: var(--primary-strong);
+  }
+  .poll-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs) var(--space-md);
+  }
+  .poll-note {
+    flex: 1 1 16rem;
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-soft);
   }
   .problem {
     display: flex;

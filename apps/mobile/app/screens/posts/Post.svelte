@@ -27,6 +27,7 @@
     onperson,
     onlink,
     onmedia,
+    onvote,
     searchUsers,
     upload,
     oncomment,
@@ -41,6 +42,7 @@
     onperson: (did: string) => void;
     onlink: (url: string) => void;
     onmedia: (m: MediaRef) => void;
+    onvote: (uri: string, option: number | null) => Promise<void>;
     searchUsers: (q: string) => Promise<UserSummary[]>;
     upload: (file: PickedFile, onProgress: (p: UploadProgress) => void) => Promise<MediaRef>;
     oncomment: (parentUri: string | null, draft: ContentDraft) => Promise<void>;
@@ -94,6 +96,7 @@
         <scrollView row={0}>
           <stackLayout paddingBottom={16}>
             <PostCard item={d.item} full={true} ongroup={() => ongroup(d.item.group.did)} {onperson} {onlink} {onmedia}
+              onvote={(option: number | null) => onvote(d.item.post.uri, option)}
               onmenu={() => (menu = { uri: d.item.post.uri, hidden: d.item.post.hidden, mine: d.item.author.did === d.viewer.did })} />
             <label text={plural(count(d.comments), 'comment')} class="overline soft" margin="8 16" />
             {#if d.comments.length === 0}

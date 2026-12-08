@@ -23,7 +23,7 @@ import { createSecrets } from '../../apps/api/src/secrets.ts';
 import { createReconciler, syncRoutes } from '../../apps/api/src/sync/index.ts';
 import { createFakeMedia } from '../../apps/api/src/testing/fake-media.ts';
 import { createMemoryIndex } from '../../apps/api/src/testing/memory-index.ts';
-import { NSID, SELF, POWER_PERMISSIONS, spaceUri, tid, type SpaceRef } from '../../packages/shared/src/index.ts';
+import { NSID, parsePoll, POLL_DURATION_MS, pollRecord, SELF, POWER_PERMISSIONS, spaceUri, tid, type SpaceRef } from '../../packages/shared/src/index.ts';
 
 const DATA = join(import.meta.dir, '.data');
 const net = JSON.parse(readFileSync(join(DATA, 'network.json'), 'utf8')) as {
@@ -269,6 +269,14 @@ try {
     check(index.allPosts().some((r) => r.uri === post?.uri && r.authorDid === A.bob!.did), `posts: ${JSON.stringify(index.allPosts().map((r) => r.uri))}`);
     const c = await index.getComment(comment?.uri ?? '');
     check(c && c.postUri === post?.uri && c.depth === 0, JSON.stringify(c));
+  });
+  await step('a poll survives the PDS and is indexed with its closing time', async () => {
+    const createdAt = Date.now();
+    const options = ['Holly', 'Dolores'];
+    const written = await gateway.putRecord({ actor: A.bob!.did, space: board(g), collection: NSID.post, rkey: tid(), record: { text: 'Which park?', poll: pollRecord({ options, endsAt: createdAt + POLL_DURATION_MS }), createdAt: new Date(createdAt).toISOString() } });
+    await reconciler.reconcileSpace(board(g));
+    const row = await index.getPost(written.uri);
+    check(row && JSON.stringify(parsePoll(row.poll)) === JSON.stringify({ options, endsAt: createdAt + POLL_DURATION_MS }) && row.pollTally === '[0,0]', JSON.stringify(row));
   });
 
   const channel = await step('alice makes a channel', () =>

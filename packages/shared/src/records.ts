@@ -7,6 +7,7 @@
 import type { JoinPolicy, MediaKind, NSID, Visibility } from './constants.ts';
 import type { Facet } from './richtext.ts';
 import type { AreaRecord } from './area.ts';
+import type { PollRecord } from './poll.ts';
 
 /** A file on Dog Park's media service, referenced from a record. */
 export interface MediaRef {
@@ -48,6 +49,8 @@ export interface PostRecord {
   facets?: Facet[];
   media?: MediaRef[];
   embed?: Embed;
+  /** A poll; the text is its question. It cannot change once the post is written. */
+  poll?: PollRecord;
   createdAt: string;
 }
 

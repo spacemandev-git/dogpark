@@ -44,7 +44,7 @@ import type { NotifyScope } from '@dogpark/shared';
 type Maintained<T, K extends keyof T> = Omit<T, K>;
 
 export type GroupInput = Maintained<GroupRow, 'memberCount' | 'postSeq'>;
-export type PostInput = Maintained<PostRow, 'seq' | 'commentCount'>;
+export type PostInput = Maintained<PostRow, 'seq' | 'commentCount' | 'pollTally'>;
 export type ChannelInput = Maintained<ChannelRow, 'messageSeq' | 'lastMessageAt'>;
 export type ChannelMessageInput = Maintained<ChannelMessageRow, 'seq'>;
 export type EventInput = Maintained<EventRow, 'goingCount'>;
@@ -161,9 +161,18 @@ export interface ServiceIndexWrites {
   putJoinRequest(row: JoinRequestInput): Promise<void>;
   deleteJoinRequest(groupDid: string, memberDid: string): Promise<void>;
 
-  /** Inserts with the group's next `seq`, or updates in place keeping `seq` and `commentCount`. */
+  /**
+   * Inserts with the group's next `seq`, or updates in place keeping `seq`, `commentCount` and the
+   * poll's votes. A poll whose options change loses its votes.
+   */
   putPost(row: PostInput): Promise<void>;
-  /** Deletes the post and its comments. */
+  /**
+   * Sets, changes or (with `option` null) removes one person's vote in a post's poll and recounts
+   * `pollTally`. Fails when the post has no poll, the option does not exist, or `at` is not before
+   * the poll's `endsAt`.
+   */
+  setPollVote(postUri: string, voterDid: string, option: number | null, at: number): Promise<void>;
+  /** Deletes the post, its comments and its poll's votes. */
   deletePost(uri: string): Promise<void>;
   /** Inserts (raising the post's `commentCount`) or updates in place. */
   putComment(row: CommentRow): Promise<void>;

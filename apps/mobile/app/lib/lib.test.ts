@@ -231,3 +231,41 @@ describe('notification settings', () => {
     expect(sameSettings(CHAT_NOTIFY_DEFAULTS, { ...CHAT_NOTIFY_DEFAULTS, push: false })).toBe(false);
   });
 });
+
+import { pollEndsIn, pollLeaders, pollOptionLabel, pollPercents, pollSummary } from './poll.ts';
+
+describe('poll', () => {
+  const now = 1_700_000_000_000;
+  const poll = (votes: number[], myVote: number | null = null, endsAt = now + 5 * 3_600_000 + 1) => ({
+    options: votes.map((v, i) => ({ text: `Option ${i + 1}`, votes: v })),
+    total: votes.reduce((a, b) => a + b, 0),
+    endsAt,
+    myVote,
+  });
+
+  test('time left', () => {
+    expect(pollEndsIn(now + 5 * 3_600_000 + 59_000, now)).toBe('Ends in 5h');
+    expect(pollEndsIn(now + 12 * 60_000 + 5_000, now)).toBe('Ends in 12m');
+    expect(pollEndsIn(now + 30_000, now)).toBe('Ends in under a minute');
+  });
+
+  test('summary while open and after', () => {
+    expect(pollSummary(poll([1, 2]), now)).toBe('3 votes · Ends in 5h');
+    expect(pollSummary(poll([1, 0], null, now), now)).toBe('Final results · 1 vote');
+    expect(pollSummary(poll([0, 0], null, now - 1), now)).toBe('Final results · 0 votes');
+  });
+
+  test('percents and leaders', () => {
+    expect(pollPercents(poll([0, 0]))).toEqual([0, 0]);
+    expect(pollPercents(poll([1, 2]))).toEqual([33, 67]);
+    expect([...pollLeaders(poll([2, 2, 1]))]).toEqual([0, 1]);
+    expect(pollLeaders(poll([0, 0])).size).toBe(0);
+  });
+
+  test('screen reader labels', () => {
+    expect(pollOptionLabel(poll([1, 2]), 0, true)).toBe('Option 1. Vote for this option');
+    expect(pollOptionLabel(poll([1, 2], 1), 1, true)).toBe('Option 2, 2 votes, 67 percent, your vote');
+    expect(pollOptionLabel(poll([1, 2], 1), 0, true)).toBe('Option 1, 1 vote, 33 percent. Change your vote to this');
+    expect(pollOptionLabel(poll([1, 2], 1), 0, false)).toBe('Option 1, 1 vote, 33 percent');
+  });
+});

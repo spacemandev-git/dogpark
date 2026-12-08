@@ -21,6 +21,7 @@ import spacetimedb, {
   membership,
   notification,
   notifySetting,
+  pollVote,
   post,
   role,
   rsvp,
@@ -222,6 +223,19 @@ export const post_comments = spacetimedb.view(
     return [...ctx.db.comment.postUri.filter(postUri)].filter(visibility(ctx.db, p.groupDid, me));
   },
 );
+
+/** My votes, in groups I can still read, newest first. */
+export const my_poll_votes = spacetimedb.view(opts('my_poll_votes'), t.array(pollVote.rowType), (ctx) => {
+  const me = didOf(ctx.db, ctx.sender);
+  if (!me) return [];
+  const readable = new Map<string, boolean>();
+  const mine = [...ctx.db.pollVote.voterDid.filter(me)].filter((v) => {
+    let ok = readable.get(v.groupDid);
+    if (ok === undefined) readable.set(v.groupDid, (ok = canReadGroup(ctx.db, v.groupDid, me)));
+    return ok;
+  });
+  return mine.sort((a, b) => b.votedAt - a.votedAt).slice(0, VIEW_LIMIT_MAX);
+});
 
 // ---- Channels ------------------------------------------------------------------------
 

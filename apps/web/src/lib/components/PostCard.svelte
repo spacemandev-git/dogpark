@@ -1,10 +1,11 @@
 <!--
   One post in a feed or on its page. Authors can edit and delete; holders of `moderate` can hide or
   restore; anyone else can report. Hidden posts are only ever passed to their author and moderators.
+  A poll shows under its question (the text); editing the text leaves the poll as it was.
 -->
 <script lang="ts">
-  import { LIMITS, type ReportReason } from '@dogpark/shared';
-  import type { GroupRow, PostRow, RoleRow, UserRow } from '@dogpark/stdb';
+  import { LIMITS, parsePoll, parseTally, type ReportReason } from '@dogpark/shared';
+  import type { GroupRow, RoleRow, UserRow } from '@dogpark/stdb';
   import Avatar from '../ui/Avatar.svelte';
   import { profilePath } from '../paths.ts';
   import Banner from '../ui/Banner.svelte';
@@ -15,16 +16,17 @@
   import Icon from '../icons/Icon.svelte';
   import { fullDateTime, plural, relativeTime } from '../format.ts';
   import { parseEmbed, parseFacets, parseMedia } from '../rows.ts';
-  import type { People } from '../types.ts';
+  import type { People, PostItem } from '../types.ts';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import EmbedCard from './EmbedCard.svelte';
   import MediaGrid from './MediaGrid.svelte';
   import PersonName from './PersonName.svelte';
+  import PollBlock from './PollBlock.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import RichText from './RichText.svelte';
 
   interface Props {
-    post: PostRow;
+    post: PostItem;
     author?: UserRow;
     flairs?: readonly RoleRow[];
     /** Shown on the home feed, where posts come from many groups. */
@@ -41,6 +43,8 @@
     ondelete?: () => void;
     onhide?: (hidden: boolean) => void;
     onreport?: (report: { reason: ReportReason; text: string }) => void;
+    /** Omitted when the viewer cannot vote (not a member): a poll then shows its results. */
+    onvote?: (option: number | null) => Promise<boolean> | boolean | void;
   }
 
   let {
@@ -59,11 +63,14 @@
     ondelete,
     onhide,
     onreport,
+    onvote,
   }: Props = $props();
 
   const facets = $derived(parseFacets(post.facets));
   const media = $derived(parseMedia(post.media));
   const embed = $derived(parseEmbed(post.embed));
+  const poll = $derived(parsePoll(post.poll));
+  const tally = $derived(poll ? parseTally(post.pollTally, poll.options.length) : []);
   let editing = $state(false);
   let draft = $state('');
   let confirmDelete = $state(false);
@@ -123,7 +130,7 @@
         editing = false;
       }}
     >
-      <TextArea label="Edit your post" hideLabel bind:value={draft} rows={4} maxlength={LIMITS.postTextMax} />
+      <TextArea label={poll ? 'Edit your question' : 'Edit your post'} hint={poll ? 'The poll’s options cannot be changed.' : undefined} hideLabel bind:value={draft} rows={4} maxlength={LIMITS.postTextMax} />
       <div class="row edit-actions">
         <Button variant="ghost" size="sm" onclick={() => (editing = false)}>Cancel</Button>
         <Button variant="primary" size="sm" type="submit" disabled={!draft.trim()}>Save</Button>
@@ -133,6 +140,7 @@
     <RichText text={post.text} {facets} {people} clamp={full ? undefined : 8} />
   {/if}
 
+  {#if poll}<PollBlock {poll} {tally} myVote={post.myVote ?? null} {now} {onvote} />{/if}
   {#if media.length}<MediaGrid {media} />{/if}
   {#if embed}<EmbedCard {embed} />{/if}
 

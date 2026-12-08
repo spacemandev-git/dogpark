@@ -341,6 +341,20 @@ async function main(): Promise<void> {
     await until(bob.dp.feed.groupPosts(groupDid).posts, (p) => p.data.posts.find((post) => post.uri === postUri)?.commentCount === 2, 'the comment count on the post');
   });
 
+  await step('a poll: members vote, change and see the count, never who voted for what', async () => {
+    const uri = await alice.dp.feed.createPost(groupDid, { text: 'Which park on Sunday?', poll: { options: ['Holly', 'Dolores', 'Alamo'] } });
+    await until(bob.dp.feed.groupPosts(groupDid).posts, (p) => !!p.data.posts.find((post) => post.uri === uri)?.poll, "the poll in Bob's view");
+    await bob.dp.feed.vote(uri, 1);
+    await alice.dp.feed.vote(uri, 1);
+    await alice.dp.feed.vote(uri, 2);
+    const seen = await until(bob.dp.feed.post(uri), (t) => t.data.post?.poll?.total === 2 && t.data.post.poll.myVote === 1, 'both votes, and Bob\'s own');
+    check(JSON.stringify(seen.data.post!.poll!.options.map((o) => o.votes)) === '[0,1,1]', 'the count per option');
+    await until(alice.dp.feed.post(uri), (t) => t.data.post?.poll?.myVote === 2, "Alice's own vote, changed");
+    await bob.dp.feed.vote(uri, null);
+    await until(alice.dp.feed.post(uri), (t) => t.data.post?.poll?.total === 1, 'a vote taken back');
+    check((await refusal(alice.dp.feed.createPost(groupDid, { text: 'Pick one', poll: { options: ['Only'] } }), 'a poll with one option')) === 'InvalidRequest', 'a poll needs two options');
+  });
+
   await step('a post carries an uploaded image, readable by a member', async () => {
     const media = await alice.dp.media.upload(file('park.png', 'image/png', PNG), { kind: 'group', id: groupDid }, 'A very small park').done;
     check(media.status === 'ready' && media.kind === 'image', 'the image was stored');

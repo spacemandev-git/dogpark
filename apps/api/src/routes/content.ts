@@ -6,8 +6,13 @@
  */
 
 import {
+  checkPollOptions,
   LIMITS,
   NSID,
+  parsePoll,
+  POLL_DURATION_MS,
+  pollOpen,
+  pollRecord,
   parseRecordUri,
   parseSpaceUri,
   readNotifySettings,
@@ -19,6 +24,7 @@ import {
   type CommentRecord,
   type MessageRecord,
   type NotificationKind,
+  type Poll,
   type PostRecord,
   type SpaceRecordRef,
   type SpaceRef,
@@ -38,6 +44,20 @@ export function readRecordUri(value: string, collection: string, spaceType: stri
   const ref = parseRecordUri(value);
   if (!ref || ref.collection !== collection || ref.type !== spaceType) throw notFound('That item');
   return ref;
+}
+
+/**
+ * The poll of a new post, if the body asks for one. The text is its question, so it must have
+ * some. It closes `POLL_DURATION_MS` after `at`.
+ */
+function readPoll(body: Fields, text: string, at: number): Poll | null {
+  if (!body.has('poll') || body.isNull('poll')) return null;
+  const raw = body.object('poll');
+  if (!raw) throw invalid('A poll needs a list of options.');
+  const checked = checkPollOptions(raw.options);
+  if ('error' in checked) throw invalid(checked.error);
+  if (!text.trim()) throw invalid('Write the question for your poll first.');
+  return { options: checked.options, endsAt: at + POLL_DURATION_MS };
 }
 
 export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
@@ -116,9 +136,24 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     checkArea(group, actor);
     const content = postContent(body, group, actor);
     const at = now();
-    const record: PostRecord = { $type: NSID.post, ...contentRecordFields(content), createdAt: new Date(at).toISOString() };
+    const poll = readPoll(body, content.text, at);
+    const record: PostRecord = {
+      $type: NSID.post,
+      ...contentRecordFields(content),
+      ...(poll ? { poll: pollRecord(poll) } : {}),
+      createdAt: new Date(at).toISOString(),
+    };
     const written = await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: tid(at), record: { ...record } });
-    await index.putPost({ uri: written.uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: at, editedAt: 0, hidden: false });
+    await index.putPost({
+      uri: written.uri,
+      groupDid: group.did,
+      authorDid: actor,
+      ...contentColumns(content),
+      createdAt: at,
+      editedAt: 0,
+      hidden: false,
+      poll: poll ? JSON.stringify(poll) : '',
+    });
     await notifyFor(
       { actorDid: actor, groupDid: group.did, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at },
       [
@@ -141,10 +176,18 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     requireMember(index, group.did, actor);
     const content = postContent(body, group, actor);
     const before = new Set(JSON.parse(row.facets || '[]').flatMap((f: { features?: { did?: string }[] }) => (f.features ?? []).map((x) => x.did)));
-    const record: PostRecord = { $type: NSID.post, ...contentRecordFields(content), createdAt: new Date(row.createdAt).toISOString() };
+    // A poll cannot change: votes name its options by position. It stays, with the question edited.
+    const poll = parsePoll(row.poll);
+    if (poll && !content.text.trim()) throw invalid('A poll needs its question.');
+    const record: PostRecord = {
+      $type: NSID.post,
+      ...contentRecordFields(content),
+      ...(poll ? { poll: pollRecord(poll) } : {}),
+      createdAt: new Date(row.createdAt).toISOString(),
+    };
     await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: ref.rkey, record: { ...record } });
     const at = now();
-    await index.putPost({ uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: row.createdAt, editedAt: at, hidden: row.hidden });
+    await index.putPost({ uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: row.createdAt, editedAt: at, hidden: row.hidden, poll: row.poll });
     await dropMedia(deps, actor, group.did, row.media, content.media);
     await notifyFor(
       { actorDid: actor, groupDid: group.did, subjectUri: uri, preview: excerpt(content.text), createdAt: at },
@@ -164,6 +207,25 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     // The post's own files go with it. Comments under it leave the index, but their records and
     // files are their authors', who did not delete them.
     await dropMedia(deps, actor, row.groupDid, row.media);
+    return c.json({ ok: true as const });
+  });
+
+  app.post('/api/posts/vote', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const uri = body.string('uri', { max: 1024 });
+    const option = body.isNull('option') ? null : body.int('option', { min: 0, max: LIMITS.pollOptionsMax - 1 });
+    const row = await postRow(uri);
+    const group = requireGroup(index, parseRecordUri(uri)!.authority);
+    if (row.groupDid !== group.did) throw notFound('That post');
+    requireMember(index, group.did, actor);
+    const poll = parsePoll(row.poll);
+    if (!poll) throw invalid('That post is not a poll.');
+    if (row.hidden) throw forbidden('This post has been hidden by the moderators.');
+    const at = now();
+    if (!pollOpen(poll, at)) throw new ApiError('Conflict', 'This poll has closed.');
+    if (option !== null && option >= poll.options.length) throw invalid('That poll has no such option.');
+    await index.setPollVote(uri, actor, option, at);
     return c.json({ ok: true as const });
   });
 

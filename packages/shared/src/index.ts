@@ -8,3 +8,4 @@ export * from './records.ts';
 export * from './api.ts';
 export * from './notify-settings.ts';
 export * from './media.ts';
+export * from './poll.ts';

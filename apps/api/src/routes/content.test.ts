@@ -1,7 +1,7 @@
 /** Tests for posts, the posting area, attachments, mentions, comment threading, channels and moderation. */
 
 import { describe, expect, test } from 'bun:test';
-import { areaDecisionMessage, LIMITS, NSID, utf8Length } from '@dogpark/shared';
+import { areaDecisionMessage, LIMITS, NSID, parsePoll, POLL_DURATION_MS, utf8Length } from '@dogpark/shared';
 import { createHarness } from '../testing/harness.ts';
 
 /** The Mission, San Francisco; Oakland is about 13 km from it. */
@@ -23,6 +23,71 @@ const mention = (text: string, handleWithAt: string, did: string) => {
   const byteStart = utf8Length(text.slice(0, start));
   return { index: { byteStart, byteEnd: byteStart + utf8Length(handleWithAt) }, features: [{ $type: NSID.mention, did }] };
 };
+
+describe('polls', () => {
+  const vote = (h: Awaited<ReturnType<typeof setup>>['h'], token: string, uri: string, option: number | null) => h.request('POST', '/api/posts/vote', { token, body: { uri, option } });
+
+  test('a poll is a post whose text is the question; it runs a day and the record carries it', async () => {
+    const { h, member, groupDid } = await setup();
+    const created = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Which park on Sunday?', poll: { options: [' Holly ', 'Dolores', 'Alamo'] } } });
+    expect(created.status).toBe(200);
+    const row = (await h.index.getPost(created.body.uri))!;
+    expect(parsePoll(row.poll)).toEqual({ options: ['Holly', 'Dolores', 'Alamo'], endsAt: h.clock.now + POLL_DURATION_MS });
+    expect(row.pollTally).toBe('[0,0,0]');
+    let record: unknown;
+    for await (const rec of h.gateway.readSpace({ authority: groupDid, type: NSID.boardSpace, skey: 'self' })) if (rec.uri === created.body.uri) record = rec.value;
+    expect((record as { poll?: unknown }).poll).toEqual({ options: ['Holly', 'Dolores', 'Alamo'], endsAt: new Date(h.clock.now + POLL_DURATION_MS).toISOString() });
+  });
+
+  test('options are checked: 2 to 6, none empty, none repeated, and a question is needed', async () => {
+    const { h, member, groupDid } = await setup();
+    const post = (body: Record<string, unknown>) => h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Which?', ...body } });
+    expect((await post({ poll: { options: ['Only one'] } })).status).toBe(400);
+    expect((await post({ poll: { options: ['1', '2', '3', '4', '5', '6', '7'] } })).status).toBe(400);
+    expect((await post({ poll: { options: ['Yes', '  '] } })).status).toBe(400);
+    expect((await post({ poll: { options: ['Yes', 'yes'] } })).status).toBe(400);
+    expect((await post({ poll: { options: ['Yes', 'x'.repeat(LIMITS.pollOptionMax + 1)] } })).status).toBe(400);
+    expect((await post({ poll: { options: 'Yes,No' } })).status).toBe(400);
+    expect((await post({ text: '  ', poll: { options: ['Yes', 'No'] } })).status).toBe(400);
+    expect((await post({ poll: { options: ['1', '2', '3', '4', '5', '6'] } })).status).toBe(200);
+  });
+
+  test('members vote once, change or take back their vote, until it closes', async () => {
+    const { h, owner, member, outsider, groupDid } = await setup();
+    const uri = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Which park?', poll: { options: ['Holly', 'Dolores'] } } })).body.uri as string;
+    expect((await vote(h, member.token, uri, 0)).status).toBe(200);
+    expect((await vote(h, owner.token, uri, 0)).status).toBe(200);
+    expect((await h.index.getPost(uri))!.pollTally).toBe('[2,0]');
+    expect((await vote(h, owner.token, uri, 1)).status).toBe(200);
+    expect((await h.index.getPost(uri))!.pollTally).toBe('[1,1]');
+    expect((await vote(h, member.token, uri, null)).status).toBe(200);
+    expect((await h.index.getPost(uri))!.pollTally).toBe('[0,1]');
+    expect(h.index.allPollVotes()).toMatchObject([{ voterDid: owner.did, option: 1 }]);
+
+    // Not a member, no such option, not a poll.
+    expect((await vote(h, outsider.token, uri, 0)).status).toBe(403);
+    expect((await vote(h, member.token, uri, 2)).status).toBe(400);
+    const plain = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'No poll here' } })).body.uri as string;
+    expect((await vote(h, member.token, plain, 0)).status).toBe(400);
+
+    // Editing keeps the poll and its votes; the question can change.
+    h.clock.now += 60_000;
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri, text: 'Which park on Sunday?', poll: { options: ['Other'] } } })).status).toBe(200);
+    const edited = (await h.index.getPost(uri))!;
+    expect(parsePoll(edited.poll)?.options).toEqual(['Holly', 'Dolores']);
+    expect(edited.pollTally).toBe('[0,1]');
+    expect((await h.request('PATCH', '/api/posts', { token: member.token, body: { uri, text: '', embed: undefined, mediaIds: [] } })).status).toBe(400);
+
+    h.clock.now += POLL_DURATION_MS;
+    const closed = await vote(h, member.token, uri, 0);
+    expect(closed.status).toBe(409);
+    expect(closed.body.message).toBe('This poll has closed.');
+
+    // Deleting the post takes its votes with it.
+    expect((await h.request('DELETE', '/api/posts', { token: member.token, query: { uri } })).status).toBe(200);
+    expect(h.index.allPollVotes()).toEqual([]);
+  });
+});
 
 describe('posts', () => {
   test('members post; outsiders and non-authors cannot', async () => {

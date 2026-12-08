@@ -6,14 +6,17 @@
 
 import { derived, writable, type Readable } from 'svelte/store';
 import {
+  checkPollOptions,
   formatCount,
   LIMITS,
+  parsePoll,
+  parseTally,
   type ContentInput,
   type Embed,
   type Facet,
   type MediaRef,
 } from '@dogpark/shared';
-import type { CommentRow, EventRow, PostRow } from '@dogpark/stdb';
+import type { CommentRow, EventRow, PollVoteRow, PostRow } from '@dogpark/stdb';
 import { ApiClientError } from './api.ts';
 import { buildCommentTree, countComments, type CommentNode } from './comments.ts';
 import { groupView, type GroupView, type Groups } from './groups.ts';
@@ -41,9 +44,51 @@ export interface ContentView {
   isMine: boolean;
 }
 
+export interface PollOptionView {
+  text: string;
+  votes: number;
+}
+
+export interface PollView {
+  options: PollOptionView[];
+  /** Votes cast, across all options. */
+  total: number;
+  /** Epoch ms. The poll is open while `Date.now() < endsAt` (`pollOpen`); the UI compares, so it can tick. */
+  endsAt: number;
+  /** Index of the option I voted for, or null. */
+  myVote: number | null;
+}
+
 export interface PostView extends ContentView {
   seq: number;
   commentCount: number;
+  /** Null unless the post is a poll; its question is `text`. */
+  poll: PollView | null;
+}
+
+/** A new post as `createPost` takes it: content, and options to make it a poll. */
+export interface PostInput extends ContentInput {
+  poll?: { options: string[] };
+}
+
+/** My vote in each poll, by post URI, from `my_poll_votes`. */
+export type MyVotes = ReadonlyMap<string, number>;
+
+export function myVotes(rows: readonly PollVoteRow[]): Map<string, number> {
+  return new Map(rows.map((r) => [r.postUri, r.option]));
+}
+
+export function pollView(row: PostRow, votes: MyVotes): PollView | null {
+  const poll = parsePoll(row.poll);
+  if (!poll) return null;
+  const tally = parseTally(row.pollTally, poll.options.length);
+  const mine = votes.get(row.uri);
+  return {
+    options: poll.options.map((text, i) => ({ text, votes: tally[i]! })),
+    total: tally.reduce((a, b) => a + b, 0),
+    endsAt: poll.endsAt,
+    myVote: mine !== undefined && mine >= 0 && mine < poll.options.length ? mine : null,
+  };
 }
 
 export interface CommentView extends ContentView {
@@ -72,7 +117,7 @@ export interface PostThread {
   commentCount: number;
 }
 
-export function postView(row: PostRow, users: PeopleMap, me: string | null): PostView {
+export function postView(row: PostRow, users: PeopleMap, me: string | null, votes: MyVotes = new Map()): PostView {
   return {
     uri: row.uri,
     groupDid: row.groupDid,
@@ -85,6 +130,7 @@ export function postView(row: PostRow, users: PeopleMap, me: string | null): Pos
     createdAt: row.createdAt,
     editedAt: row.editedAt,
     commentCount: row.commentCount,
+    poll: pollView(row, votes),
     hidden: row.hidden,
     isMine: row.authorDid === me,
   };
@@ -161,6 +207,15 @@ export function checkContent(input: ContentInput, maxText: number): ContentInput
   return out;
 }
 
+/** Validates a new post, with its poll if it has one: a poll needs its question in the text. */
+export function checkPost(input: PostInput): ContentInput & { poll?: { options: string[] } } {
+  if (!input.poll) return checkContent(input, LIMITS.postTextMax);
+  if (!input.text.trim()) throw invalid('Write the question for your poll first.');
+  const checked = checkPollOptions(input.poll.options);
+  if ('error' in checked) throw invalid(checked.error);
+  return { ...checkContent(input, LIMITS.postTextMax), poll: { options: checked.options } };
+}
+
 export class Feed {
   constructor(
     private readonly hub: RealtimeHub,
@@ -177,12 +232,13 @@ export class Feed {
     const perGroup = writable(FEED_PAGE);
     const myGroups = this.hub.view('my_groups', []);
     const events = this.hub.view('my_events', []);
+    const votes = this.hub.view('my_poll_votes', []);
     const posts = switchOn(perGroup, (n) => derived(this.hub.view('home_posts', [n]), (s) => ({ ...s, data: { rows: s.data, n } })), { rows: [] as PostRow[], n: FEED_PAGE });
-    const raw = derived([posts, myGroups, events, this.session.me], ([p, g, e, me]) => ({ p, g, e, me: me?.did ?? null }));
+    const raw = derived([posts, myGroups, events, votes, this.session.me], ([p, g, e, v, me]) => ({ p, g, e, v: myVotes(v.data), me: me?.did ?? null }));
     const feed = this.people.attach(
       raw,
       ({ p }) => p.data.rows.map((r) => r.authorDid),
-      ({ p, g, e, me }, users): Paged<HomeFeed> => {
+      ({ p, g, e, v, me }, users): Paged<HomeFeed> => {
         const groupsByDid = new Map(g.data.map((row) => [row.did, groupView(row)]));
         const merged = mergeHomeFeed(p.data.rows, groupsByDid, p.data.n);
         const now = Date.now();
@@ -192,7 +248,7 @@ export class Feed {
           error: p.error ?? g.error ?? e.error,
           loadingMore: p.loadingMore,
           data: {
-            posts: merged.posts.map((row) => ({ post: postView(row, users, me), group: groupsByDid.get(row.groupDid) ?? null })),
+            posts: merged.posts.map((row) => ({ post: postView(row, users, me, v), group: groupsByDid.get(row.groupDid) ?? null })),
             events: upcoming(e.data, now).map((row) => eventView(row, groupsByDid.get(row.groupDid) ?? null)),
             hasMore: merged.hasMore,
           },
@@ -207,11 +263,12 @@ export class Feed {
     const limit = writable(FEED_PAGE);
     const group = this.hub.view('group_by_did', [groupDid]);
     const rows = switchOn(limit, (n) => derived(this.hub.view('group_posts', [groupDid, n]), (s) => ({ ...s, data: { rows: s.data, n } })), { rows: [] as PostRow[], n: FEED_PAGE });
-    const raw = derived([rows, group, this.session.me], ([r, g, me]) => ({ r, g, me: me?.did ?? null }));
+    const votes = this.hub.view('my_poll_votes', []);
+    const raw = derived([rows, group, votes, this.session.me], ([r, g, v, me]) => ({ r, g, v: myVotes(v.data), me: me?.did ?? null }));
     const posts = this.people.attach(
       raw,
       ({ r }) => r.data.rows.map((row) => row.authorDid),
-      ({ r, g, me }, users) => {
+      ({ r, g, v, me }, users) => {
         const sorted = r.data.rows.filter((row) => row.groupDid === groupDid).sort((a, b) => b.seq - a.seq);
         const postSeq = Math.max(g.data[0]?.postSeq ?? 0, sorted[0]?.seq ?? 0);
         const oldest = sorted[sorted.length - 1]?.seq ?? 0;
@@ -219,7 +276,7 @@ export class Feed {
           status: r.status,
           error: r.error,
           loadingMore: r.loadingMore,
-          data: { posts: sorted.map((row) => postView(row, users, me)), hasMore: postSeq - r.data.n > 0 && oldest > 1 },
+          data: { posts: sorted.map((row) => postView(row, users, me, v)), hasMore: postSeq - r.data.n > 0 && oldest > 1 },
         };
       },
     );
@@ -229,14 +286,15 @@ export class Feed {
   /** One post and its comment thread. */
   post(uri: string): Readable<Loadable<PostThread>> {
     const raw = combine([this.hub.view('post_by_uri', [uri]), this.hub.view('post_comments', [uri])] as const, ([posts, comments]) => ({ posts, comments }));
-    const withMe = derived([raw, this.session.me], ([s, me]) => ({ s, me: me?.did ?? null }));
+    const votes = this.hub.view('my_poll_votes', []);
+    const withMe = derived([raw, votes, this.session.me], ([s, v, me]) => ({ s, v: myVotes(v.data), me: me?.did ?? null }));
     return this.people.attach(
       withMe,
       ({ s }) => [...s.data.posts.map((p) => p.authorDid), ...s.data.comments.map((c) => c.authorDid)],
-      ({ s, me }, users) => {
+      ({ s, v, me }, users) => {
         const row = s.data.posts.find((p) => p.uri === uri);
         const comments = buildCommentTree(uri, s.data.comments.map((c) => commentView(c, users, me)));
-        return { status: s.status, error: s.error, data: { post: row ? postView(row, users, me) : null, comments, commentCount: countComments(comments) } };
+        return { status: s.status, error: s.error, data: { post: row ? postView(row, users, me, v) : null, comments, commentCount: countComments(comments) } };
       },
     );
   }
@@ -252,8 +310,9 @@ export class Feed {
     return { allowed: posting.allowed, message: posting.message };
   }
 
-  async createPost(groupDid: string, input: ContentInput): Promise<string> {
-    const content = checkContent(input, LIMITS.postTextMax);
+  /** A post, or with `poll` a poll whose question is the text. A poll runs 24 hours. */
+  async createPost(groupDid: string, input: PostInput): Promise<string> {
+    const content = checkPost(input);
     const check = await this.postingCheck(groupDid);
     if (check && !check.allowed) throw new ApiClientError('OutsideArea', check.message ?? 'You cannot post in this group.', 0);
     return (await this.session.api.call('POST /api/posts', { body: { ...content, groupDid } })).uri;
@@ -265,6 +324,11 @@ export class Feed {
 
   async deletePost(uri: string): Promise<void> {
     await this.session.api.call('DELETE /api/posts', { query: { uri } });
+  }
+
+  /** Votes for option `option` of a post's poll, changes my vote, or with null takes it back. */
+  async vote(uri: string, option: number | null): Promise<void> {
+    await this.session.api.call('POST /api/posts/vote', { body: { uri, option } });
   }
 
   async createComment(postUri: string, input: ContentInput & { parentUri?: string }): Promise<string> {

@@ -165,6 +165,7 @@ function postInput(groupDid: string, authorDid: string, over: Partial<PostInput>
     createdAt: now(),
     editedAt: 0,
     hidden: false,
+    poll: '',
     ...over,
   };
 }
@@ -464,6 +465,88 @@ describe('groups and posts', () => {
     expect(index.listJoinRequests(g).length).toBe(1);
     a.close();
     b.close();
+    o.close();
+  });
+});
+
+describe('polls', () => {
+  const g = 'did:plc:grp-polls';
+  const alice = 'did:plc:poll-alice';
+  const bob = 'did:plc:poll-bob';
+  const outsider = 'did:plc:poll-outsider';
+  const pollJson = (options: string[], endsAt = now() + 60_000) => JSON.stringify({ options, endsAt });
+
+  beforeAll(async () => {
+    for (const d of [alice, bob, outsider]) await user(d);
+    await index.putGroup(groupInput(g));
+    await member(g, alice);
+    await member(g, bob);
+  });
+
+  test('votes are tallied on the post; each voter sees only their own vote', async () => {
+    const uri = await post(g, alice, { text: 'Which park?', poll: pollJson(['Holly', 'Dolores']) });
+    expect((await index.getPost(uri))?.pollTally).toBe('[0,0]');
+    await index.setPollVote(uri, alice, 0, now());
+    await index.setPollVote(uri, bob, 0, now());
+    await index.setPollVote(uri, bob, 1, now());
+    expect((await index.getPost(uri))?.pollTally).toBe('[1,1]');
+
+    const a = client(alice);
+    const b = client(bob);
+    const mine = await watch(a, 'my_poll_votes', []).until((r) => r.some((v) => v.postUri === uri));
+    expect(mine.filter((v) => v.postUri === uri).map((v) => [v.voterDid, v.option])).toEqual([[alice, 0]]);
+    await watch(b, 'my_poll_votes', []).until((r) => r.some((v) => v.postUri === uri && v.option === 1));
+    const posts = await watch(b, 'group_posts', [g, 50]).until((r) => r.some((p) => p.uri === uri));
+    expect(posts.find((p) => p.uri === uri)!.pollTally).toBe('[1,1]');
+
+    // Taking a vote back, and an edit that keeps the options, keep the tally right.
+    await index.setPollVote(uri, bob, null, now());
+    await index.putPost(postInput(g, alice, { uri, text: 'Which park on Sunday?', poll: (await index.getPost(uri))!.poll }));
+    expect((await index.getPost(uri))?.pollTally).toBe('[1,0]');
+    // Changing the options drops the votes.
+    await index.putPost(postInput(g, alice, { uri, text: 'Which park on Sunday?', poll: pollJson(['Holly', 'Alamo']) }));
+    expect((await index.getPost(uri))?.pollTally).toBe('[0,0]');
+    await settled(watch(a, 'my_poll_votes', []), 0);
+    a.close();
+    b.close();
+  });
+
+  test('the module refuses a vote that is closed, out of range, or on a post without a poll', async () => {
+    const closed = await post(g, alice, { poll: pollJson(['A', 'B'], now() - 1) });
+    const open = await post(g, alice, { poll: pollJson(['A', 'B']) });
+    const plain = await post(g, alice);
+    await expect(index.setPollVote(closed, bob, 0, now())).rejects.toThrow('This poll has closed.');
+    await expect(index.setPollVote(open, bob, 2, now())).rejects.toThrow('That poll has no such option.');
+    await expect(index.setPollVote(plain, bob, 0, now())).rejects.toThrow('That post has no poll.');
+  });
+
+  test('deleting the post or the group takes the votes with it', async () => {
+    const uri = await post(g, alice, { poll: pollJson(['A', 'B']) });
+    await index.setPollVote(uri, bob, 1, now());
+    const b = client(bob);
+    const w = watch(b, 'my_poll_votes', []);
+    await w.until((r) => r.some((v) => v.postUri === uri));
+    await index.deletePost(uri);
+    await w.until((r) => !r.some((v) => v.postUri === uri));
+    const other = await post(g, alice, { poll: pollJson(['A', 'B']) });
+    await index.setPollVote(other, bob, 0, now());
+    await w.until((r) => r.some((v) => v.postUri === other));
+    await index.deleteGroup(g);
+    await w.until((r) => r.length === 0);
+    b.close();
+  });
+
+  test('an outsider who voted while a member no longer reads the vote of a private group', async () => {
+    const h = 'did:plc:grp-polls-left';
+    await index.putGroup(groupInput(h));
+    await member(h, outsider);
+    const uri = await post(h, outsider, { poll: pollJson(['A', 'B']) });
+    await index.setPollVote(uri, outsider, 0, now());
+    const o = client(outsider);
+    const w = watch(o, 'my_poll_votes', []);
+    await w.until((r) => r.some((v) => v.postUri === uri));
+    await index.deleteMembership(h, outsider);
+    await w.until((r) => !r.some((v) => v.postUri === uri));
     o.close();
   });
 });

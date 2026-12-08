@@ -153,11 +153,14 @@ export function postRow(p: PostView): PostRow {
     editedAt: p.editedAt,
     commentCount: p.commentCount,
     hidden: p.hidden,
+    // The poll travels as `PostItem.poll`, already parsed with my vote; screens never read these.
+    poll: '',
+    pollTally: '',
   };
 }
 
 export function postItem(p: PostView, group: GroupRow, flairs: FlairIndex): PostItem {
-  return { post: postRow(p), author: userRow(p.author), group, flairs: flairsOf(flairs, p.author.did), facets: p.facets, media: p.media, embed: p.embed };
+  return { post: postRow(p), author: userRow(p.author), group, flairs: flairsOf(flairs, p.author.did), facets: p.facets, media: p.media, embed: p.embed, poll: p.poll };
 }
 
 /** Comment trees with placeholders (parents that are gone) replaced by their children. */

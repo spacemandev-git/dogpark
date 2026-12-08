@@ -1,4 +1,4 @@
-<!-- A post in a feed: author, group, text, attachments, link preview and the comment count. -->
+<!-- A post in a feed: author, group, text, its poll, attachments, link preview and the comment count. -->
 <script lang="ts">
   import { AccessibilityRole } from '@nativescript/core';
   import type { MediaRef } from '@dogpark/shared';
@@ -7,6 +7,7 @@
   import PersonLine from './PersonLine.svelte';
   import MediaGrid from './MediaGrid.svelte';
   import EmbedCard from './EmbedCard.svelte';
+  import PollBlock from './PollBlock.svelte';
   import RichText from '../ui/RichText.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -21,6 +22,7 @@
     onlink,
     onmedia,
     onmenu,
+    onvote,
     ...rest
   }: {
     item: PostItem;
@@ -32,6 +34,8 @@
     onlink?: (url: string) => void;
     onmedia?: (m: MediaRef) => void;
     onmenu?: () => void;
+    /** Votes in the post's poll, or with null takes the vote back. */
+    onvote?: (option: number | null) => Promise<void>;
     [key: string]: unknown;
   } = $props();
   const p = $derived(item.post);
@@ -57,6 +61,7 @@
       <RichText text={p.text} facets={item.facets} marginTop={10} maxLines={full ? 0 : 8} onmention={onperson} {onlink} class="ink t-md" />
     {/if}
   </stackLayout>
+  {#if item.poll}<PollBlock poll={item.poll} {onvote} marginTop={10} />{/if}
   {#if item.media.length}<MediaGrid media={item.media} marginTop={10} onopen={onmedia} />{/if}
   {#if item.embed}<EmbedCard embed={item.embed} marginTop={10} onopen={onlink} />{/if}
   {#if !full}

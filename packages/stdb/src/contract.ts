@@ -30,6 +30,7 @@ import type {
   MembershipRow,
   NotificationRow,
   NotifySettingRow,
+  PollVoteRow,
   PostRow,
   RoleRow,
   RsvpRow,
@@ -67,6 +68,8 @@ export interface Views {
   post_by_uri: { args: [postUri: string]; row: PostRow };
   /** Every comment of a post whose group is readable, the whole thread. */
   post_comments: { args: [postUri: string]; row: CommentRow };
+  /** My votes in polls of groups I can read, newest first, at most 500. */
+  my_poll_votes: { args: []; row: PollVoteRow };
 
   /** Channels of my groups that my roles may read. */
   my_channels: { args: []; row: ChannelRow };

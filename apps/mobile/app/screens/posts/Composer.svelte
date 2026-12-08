@@ -1,11 +1,12 @@
 <!--
   New post, as a modal: which group, the text with @mentions, up to ten attachments with upload
   progress (and a "compressing" note while the server shrinks a big file), and a preview of the first
-  link. A group the person cannot post in now (its area, and their last location) is shown with the
+  link, or a poll (the text is its question, with 2 to 6 options; it closes 24 hours after posting).
+  A group the person cannot post in now (its area, and their last location) is shown with the
   reason and a way to share or update their location.
 -->
 <script lang="ts">
-  import { buildFacets, firstLink, LIMITS, type Embed, type MediaRef, type UserSummary } from '@dogpark/shared';
+  import { buildFacets, checkPollOptions, firstLink, LIMITS, type Embed, type MediaRef, type UserSummary } from '@dogpark/shared';
   import type { ComposeTarget, ContentDraft, PickedFile, Source, UploadProgress } from '../../data/types.ts';
   import Screen from '../../ui/Screen.svelte';
   import StateView from '../../ui/StateView.svelte';
@@ -44,7 +45,7 @@
     searchUsers: (q: string, groupDid: string) => Promise<UserSummary[]>;
     upload: (file: PickedFile, groupDid: string, onProgress: (p: UploadProgress) => void) => Promise<MediaRef>;
     previewLink: (url: string) => Promise<Embed | null>;
-    onpost: (groupDid: string, draft: ContentDraft) => Promise<void>;
+    onpost: (groupDid: string, draft: ContentDraft, poll?: { options: string[] }) => Promise<void>;
     onclose: () => void;
     onsharelocation: () => Promise<ShareLocationResult>;
     onopensettings: () => void;
@@ -61,11 +62,20 @@
   let posting = $state(false);
   let error = $state('');
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollOn = $state(false);
+  let nextKey = 0;
+  const newOption = () => ({ key: nextKey++, text: '' });
+  let options = $state([newOption(), newOption()]);
 
   const chosen = $derived($targets.status === 'ready' ? $targets.value.find((t) => t.group.did === target) : undefined);
   const blocked = $derived(chosen && !chosen.posting.allowed ? chosen.posting : null);
   const tooLong = $derived(text.length > LIMITS.postTextMax);
-  const canPost = $derived(!!chosen && !blocked && !posting && !tooLong && (text.trim().length > 0 || attachments.length > 0) && attachmentsReady(attachments));
+  const pollCheck = $derived(pollOn ? checkPollOptions(options.map((o) => o.text)) : null);
+  // Empty options are just not filled in yet; only a real mistake is worth pointing out early.
+  const pollError = $derived(pollCheck && 'error' in pollCheck && options.every((o) => o.text.trim()) ? pollCheck.error : '');
+  const hasBody = $derived(pollOn ? text.trim().length > 0 && !!pollCheck && 'options' in pollCheck : text.trim().length > 0 || attachments.length > 0);
+  const canPost = $derived(!!chosen && !blocked && !posting && !tooLong && hasBody && attachmentsReady(attachments));
+
 
   async function typed(value: string) {
     text = value;
@@ -131,7 +141,8 @@
     posting = true;
     error = '';
     try {
-      await onpost(chosen.group.did, { text: text.trim(), mentions: liveMentions(text, mentions), mediaIds: attachments.map((a) => a.media!.id), embed });
+      const draft = { text: text.trim(), mentions: liveMentions(text, mentions), mediaIds: attachments.map((a) => a.media!.id), embed };
+      await onpost(chosen.group.did, draft, pollOn ? { options: options.map((o) => o.text.trim()) } : undefined);
       onclose();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not post.';
@@ -162,10 +173,31 @@
               {:else if blocked}
                 <PostingNotice posting={blocked} {onsharelocation} {onopensettings} />
               {/if}
-              <textView text={text} hint="What is happening with you and your dog?" class="field" minHeight={160} marginTop={8} borderWidth={0}
-                accessibilityLabel="Post text" ontextChange={(e: { value: string }) => typed(e.value)} />
+              <textView text={text} hint={pollOn ? 'Ask your question' : 'What is happening with you and your dog?'} class="field" minHeight={pollOn ? 96 : 160} marginTop={8} borderWidth={0}
+                accessibilityLabel={pollOn ? 'Poll question' : 'Post text'} ontextChange={(e: { value: string }) => typed(e.value)} />
               <MentionSuggestions people={suggestions} onpick={pickMention} marginTop={6} />
               {#if tooLong}<InlineError text={`Posts can be up to ${formatCount(LIMITS.postTextMax)} characters.`} marginTop={6} />{/if}
+              {#if pollOn}
+                <stackLayout marginTop={12}>
+                  <label text="Options" class="field-label soft" accessibilityHidden={true} />
+                  {#each options as o, i (o.key)}
+                    <gridLayout rows="auto" columns="*, auto" marginTop={i ? 8 : 4}>
+                      <textField col={0} class="field" text={o.text} hint={`Option ${i + 1}`} maxLength={LIMITS.pollOptionMax} returnKeyType="next"
+                        accessibilityLabel={`Option ${i + 1}`}
+                        ontextChange={(e: { value: string }) => (options = options.map((x) => (x.key === o.key ? { ...x, text: e.value } : x)))} />
+                      {#if options.length > LIMITS.pollOptionsMin}
+                        <IconButton col={1} name="close" label={`Remove option ${i + 1}`} ontap={() => (options = options.filter((x) => x.key !== o.key))} />
+                      {/if}
+                    </gridLayout>
+                  {/each}
+                  {#if options.length < LIMITS.pollOptionsMax}
+                    <Button text="Add option" variant="quiet" size="sm" horizontalAlignment="left" marginTop={8} ontap={() => (options = [...options, newOption()])} />
+                  {/if}
+                  {#if pollError}<InlineError text={pollError} marginTop={6} />{/if}
+                  <label text="The poll closes 24 hours after you post it. Everyone sees how many votes each option has, but not who voted for what. A poll cannot be changed once it is posted."
+                    class="caption soft" textWrap={true} marginTop={8} />
+                </stackLayout>
+              {/if}
               <AttachmentTray items={attachments} onremove={(k) => (attachments = attachments.filter((a) => a.key !== k))} marginTop={8} />
               {#if embed}
                 <EmbedCard {embed} marginTop={8} onremove={() => { dismissedLink = embed?.url ?? ''; embed = null; }} />
@@ -173,10 +205,11 @@
               {#if error}<InlineError text={error} marginTop={8} />{/if}
             </stackLayout>
           </scrollView>
-          <gridLayout rows="auto" row={2} columns="auto, *, auto" class="composer">
+          <gridLayout rows="auto" row={2} columns="auto, auto, *, auto" class="composer">
             <IconButton col={0} name="attach" label="Attach photos, videos or files" disabled={attachments.length >= LIMITS.attachmentsPerItem} ontap={attach} />
-            <label col={1} text={`${attachments.length}/${LIMITS.attachmentsPerItem} attachments`} class="caption faint" verticalAlignment="middle" marginLeft={4} />
-            <Button col={2} text="Post" busy={posting} disabled={!canPost} ontap={post} />
+            <IconButton col={1} name="poll" label={pollOn ? 'Remove the poll' : 'Make this a poll'} on={pollOn} ontap={() => (pollOn = !pollOn)} />
+            <label col={2} text={`${attachments.length}/${LIMITS.attachmentsPerItem} attachments`} class="caption faint" verticalAlignment="middle" marginLeft={4} />
+            <Button col={3} text="Post" busy={posting} disabled={!canPost} ontap={post} />
           </gridLayout>
         </gridLayout>
       {/if}

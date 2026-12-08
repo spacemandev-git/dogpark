@@ -25,7 +25,7 @@ export {
   type InviteView,
   type JoinRequestView,
 } from './groups.ts';
-export { Feed, mergeHomeFeed, checkContent, upcoming, FEED_PAGE, type ContentView, type PostView, type CommentView, type FeedItem, type HomeFeed, type PostThread } from './feed.ts';
+export { Feed, mergeHomeFeed, checkContent, checkPost, pollView, myVotes, upcoming, FEED_PAGE, type ContentView, type PostView, type PostInput, type PollView, type PollOptionView, type MyVotes, type CommentView, type FeedItem, type HomeFeed, type PostThread } from './feed.ts';
 export { buildCommentTree, countComments, MAX_COMMENT_DEPTH, type CommentNode, type CommentLike } from './comments.ts';
 export { Channels, groupChannels, unreadCount, CHANNEL_PAGE, type ChannelView, type ChannelGroup, type ChannelMessageView } from './channels.ts';
 export { Events, eventView, checkEventInput, type EventView, type EventDetail, type RsvpView } from './events.ts';

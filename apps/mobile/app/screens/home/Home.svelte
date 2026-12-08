@@ -22,6 +22,7 @@
     source,
     onretry,
     onpost,
+    onvote,
     ongroup,
     onperson,
     onlink,
@@ -39,6 +40,7 @@
     source: Source<HomeData>;
     onretry: () => void;
     onpost: (uri: string) => void;
+    onvote: (uri: string, option: number | null) => Promise<void>;
     ongroup: (did: string) => void;
     onperson: (did: string) => void;
     onlink: (url: string) => void;
@@ -112,7 +114,7 @@
                 </EmptyState>
               {:else}
                 {#each home.posts as item (item.post.uri)}
-                  <PostCard {item} onopen={() => onpost(item.post.uri)} ongroup={() => ongroup(item.group.did)} {onperson} {onlink} />
+                  <PostCard {item} onvote={(option: number | null) => onvote(item.post.uri, option)} onopen={() => onpost(item.post.uri)} ongroup={() => ongroup(item.group.did)} {onperson} {onlink} />
                 {/each}
                 {#if home.postPager.hasMore}
                   <Button text="Show older posts" variant="quiet" size="sm" horizontalAlignment="center" marginBottom={16} busy={home.postPager.loadingMore} disabled={home.postPager.loadingMore} ontap={home.postPager.more} />

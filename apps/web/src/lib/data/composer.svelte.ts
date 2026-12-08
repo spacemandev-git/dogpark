@@ -19,7 +19,7 @@ export interface LiveComposer extends ComposerKit {
    * Sends a draft with `send`, showing "sending" meanwhile. On success the attachments and preview
    * are cleared and it answers true; on failure the error shows in the composer and the draft stays.
    */
-  submit(draft: ComposerSubmit, send: (content: ContentInput) => Promise<unknown>): Promise<boolean>;
+  submit(draft: ComposerSubmit, send: (content: ContentInput & { poll?: { options: string[] } }) => Promise<unknown>): Promise<boolean>;
   /** Drops attachments, preview and error, for when the composer is closed. */
   reset(): void;
 }
@@ -148,7 +148,8 @@ export function groupComposer({ groupDid }: Options): LiveComposer {
       state.error = null;
       try {
         const { text, facets } = dp.composer.prepare(draft.text, draft.mentions);
-        const content: ContentInput = { text };
+        const content: ContentInput & { poll?: { options: string[] } } = { text };
+        if (draft.poll) content.poll = { options: draft.poll.options };
         if (facets.length) content.facets = facets;
         if (draft.mediaIds.length) content.mediaIds = draft.mediaIds;
         if (state.embed) content.embed = state.embed;

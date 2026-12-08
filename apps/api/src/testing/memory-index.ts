@@ -4,7 +4,7 @@
  * passes against it exercises the same contract the SpacetimeDB module implements.
  */
 
-import { compositeId, notifyLevelFor, notifySettingId } from '@dogpark/shared';
+import { compositeId, notifyLevelFor, notifySettingId, parsePoll } from '@dogpark/shared';
 import type {
   AppSessionRow,
   ChannelMessageRow,
@@ -21,6 +21,7 @@ import type {
   MembershipRow,
   NotificationRow,
   NotifySettingRow,
+  PollVoteRow,
   PostRow,
   PushDeviceRow,
   RoleRow,
@@ -41,6 +42,8 @@ export interface MemoryIndex extends ServiceIndex {
   readonly revoked: Map<string, number>;
   /** Every post, for assertions. */
   allPosts(): PostRow[];
+  /** Every poll vote, for assertions. */
+  allPollVotes(): PollVoteRow[];
   allComments(): CommentRow[];
 }
 
@@ -59,6 +62,14 @@ export function createMemoryIndex(): MemoryIndex {
   const invites = new Map<string, GroupInviteRow>();
   const joinRequests = new Map<string, JoinRequestRow>();
   const posts = new Map<string, PostRow>();
+  const pollVotes = new Map<string, PollVoteRow>();
+  const tallyOf = (uri: string, pollJson: string): string => {
+    const poll = parsePoll(pollJson);
+    if (!poll) return '';
+    const counts = poll.options.map(() => 0);
+    for (const v of pollVotes.values()) if (v.postUri === uri && v.option < counts.length) counts[v.option]!++;
+    return JSON.stringify(counts);
+  };
   const comments = new Map<string, CommentRow>();
   const channels = new Map<string, ChannelRow>();
   const messages = new Map<string, ChannelMessageRow>();
@@ -114,6 +125,7 @@ export function createMemoryIndex(): MemoryIndex {
     chatMembers,
     revoked,
     allPosts: () => [...posts.values()].map(copy),
+    allPollVotes: () => [...pollVotes.values()].map(copy),
     allComments: () => [...comments.values()].map(copy),
 
     async ready() {},
@@ -238,6 +250,7 @@ export function createMemoryIndex(): MemoryIndex {
       for (const [id, i] of invites) if (i.groupDid === did) invites.delete(id);
       for (const [id, j] of joinRequests) if (j.groupDid === did) joinRequests.delete(id);
       for (const [uri, p] of posts) if (p.groupDid === did) posts.delete(uri);
+      for (const [id, v] of pollVotes) if (v.groupDid === did) pollVotes.delete(id);
       for (const [uri, c] of comments) if (c.groupDid === did) comments.delete(uri);
       for (const [id, c] of channels) if (c.groupDid === did) deleteChannelCascade(id);
       for (const [uri, e] of events) if (e.groupDid === did) deleteEventCascade(uri);
@@ -286,16 +299,33 @@ export function createMemoryIndex(): MemoryIndex {
     async putPost(row) {
       const existing = posts.get(row.uri);
       if (existing) {
-        posts.set(row.uri, { ...row, seq: existing.seq, commentCount: existing.commentCount });
+        const samePoll = (parsePoll(existing.poll)?.options ?? []).join('\n') === (parsePoll(row.poll)?.options ?? []).join('\n');
+        if (!samePoll) for (const [id, v] of pollVotes) if (v.postUri === row.uri) pollVotes.delete(id);
+        posts.set(row.uri, { ...row, seq: existing.seq, commentCount: existing.commentCount, pollTally: samePoll ? existing.pollTally : tallyOf(row.uri, row.poll) });
         return;
       }
       const group = groups.get(row.groupDid);
       if (!group) throw new Error('no such group');
       group.postSeq += 1;
-      posts.set(row.uri, { ...row, seq: group.postSeq, commentCount: 0 });
+      posts.set(row.uri, { ...row, seq: group.postSeq, commentCount: 0, pollTally: tallyOf(row.uri, row.poll) });
+    },
+    async setPollVote(postUri, voterDid, option, at) {
+      const p = posts.get(postUri);
+      const poll = p ? parsePoll(p.poll) : null;
+      if (!p || !poll) throw new Error('That post has no poll.');
+      if (p.hidden) throw new Error('This post has been hidden by the moderators.');
+      if (at >= poll.endsAt) throw new Error('This poll has closed.');
+      const id = compositeId(postUri, voterDid);
+      if (option === null) pollVotes.delete(id);
+      else {
+        if (option < 0 || option >= poll.options.length) throw new Error('That poll has no such option.');
+        pollVotes.set(id, { id, postUri, groupDid: p.groupDid, voterDid, option, votedAt: at });
+      }
+      p.pollTally = tallyOf(postUri, p.poll);
     },
     async deletePost(uri) {
       posts.delete(uri);
+      for (const [id, v] of pollVotes) if (v.postUri === uri) pollVotes.delete(id);
       for (const [cUri, c] of comments) if (c.postUri === uri) comments.delete(cUri);
     },
     async putComment(row) {
