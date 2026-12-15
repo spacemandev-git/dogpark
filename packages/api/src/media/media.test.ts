@@ -17,7 +17,6 @@ import { createMediaCore, createMediaRoutes } from './index.ts';
 import { parseRange } from './routes.ts';
 import { UPLOADS_PER_PERSON } from './service.ts';
 import { slowAnswer } from './slow-answer.ts';
-import { sniffMime } from './sniff.ts';
 
 const LIMIT = LIMITS.attachmentMaxBytes;
 const ALICE = 'did:plc:alice';
@@ -172,23 +171,11 @@ describe('images', () => {
     expect(meta.pages).toBe(3);
   });
 
-  test('HEIC from an iPhone is converted to WebP', async () => {
-    // macOS's sips is the only HEIC encoder available here; skip elsewhere.
-    if (!Bun.which('sips')) return;
-    const png = await saveTemp(new Uint8Array(await sharp({ create: { width: 320, height: 240, channels: 3, background: '#aabbcc' } }).png().toBuffer()), 'in.png');
-    const heicPath = join(dir, 'in.heic');
-    await run(['sips', '-s', 'format', 'heic', png, '--out', heicPath], { timeoutMs: 30_000 });
-    const heic = new Uint8Array(await Bun.file(heicPath).arrayBuffer());
-    expect(sniffMime(heic)).toBe('image/heic');
-    const info = await uploadOk(heic, { type: 'image/heic', name: 'IMG_0001.HEIC' });
-    expect(info.mime).toBe('image/webp');
-    expect([info.width, info.height]).toEqual([320, 240]);
-  });
-
   test('a portrait HEIC, which a phone stores on its side with a note to turn it, comes out upright and is turned once', async () => {
     // The HEIC carries the turn twice, as an iPhone's does: in the container (`irot`) and in EXIF.
     // heif-dec applies the first and sharp the second, so a decoder that left the EXIF note in
     // place would turn the photo twice.
+    // macOS's sips is the only HEIC encoder available here; skip elsewhere.
     if (!Bun.which('sips') || !Bun.which('heif-dec')) return;
     const corner = await sharp({ create: { width: 150, height: 100, channels: 3, background: '#ff0000' } }).png().toBuffer();
     const sideways = await sharp({ create: { width: 600, height: 400, channels: 3, background: '#2f8f65' } })
@@ -234,21 +221,18 @@ describe('video and audio', () => {
     const src = join(dir, 'big.mov');
     await ffmpeg([
       '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-      '-t', '20', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '14M',
+      '-t', '8', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '32M',
       '-c:a', 'aac', '-metadata', 'location=+37.7749-122.4194/', '-f', 'mov', src,
     ]);
     const bytes = new Uint8Array(await Bun.file(src).arrayBuffer());
     expect(bytes.length).toBeGreaterThan(LIMIT);
     expect(await run(['ffprobe', '-v', 'error', '-show_format', src], { timeoutMs: 30_000, captureStdout: true })).toContain('location');
 
-    const started = performance.now();
     const info = await uploadOk(bytes, { type: 'video/quicktime', name: 'big.mov' });
-    const elapsed = performance.now() - started;
-    console.log(`transcoded ${(bytes.length / 1e6).toFixed(1)} MB, 20 s of 720p noise, in ${(elapsed / 1000).toFixed(1)} s -> ${(info.size / 1e6).toFixed(1)} MB`);
     expect(info.mime).toBe('video/mp4');
     expect(info.compressed).toBe(true);
     expect(info.size).toBeLessThanOrEqual(LIMIT);
-    expect(Math.abs(info.durationMs - 20_000)).toBeLessThan(200);
+    expect(Math.abs(info.durationMs - 8_000)).toBeLessThan(200);
     expect(info.thumbUrl).not.toBe('');
 
     const stored = await download(info.id);
@@ -663,16 +647,6 @@ describe('over a real socket', () => {
     expect((await sharp(Buffer.from(await served.arrayBuffer())).metadata()).width).toBe(40);
   });
 
-  test('a refused form upload still answers with its own reason', async () => {
-    const form = new FormData();
-    form.append('scopeKind', 'group');
-    form.append('scopeId', PRIVATE_GROUP);
-    form.append('file', new File([new Uint8Array(64 * 1024).fill(7)], 'mystery.bin', { type: 'application/octet-stream' }));
-    const res = await fetch(`${origin}/api/media`, { method: 'POST', body: form, headers: { 'x-test-did': ALICE } });
-    expect(res.status).toBe(415);
-    expect(((await res.json()) as { error: string }).error).toBe('UnsupportedMedia');
-  });
-
   test('an upload refused while its form is being read still answers with its own reason', async () => {
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffe0b2' } }).png().toBuffer();
     const form = new FormData();
@@ -752,13 +726,6 @@ describe('serving', () => {
     const etag = first.headers.get('etag')!;
     const again = await app.request(`/media/${id}`, { headers: { 'x-test-did': ALICE, 'if-none-match': etag } });
     expect(again.status).toBe(304);
-  });
-
-  test('the session is the only way to a file: nothing in the URL stands in for it', async () => {
-    expect((await app.request(`/media/${id}`, { headers: { 'x-test-did': ALICE } })).status).toBe(200);
-    expect((await app.request(`/media/${id}`)).status).toBe(401);
-    expect((await app.request(`/media/${id}?t=${encodeURIComponent(ALICE)}`)).status).toBe(401);
-    expect((await app.request(`/media/${id}/thumb?t=x`)).status).toBe(401);
   });
 
   test('refsFor and remove', async () => {

@@ -185,7 +185,8 @@ community shows a "Powered by Dog Park" line.
 - Files in chats, and in groups no community here owns (a deleted community's, another
   deployment's), count against the person who sent them (`PERSONAL_STORAGE_BYTES`, checked by
   `requireFileRoom` in `packages/api`). Messages themselves are never limited. When a chat's last
-  member leaves, its files are removed within the hour (`src/lib/server/social/chat-files.ts`).
+  member leaves, its files are removed within the hour, and a file somebody attached but never
+  posted is removed after two days (`src/lib/server/social/unused-files.ts`).
 - Never limited: history, encrypted chat, push, RSVPs and check-in, adding outside groups
   (`NEVER_LIMITED`). The site lists these, so an entry is added only once the feature exists.
 - A community somebody deleted still counts toward their three for 30 days (`community_slugs.taken_by`).
