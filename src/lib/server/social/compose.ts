@@ -33,10 +33,10 @@ import {
 	type RequestIdentity
 } from '@dogpark/api';
 import type { Communities } from '@dogpark/communities';
-import { CHAT_FILES_SWEEP_MS, removeFilesOfGoneChats } from './chat-files.ts';
 import type { ChangeSink } from './db/index.ts';
 import { createHub, type RunningHub } from './hub/index.ts';
 import { createPgServiceIndex, type PgServiceIndex } from './index/index.ts';
+import { UNUSED_FILES_SWEEP_MS, removeUnusedFiles } from './unused-files.ts';
 
 export interface ComposeOptions {
 	config: Config;
@@ -163,7 +163,7 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 
 		let started = false;
 		let stopped = false;
-		let chatFiles: ReturnType<typeof setInterval> | undefined;
+		let unusedFiles: ReturnType<typeof setInterval> | undefined;
 		return {
 			index,
 			hub: running,
@@ -178,10 +178,10 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 				started = true;
 				push.start();
 				reminders.start();
-				chatFiles = setInterval(() => {
-					removeFilesOfGoneChats(db, media).catch((error: unknown) => log.warn('social: removing the files of gone chats failed', { error }));
-				}, CHAT_FILES_SWEEP_MS);
-				chatFiles.unref();
+				unusedFiles = setInterval(() => {
+					removeUnusedFiles(db, media, now()).catch((error: unknown) => log.warn('social: removing unused files failed', { error }));
+				}, UNUSED_FILES_SWEEP_MS);
+				unusedFiles.unref();
 				// The memory gateway forgets its records on restart, and a sweep would then delete them
 				// from the index; the routes' own notifications still reach the reconciler.
 				if (!config.devAuth) reconciler.start();
@@ -193,7 +193,7 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 				reconciler.stop();
 				push.stop();
 				reminders.stop();
-				clearInterval(chatFiles);
+				clearInterval(unusedFiles);
 				offChange?.();
 				running.stop();
 				await index.close().catch((error: unknown) => log.warn('social: index close failed', { error }));

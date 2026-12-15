@@ -80,6 +80,8 @@ export async function requireFileRoom(deps: Pick<Deps, 'limits' | 'communities' 
   if (limit === null) return;
   let used = 0;
   for (const row of deps.index.listMediaOf(did)) {
+    // The same rule as a community's count: a failed upload kept no bytes.
+    if (row.status === 'failed') continue;
     if (row.scopeKind !== 'group' || !deps.communities.communityOf(row.scopeId)) used += row.size;
   }
   if (used + adding <= limit) return;

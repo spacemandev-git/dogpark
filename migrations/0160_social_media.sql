@@ -3,7 +3,8 @@
 -- The rules every social migration follows are at the top of 0100_social_groups.sql.
 
 -- No foreign key to a group or chat: files outlive the index's rows on purpose (a record that
--- vanished can come back, and bytes cannot be rebuilt), and are removed only by the routes.
+-- vanished can come back, and bytes cannot be rebuilt). They are removed by the routes, and by the
+-- hourly sweep when they were never used (`social/unused-files.ts`).
 CREATE TABLE social_media (
   id           text PRIMARY KEY,
   owner_did    text NOT NULL DEFAULT '',
@@ -25,7 +26,9 @@ CREATE TABLE social_media (
   sha256       text NOT NULL DEFAULT '',
   compressed   boolean NOT NULL DEFAULT false,
   created_at   double precision NOT NULL DEFAULT 0,
-  alt          text NOT NULL DEFAULT ''
+  alt          text NOT NULL DEFAULT '',
+  -- Set by the sweep: this upload was found in a post, a comment, a message, a group or an event.
+  used         boolean NOT NULL DEFAULT false
 );
 -- `listMediaIn`: everything in one group's or chat's scope.
 CREATE INDEX social_media_scope_idx ON social_media (scope_kind, scope_id);
