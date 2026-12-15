@@ -187,3 +187,50 @@ describe('groups', () => {
     expect(svc.homeOf('did:plc:contested')).toBeNull();
   });
 });
+
+describe('member handles', () => {
+  /** A community whose own domain is verified and set up for member handles, as `setUpHandles` leaves it. */
+  async function withHandles(slug: string, host: string) {
+    const c = await makeActive(slug);
+    await t.sql`
+      INSERT INTO community_domains (community_id, host, token, status, is_primary, cert_status, wildcard_requested, handles_ready, verified_at, created_at)
+      VALUES (${c.id}, ${host}, 'token', 'verified', true, 'issued', true, true, now(), now())
+    `;
+    await svc.core.refresh();
+    return c;
+  }
+
+  test('only a member of the home group can take one', async () => {
+    const c = await withHandles('handles-a', 'runclub.example.org');
+    await expect(svc.setMemberHandle(c.id, 'did:plc:stranger', 'sam')).rejects.toMatchObject({ code: 'not-member' });
+    expect(svc.handleFor('sam.runclub.example.org')).toBeNull();
+    await addMembers(c.homeGroupDid!, 1, 'did:plc:sam');
+    expect(await svc.setMemberHandle(c.id, 'did:plc:sam1', 'Sam')).toBe('sam.runclub.example.org');
+    expect(svc.handleFor('sam.runclub.example.org')).toBe('did:plc:sam1');
+  });
+
+  test('a taken or reserved name is refused, and the holder keeps it', async () => {
+    const c = await withHandles('handles-b', 'choir.example.org');
+    await addMembers(c.homeGroupDid!, 2, 'did:plc:singer');
+    await svc.setMemberHandle(c.id, 'did:plc:singer1', 'alto');
+    await expect(svc.setMemberHandle(c.id, 'did:plc:singer2', 'alto')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(svc.setMemberHandle(c.id, 'did:plc:singer2', 'www')).rejects.toMatchObject({ code: 'invalid' });
+    expect(svc.handleFor('alto.choir.example.org')).toBe('did:plc:singer1');
+    // One per person per community: taking another gives up the first.
+    await svc.setMemberHandle(c.id, 'did:plc:singer1', 'soprano');
+    expect(svc.handleFor('alto.choir.example.org')).toBeNull();
+    expect(svc.memberHandlesOf('did:plc:singer1')).toEqual([{ communityId: c.id, handle: 'soprano.choir.example.org' }]);
+  });
+
+  test('someone who left loses theirs after the grace period, not before', async () => {
+    const c = await withHandles('handles-c', 'band.example.org');
+    await addMembers(c.homeGroupDid!, 2, 'did:plc:player');
+    await svc.setMemberHandle(c.id, 'did:plc:player1', 'drums');
+    await t.sql`DELETE FROM social_memberships WHERE group_did = ${c.homeGroupDid} AND member_did = 'did:plc:player1'`;
+    expect(await svc.releaseFormerMembersHandles(60_000)).toEqual([]);
+    expect(svc.handleFor('drums.band.example.org')).toBe('did:plc:player1');
+    clock.advance(60_000);
+    expect(await svc.releaseFormerMembersHandles(60_000)).toEqual(['drums.band.example.org']);
+    expect(svc.handleFor('drums.band.example.org')).toBeNull();
+  });
+});

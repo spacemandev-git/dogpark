@@ -40,9 +40,12 @@ async function deserialize<T>(json: string): Promise<T | undefined> {
 	}
 }
 
-export function createStateStore(db: Db, sealer: Sealer): StateStore & { purge(): Promise<number> } {
+export function createStateStore(db: Db, sealer: Sealer, prefix = ''): StateStore & { purge(): Promise<number> } {
+	// A prefixed store's rows are invisible to an unprefixed one: its `get` looks up the bare key.
+	const k = (key: string) => prefix + key;
 	return {
-		async set(key, value) {
+		async set(rawKey, value) {
+			const key = k(rawKey);
 			const sealed = sealer.seal(STATE_PURPOSE, key, serialize(value));
 			await db`
 				INSERT INTO oauth_states (key, value, expires_at)
@@ -52,8 +55,9 @@ export function createStateStore(db: Db, sealer: Sealer): StateStore & { purge()
 			// Abandoned sign-ins would otherwise pile up; starting a new one is a fine time to sweep.
 			await db`DELETE FROM oauth_states WHERE expires_at <= now()`;
 		},
-		async get(key) {
-			if (typeof key !== 'string' || key.length > 200) return undefined;
+		async get(rawKey) {
+			if (typeof rawKey !== 'string' || rawKey.length > 200) return undefined;
+			const key = k(rawKey);
 			const [row] = await db<{ value: string }[]>`
 				SELECT value FROM oauth_states WHERE key = ${key} AND expires_at > now()
 			`;
@@ -61,8 +65,8 @@ export function createStateStore(db: Db, sealer: Sealer): StateStore & { purge()
 			const json = sealer.open(STATE_PURPOSE, key, row.value);
 			return json ? deserialize<InternalStateData>(json) : undefined;
 		},
-		async del(key) {
-			await db`DELETE FROM oauth_states WHERE key = ${key}`;
+		async del(rawKey) {
+			await db`DELETE FROM oauth_states WHERE key = ${k(rawKey)}`;
 		},
 		async purge() {
 			const rows = await db`DELETE FROM oauth_states WHERE expires_at <= now() RETURNING key`;

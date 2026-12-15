@@ -1,11 +1,12 @@
 /**
- * /account, on the platform: a person's name, bio and picture (the same in every community), the
- * communities they started, where they are signed in, signing out of one place or everywhere, and deleting what Dog Park keeps
- * about them.
+ * /account, on the platform: a person's name, bio and picture (the same in every community), their
+ * handle (and taking one on a community's own domain, `#lib/server/handles`), the communities they
+ * started, where they are signed in, signing out of one place or everywhere, and deleting what Dog
+ * Park keeps about them.
  */
 
 import { fail, redirect } from '@sveltejs/kit';
-import { signInPolicy } from '#lib/server/config.ts';
+import { devAuthEnabled, signInPolicy } from '#lib/server/config.ts';
 import { clearCookie } from '#lib/server/cookies.ts';
 import { AvatarError, processAvatar, removeAvatar, storeAvatar } from '#lib/server/account/avatar.ts';
 import { deleteAccountData, parseProfile, PROFILE_LIMITS, updateProfile } from '#lib/server/account/profile.ts';
@@ -19,6 +20,10 @@ import { describeAccount, forgetSession, restoreSession, SignInError } from '#li
 import { getOAuth } from '#lib/server/atproto/index.ts';
 import { communities } from '#lib/server/site.ts';
 import { signedOut } from '#lib/server/social/identity/signed-out.ts';
+import { changeHandle, confirmManualChange, precheck, reserveForManualChange, type ChangeResult, type Target } from '#lib/server/handles/change.ts';
+import { changeDeps, devPds, resolveCurrentHandle } from '#lib/server/handles/index.ts';
+import { getHandleOAuth, NeedsPermission, startHandleAuthorization } from '#lib/server/handles/authorize.ts';
+import { flash, handleView, takeFlash } from '#lib/server/handles/view.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 function signedIn(event: Pick<RequestEvent, 'locals' | 'url'>) {
@@ -60,6 +65,8 @@ export const load: PageServerLoad = async (event) => {
 			avatarVersion: account.avatarVersion
 		},
 		limits: PROFILE_LIMITS,
+		handle: await handleView(account),
+		handleResult: takeFlash(user.sessionId),
 		sessions: sessions.map((s) => ({
 			id: s.id,
 			place: placeName(s.host),
@@ -71,7 +78,86 @@ export const load: PageServerLoad = async (event) => {
 	};
 };
 
+/** A community and name from the form, or a handle from the person's own server. */
+function targetFrom(form: FormData): Target | null {
+	const communityId = String(form.get('community') ?? '');
+	if (communityId) {
+		if (!/^[0-9a-f-]{36}$/i.test(communityId)) return null;
+		return { kind: 'community', communityId, label: String(form.get('label') ?? '').trim().toLowerCase().slice(0, 63) };
+	}
+	const name = String(form.get('name') ?? '').trim().toLowerCase().slice(0, 63);
+	const domain = String(form.get('domain') ?? '').trim().toLowerCase();
+	if (!name || !/^\.[a-z0-9.-]{3,200}$/.test(domain)) return null;
+	return { kind: 'service', handle: `${name}${domain}` };
+}
+
+/** Back to /account with the result shown once. */
+function done(sessionId: string, result: ChangeResult): never {
+	flash(sessionId, result);
+	redirect(303, '/account#handle');
+}
+
 export const actions: Actions = {
+	/**
+	 * Takes a name on a community's domain, or goes back to one from their own server. Checks what
+	 * it can first, then sends the person to their server to allow this one change; the change
+	 * itself happens when they come back (`handle/callback`). A server that will not grant the
+	 * permission gets the name reserved and the steps to finish in its own settings.
+	 */
+	changeHandle: async (event) => {
+		const user = signedIn(event);
+		const form = await event.request.formData();
+		const target = targetFrom(form);
+		if (!target) return fail(400, { action: 'handle' as const, error: 'Choose a name first.' });
+		const deps = changeDeps();
+		const checked = await precheck(deps, user.did, target);
+		if (!checked.ok) return fail(400, { action: 'handle' as const, error: checked.message, target });
+		if (checked.handle === user.handle) return fail(400, { action: 'handle' as const, error: `${checked.handle} is already your handle.`, target });
+
+		if (devAuthEnabled) done(user.sessionId, await changeHandle(deps, user.did, target, devPds()));
+
+		let url: URL;
+		try {
+			url = await startHandleAuthorization(await getHandleOAuth(), { did: user.did, sessionId: user.sessionId, target });
+		} catch (err) {
+			if (err instanceof NeedsPermission && target.kind === 'community') done(user.sessionId, await reserveForManualChange(deps, user.did, target));
+			if (err instanceof NeedsPermission) {
+				done(user.sessionId, { ok: false, problem: 'needs-permission', message: 'Your account server does not let other apps change your handle. Change it in its own settings.' });
+			}
+			console.warn('[handles] could not start the authorization:', err instanceof Error ? err.message.slice(0, 200) : 'unknown');
+			return fail(502, { action: 'handle' as const, error: 'We could not reach your account server. Nothing was changed. Try again in a minute.', target });
+		}
+		redirect(303, url.toString(), { external: true });
+	},
+
+	/** "Check it": after changing the handle in their own server's settings. */
+	checkHandle: async (event) => {
+		const user = signedIn(event);
+		const communityId = String((await event.request.formData()).get('community') ?? '');
+		if (!/^[0-9a-f-]{36}$/i.test(communityId)) return fail(400, { action: 'handle' as const, error: 'Choose a community.' });
+		let resolved: string | null;
+		try {
+			resolved = await resolveCurrentHandle(user.did);
+		} catch {
+			return fail(502, { action: 'handle' as const, error: 'We could not look up your handle just now. Try again in a minute.' });
+		}
+		done(user.sessionId, await confirmManualChange(changeDeps(), user.did, communityId, resolved));
+	},
+
+	/** Gives up a name reserved for them that they have not made their handle. */
+	releaseHandle: async (event) => {
+		const user = signedIn(event);
+		const communityId = String((await event.request.formData()).get('community') ?? '');
+		if (!/^[0-9a-f-]{36}$/i.test(communityId)) return fail(400, { action: 'handle' as const, error: 'Choose a community.' });
+		const service = communities();
+		const held = service.memberHandle(communityId, user.did);
+		if (held && held === user.handle) {
+			return fail(400, { action: 'handle' as const, error: `${held} is your handle. Change to another one first.` });
+		}
+		if (held) await service.removeMemberHandle(communityId, user.did);
+		return { action: 'handle' as const, released: held };
+	},
+
 	profile: async (event) => {
 		const user = signedIn(event);
 		const { values, errors } = parseProfile(await event.request.formData());

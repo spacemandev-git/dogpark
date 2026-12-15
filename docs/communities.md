@@ -143,6 +143,17 @@ serves `handleFor(host)` at `/.well-known/atproto-did`, and the PDS is asked to 
 member's handle (the account itself stays under `.pack.`). A handle resolves while its domain is
 verified; `turnOffHandles` deletes the handles under the domain.
 
+A member takes one at `/account` (`src/lib/server/handles/`). The name is reserved and checked over
+HTTPS first, so nobody ends up with a handle that does not resolve, and any refusal after that puts
+back what they had. Changing a handle needs its own permission, `identity:handle`, which sign-in
+never asks for: the person allows it once, for that one change, and its tokens are revoked right
+after. When their account server will not give that permission, the name stays reserved and the page
+says how to finish in that server's settings.
+
+Handles are for members. Someone out of the home group for 20 minutes loses theirs
+(`releaseFormerMembersHandles`, every 10 minutes), and `/account` then tells them that their handle
+stopped working and offers another.
+
 ## Limits
 
 `limits.ts` is the only place limits are written down. Every community has the same:

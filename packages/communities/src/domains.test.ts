@@ -155,6 +155,7 @@ describe('certificates', () => {
     dns.wildcards.set('paying.example.com', 'communities.dogpark.space');
     expect((await domains.setUpHandles(d.id)).ready).toBe(true);
     expect(domains.counts().wildcards).toBe(before.wildcards + 1);
+    await t.sql`INSERT INTO social_memberships (group_did, member_did) VALUES (${svc.byId(c)!.homeGroupDid!}, 'did:plc:member')`;
     expect(await svc.setMemberHandle(c, 'did:plc:member', 'Sam')).toBe('sam.paying.example.com');
     expect(svc.handleFor('SAM.paying.example.com')).toBe('did:plc:member');
 

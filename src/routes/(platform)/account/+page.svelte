@@ -1,12 +1,13 @@
 <!--
-  /account: who you are on Dog Park (the same in every community), where you are signed in, and
-  the ways out. Plain forms; the picture upload is enhanced to shrink large photos first.
+  /account: who you are on Dog Park (the same in every community), your handle, where you are
+  signed in, and the ways out. Plain forms; the picture upload is enhanced to shrink large photos first.
 -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import AvatarUploader from '#lib/components/member/AvatarUploader.svelte';
 	import Confirm from '#lib/components/admin/Confirm.svelte';
 	import CommunityMark from '#lib/platform/CommunityMark.svelte';
+	import HandleSection from './HandleSection.svelte';
 	import { fmtDateTime } from '#lib/components/admin/format.ts';
 	import { signOutForgettingPush } from '#lib/components/site/sign-out.ts';
 	import type { PageProps } from './$types';
@@ -35,6 +36,13 @@
 	{#if data.deleted}
 		<p class="alert ok" role="status">{data.deleted} is deleted. Its groups are still there for their members.</p>
 	{/if}
+
+	<HandleSection
+		view={data.handle}
+		result={data.handleResult}
+		error={form?.action === 'handle' && 'error' in form ? (form.error ?? null) : null}
+		released={form?.action === 'handle' && 'released' in form ? (form.released ?? null) : null}
+	/>
 
 	<section class="stack" aria-labelledby="made-heading">
 		<h2 id="made-heading">Communities you started</h2>
@@ -146,9 +154,10 @@
 		<Confirm label="Delete what Dog Park keeps about me" tone="danger" open={form?.action === 'delete'}>
 			<form method="POST" action="?/delete" class="stack">
 				<p>
-					This deletes your name, bio, picture and sessions from Dog Park and signs you out everywhere. Your
-					atproto account, and what you posted with it, stay on your account’s server; signing in again
-					starts afresh.
+					This deletes what Dog Park keeps about you: your name, bio, picture, sessions, notifications,
+					push devices and chat key backup, and signs you out everywhere. Without the backup, your old
+					encrypted chats can never be read on a new device. Your atproto account, and what you posted
+					with it, stay on your account’s server.
 				</p>
 				{#if form?.action === 'delete' && 'error' in form}<p class="alert danger" role="alert">{form.error}</p>{/if}
 				<label class="field">

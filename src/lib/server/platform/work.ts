@@ -8,6 +8,7 @@
  *   where domains must point is read again;
  * - housekeeping: expired site sessions and hand-off codes are deleted.
  * - stats: today's usage counts for the owner's dashboard (`stats.ts`), hourly.
+ * - member handles: those of people who left their community are given up (after 20 minutes out).
  *
  * One per process, kept on `globalThis` so a dev server's reload stops the old one before
  * starting another.
@@ -71,7 +72,9 @@ function jobs(): Job[] {
 	const list: Job[] = [
 		{ name: 'provisioning', everyMs: MINUTE, firstAfterMs: 15_000, run: sweepProvisioning },
 		{ name: 'housekeeping', everyMs: 60 * MINUTE, firstAfterMs: 2 * MINUTE, run: () => deleteExpired(sql) },
-		{ name: 'stats', everyMs: 60 * MINUTE, firstAfterMs: MINUTE, run: async () => recordStats(sql, (await communitiesReady()).all()) }
+		{ name: 'stats', everyMs: 60 * MINUTE, firstAfterMs: MINUTE, run: async () => recordStats(sql, (await communitiesReady()).all()) },
+		// A member handle is a member's: someone who left loses theirs after a grace period (`releaseFormerMembersHandles`).
+		{ name: 'member-handles', everyMs: 10 * MINUTE, firstAfterMs: 5 * MINUTE, run: async () => void (await communitiesReady()).releaseFormerMembersHandles() }
 	];
 	if (certificatesConfig) {
 		list.push(

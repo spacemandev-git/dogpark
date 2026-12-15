@@ -38,6 +38,7 @@ export type ErrorCode =
   | 'domain-not-verified'
   | 'limit'
   | 'domains-disabled'
+  | 'not-member'
   | 'conflict';
 
 /** A refusal the app turns into a message. `code` is stable; `message` is for logs. */
@@ -184,11 +185,29 @@ export interface CommunityService extends Communities {
   madeBy(did: Did): readonly Community[];
   /** Every community, for the directory (filter on `listed` and `status`). */
   all(): readonly Community[];
-  /** Gives a member `label.<domain>` under the community's verified domain, once handles are set up there. */
+  /**
+   * Gives a member `label.<domain>` under the community's verified domain, once handles are set up
+   * there. Replaces the one they had in this community. Refuses (`not-member`) anyone who is not a
+   * member of the home group, checked in the same transaction as the write.
+   */
   setMemberHandle(communityId: string, did: Did, label: string): Promise<string>;
   removeMemberHandle(communityId: string, did: Did): Promise<void>;
   /** The member handle a person has in this community, if any. */
   memberHandle(communityId: string, did: Did): string | null;
+  /** Every member handle a person holds, in any community. */
+  memberHandlesOf(did: Did): { communityId: string; handle: string }[];
+  /** The domain member handles go under in this community (`<label>.<host>`), or null when none is ready. */
+  memberHandleDomain(communityId: string): string | null;
+  /** Whether a person is a member of the community's home group, read now. */
+  isMember(communityId: string, did: Did): Promise<boolean>;
+  /** The communities whose home group a person is a member of, read now. */
+  communitiesOf(did: Did): Promise<string[]>;
+  /**
+   * Gives up the member handles of people no longer in the community, once they have been out of
+   * it for `graceMs` (two sweeps at least). A community whose home group has no membership rows at
+   * all is skipped: that is an index still loading, not everyone leaving. Answers the handles let go.
+   */
+  releaseFormerMembersHandles(graceMs?: number): Promise<string[]>;
   /**
    * A person deleted their account here: forgets what this package keeps of theirs (the outside
    * groups they added to any community's app, and their member handles). Communities they made
@@ -225,6 +244,8 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
   const moved = (communityId: string) => {
     for (const tell of listeners) tell({ communityId });
   };
+  /** Member handles whose holder was found out of the community, and since when (`releaseFormerMembersHandles`). */
+  const formerSince = new Map<string, number>();
   let refreshStarted = 0;
   let refreshApplied = 0;
 
@@ -412,6 +433,12 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
          AND NOT (m.role_ids && ARRAY(SELECT r.role_id FROM social_roles r WHERE r.group_did = ${homeGroupDid} AND r.is_bot))
     `;
     return r!.n as number;
+  }
+
+  async function memberIn(q: Sql | Tx, homeGroupDid: string | null, did: Did): Promise<boolean> {
+    if (!homeGroupDid) return false;
+    const [r] = await q`SELECT 1 AS one FROM social_memberships WHERE group_did = ${homeGroupDid} AND member_did = ${did}`;
+    return Boolean(r);
   }
 
   async function countStorage(q: Sql | Tx, groups: readonly Did[]): Promise<number> {
@@ -824,7 +851,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     },
 
     async setMemberHandle(cid, did, rawLabel) {
-      require(cid);
+      const row = require(cid);
       const label = rawLabel.trim().toLowerCase();
       if (handleLabelProblem(label)) throw new CommunityError('invalid', 'That name cannot be a handle.');
       const domain = servedDomains(cid).find((d) => d.isPrimary && d.handlesReady);
@@ -833,6 +860,9 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       const ok = checkDomain(handle, ownDomains());
       if (!ok.ok) throw new CommunityError('invalid', 'That name cannot be a handle.');
       await write(async (tx) => {
+        if (!(await memberIn(tx, row.homeGroupDid, did))) {
+          throw new CommunityError('not-member', 'Only members of the community can take a handle on its domain.');
+        }
         await tx`DELETE FROM community_handles WHERE community_id = ${cid} AND member_did = ${did}`;
         const [r] = await tx`
           INSERT INTO community_handles (handle, community_id, member_did, created_at)
@@ -851,6 +881,60 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     memberHandle(cid, did) {
       for (const [handle, h] of snap.handles) if (h.communityId === cid && h.did === did) return handle;
       return null;
+    },
+
+    memberHandlesOf(did) {
+      const out: { communityId: string; handle: string }[] = [];
+      for (const [handle, h] of snap.handles) if (h.did === did) out.push({ communityId: h.communityId, handle });
+      return out;
+    },
+
+    memberHandleDomain(cid) {
+      if (!snap.rows.get(cid)) return null;
+      return servedDomains(cid).find((d) => d.isPrimary && d.handlesReady)?.host ?? null;
+    },
+
+    async isMember(cid, did) {
+      return memberIn(db, require(cid).homeGroupDid, did);
+    },
+
+    async communitiesOf(did) {
+      const rows = await db`
+        SELECT c.id FROM communities c
+          JOIN social_memberships m ON m.group_did = c.home_group_did AND m.member_did = ${did}
+      `;
+      return rows.map((r) => r.id as string);
+    },
+
+    async releaseFormerMembersHandles(graceMs = 20 * 60_000) {
+      const rows = await db`
+        SELECT h.handle, h.community_id, h.member_did FROM community_handles h
+          JOIN communities c ON c.id = h.community_id
+         WHERE c.home_group_did IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM social_memberships m WHERE m.group_did = c.home_group_did AND m.member_did = h.member_did)
+           AND EXISTS (SELECT 1 FROM social_memberships m WHERE m.group_did = c.home_group_did)
+      `;
+      const t = now();
+      const outNow = new Set(rows.map((r) => r.handle as string));
+      for (const handle of formerSince.keys()) if (!outNow.has(handle)) formerSince.delete(handle);
+      const due: { handle: string; cid: string; did: string }[] = [];
+      for (const r of rows) {
+        const since = formerSince.get(r.handle as string);
+        if (since === undefined) formerSince.set(r.handle as string, t);
+        else if (t - since >= graceMs) due.push({ handle: r.handle as string, cid: r.communityId as string, did: r.memberDid as string });
+      }
+      if (!due.length) return [];
+      await write(async (tx) => {
+        for (const d of due) {
+          // Checked again in the transaction: they may have come back since the read above.
+          const [cr] = await tx`SELECT home_group_did FROM communities WHERE id = ${d.cid}`;
+          if (cr && (await memberIn(tx, cr.homeGroupDid as string | null, d.did))) continue;
+          await tx`DELETE FROM community_handles WHERE handle = ${d.handle} AND member_did = ${d.did}`;
+        }
+      });
+      for (const d of due) formerSince.delete(d.handle);
+      if (due.length) log('communities: member handles of people who left were let go', { count: due.length });
+      return due.map((d) => d.handle);
     },
 
     async forgetPerson(did) {

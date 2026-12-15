@@ -25,6 +25,8 @@ import { buildAtprotoLoopbackClientMetadata, type OAuthClientMetadataInput } fro
 import { SOCIAL_SCOPE } from '@dogpark/shared';
 
 export const CALLBACK_PATH = '/auth/callback';
+/** Where a handle change comes back (`handles/authorize.ts`): its own path, so sign-in's callback never sees one. */
+export const HANDLE_CALLBACK_PATH = '/account/handle/callback';
 export const CLIENT_METADATA_PATH = '/oauth/client-metadata.json';
 export const JWKS_PATH = '/oauth/jwks.json';
 
@@ -36,8 +38,19 @@ export const SCOPE_OWN_PDS = 'atproto account:email?action=manage';
  * after the granular scope was refused, and never at our own PDS.
  */
 export const SCOPE_SIGN_IN_FALLBACK = 'atproto transition:email';
-/** Every scope a request may name must be declared in the metadata. */
-export const SCOPE_DECLARED = 'atproto account:email account:email?action=manage transition:email';
+/**
+ * Changing a handle (`com.atproto.identity.updateHandle`): the reference PDS checks
+ * `permissions.assertIdentity({ attr: 'handle' })`, and the permission spec says identity
+ * permissions are asked for directly, never inside a permission set, and are not part of
+ * `transition:generic`. Asked for only by the separate authorization a person starts on /account
+ * to change their handle, never at sign-in (`handles/authorize.ts`).
+ */
+export const SCOPE_CHANGE_HANDLE = 'atproto identity:handle';
+/**
+ * Every scope a request may name must be declared in the metadata. Declaring one asks for nothing:
+ * a consent screen shows only what one request names.
+ */
+export const SCOPE_DECLARED = 'atproto account:email account:email?action=manage transition:email identity:handle';
 
 /** The first rung with the social space on: the sign-in scope and the social permissions. */
 export const SCOPE_SIGN_IN_SOCIAL = `${SCOPE_SIGN_IN} ${SOCIAL_SCOPE}`;
@@ -103,14 +116,14 @@ export function clientMetadataFor(publicUrl: string, options: { social?: boolean
 	if (clientModeFor(base) === 'loopback') {
 		return buildAtprotoLoopbackClientMetadata({
 			scope,
-			redirect_uris: [`${loopbackOrigin(base)}${CALLBACK_PATH}`]
+			redirect_uris: [`${loopbackOrigin(base)}${CALLBACK_PATH}`, `${loopbackOrigin(base)}${HANDLE_CALLBACK_PATH}`]
 		});
 	}
 	return {
 		client_id: `${base}${CLIENT_METADATA_PATH}`,
 		client_name: 'Dog Park',
 		client_uri: base,
-		redirect_uris: [`${base}${CALLBACK_PATH}`],
+		redirect_uris: [`${base}${CALLBACK_PATH}`, `${base}${HANDLE_CALLBACK_PATH}`],
 		grant_types: ['authorization_code', 'refresh_token'],
 		response_types: ['code'],
 		scope,

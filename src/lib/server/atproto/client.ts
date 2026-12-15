@@ -12,7 +12,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { JoseKey } from '@atproto/jwk-jose';
-import { OAuthClient } from '@atproto/oauth-client';
+import { OAuthClient, type SessionStore } from '@atproto/oauth-client';
 import type postgres from 'postgres';
 import { parseClientKeys } from './keys.ts';
 import { clientMetadataFor, clientModeFor, type ClientMode } from './metadata.ts';
@@ -33,6 +33,12 @@ export interface OAuthSettings {
 	social?: boolean;
 	/** Per-call limits for hosts outside our configuration; `safe-fetch`'s defaults when absent. */
 	fetchBudget?: { timeoutMs: number; maxBytes: number };
+	/**
+	 * For a client whose sessions must not be sign-in's (the handle change, `handles/authorize.ts`):
+	 * where its sessions live instead, and a prefix on its pending states' keys, so sign-in's client
+	 * cannot find them.
+	 */
+	separate?: { sessionStore: SessionStore; statePrefix: string };
 }
 
 /** What the social space's client allows a person's PDS per call: what Dog Park's XRPC allowed. */
@@ -43,7 +49,7 @@ export interface AppOAuth {
 	mode: ClientMode;
 	stateStore: ReturnType<typeof createStateStore>;
 	/** The stored OAuth sessions, read without refreshing (`identity/access.ts` reads granted scopes). */
-	sessionStore: ReturnType<typeof createSessionStore>;
+	sessionStore: SessionStore;
 	pdsUrl: string;
 	/** Whether `.test` handles may be typed in (the local network hands them out). */
 	allowTestHandles: boolean;
@@ -56,7 +62,7 @@ export async function createAppOAuth(sql: postgres.Sql, settings: OAuthSettings)
 	}
 	const keys = mode === 'confidential' ? await requireKeys(settings.privateJwk) : null;
 	const sealer = createSealer(settings.appSecret);
-	const stateStore = createStateStore(sql, sealer);
+	const stateStore = createStateStore(sql, sealer, settings.separate?.statePrefix);
 
 	// http to a PDS or authorization server only for a local development network.
 	const allowHttp = !settings.production && settings.plcUrl.startsWith('http:');
@@ -64,7 +70,7 @@ export async function createAppOAuth(sql: postgres.Sql, settings: OAuthSettings)
 		trustedHosts: [settings.pdsUrl, settings.plcUrl].map((url) => new URL(url).host),
 		...(settings.fetchBudget ?? {})
 	});
-	const sessionStore = createSessionStore(sql, sealer);
+	const sessionStore = settings.separate?.sessionStore ?? createSessionStore(sql, sealer);
 
 	const client = new OAuthClient({
 		responseMode: 'query',

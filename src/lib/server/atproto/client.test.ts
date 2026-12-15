@@ -38,11 +38,14 @@ test('https is a confidential client with a key; http on localhost a loopback on
 	const https = await createAppOAuth(t.sql, { ...base, publicUrl: 'https://dogpark.space', privateJwk: JSON.stringify(privateJwk('k')), production: true });
 	expect(https.client.clientMetadata).toMatchObject({
 		client_id: 'https://dogpark.space/oauth/client-metadata.json',
-		redirect_uris: ['https://dogpark.space/auth/callback'],
+		redirect_uris: ['https://dogpark.space/auth/callback', 'https://dogpark.space/account/handle/callback'],
 		token_endpoint_auth_method: 'private_key_jwt',
 		dpop_bound_access_tokens: true
 	});
-	expect(clientMetadataFor('http://localhost:5173').redirect_uris).toEqual(['http://127.0.0.1:5173/auth/callback']);
+	expect(clientMetadataFor('http://localhost:5173').redirect_uris).toEqual([
+		'http://127.0.0.1:5173/auth/callback',
+		'http://127.0.0.1:5173/account/handle/callback'
+	]);
 
 	await expect(createAppOAuth(t.sql, { ...base, publicUrl: 'https://dogpark.space', privateJwk: '', production: true })).rejects.toThrow(/OAUTH_PRIVATE_JWK/);
 	await expect(createAppOAuth(t.sql, { ...base, publicUrl: 'http://localhost:5173', privateJwk: '', production: true })).rejects.toThrow(/https PUBLIC_URL/);
