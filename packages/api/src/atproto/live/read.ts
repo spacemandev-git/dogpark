@@ -38,9 +38,14 @@ function schemaFor(ref: SpaceRef) {
   return schema;
 }
 
+/** The most the group host lists of a writer log at once. */
+const WRITERS_PAGE = 1000;
+
 export interface SpaceReading {
   /** Every record in the space, across writers. */
   records(space: SpaceRef): AsyncIterable<SpaceRecord>;
+  /** The space's revision after `since`; see `Gateway.spaceRevision`. */
+  revision(space: SpaceRef, since: string | null): Promise<string | null>;
   /** Asks for a fresh credential that registers `notify` with the space's authority. */
   watch(space: SpaceRef, notify: NotifyRegistrationProvider): Promise<void>;
 }
@@ -71,6 +76,27 @@ export function createSpaceReading(service: ActorAgent, plcUrl: string, allowHtt
       } catch (e) {
         // A space never made, or deleted, holds no records.
         if (isXrpcError(e, 'SpaceNotFound', 'SpaceDeleted')) return;
+        throw e;
+      }
+    },
+    async revision(space, since) {
+      const reader = SpaceReader.openSpace(schemaFor(space), spaceUri(space) as SpaceRefString, { credentialProvider: credentials, didResolver, fetch: outward });
+      // The writer log is in space-revision order, so the last entry listed is the newest; with
+      // `since`, an unchanged space lists nothing.
+      let cursor = since ?? undefined;
+      let rev = since ?? '';
+      try {
+        for (let page = 0; page < 1000; page++) {
+          const { body } = await reader.listWriters({ cursor, limit: WRITERS_PAGE });
+          const last = body.repos.at(-1) as { spaceRev?: unknown } | undefined;
+          if (!last || typeof last.spaceRev !== 'string') return rev;
+          rev = last.spaceRev;
+          if (body.repos.length < WRITERS_PAGE || !body.cursor || body.cursor === cursor) return rev;
+          cursor = body.cursor;
+        }
+        return rev;
+      } catch (e) {
+        if (isXrpcError(e, 'SpaceNotFound', 'SpaceDeleted')) return null;
         throw e;
       }
     },

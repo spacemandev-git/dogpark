@@ -7,7 +7,7 @@
  * counts from the index.
  */
 
-import type { Communities, Community, CommunityDirectory, CommunityLimits, LimitCheck, LimitName, PlanLimits, Usage } from '@dogpark/communities';
+import type { Communities, Community, CommunityDirectory, CommunityLimits, LimitCheck, LimitName, Limits, Usage } from '@dogpark/communities';
 
 export interface DirectoryChange {
   communityId: string;
@@ -17,8 +17,8 @@ export interface DirectoryChange {
 
 export interface FakeCommunities extends CommunityDirectory, Pick<Communities, 'siteFor' | 'bySlug'> {
   limits: CommunityLimits & {
-    /** Sets one community's plan limits; what is left out keeps the default (no limit). */
-    set(communityId: string, limits: Partial<PlanLimits>): void;
+    /** Sets one community's limits; what is left out keeps the default (no limit). */
+    set(communityId: string, limits: Partial<Limits>): void;
   };
   /** Adds a community. Its origin is `http://<slug>.test`. */
   add(input: { id: string; name?: string; slug?: string; homeGroupDid?: string | null; accent?: string; origin?: string }): Community;
@@ -29,7 +29,7 @@ export interface FakeCommunities extends CommunityDirectory, Pick<Communities, '
   onChange(listener: (change: DirectoryChange) => void): () => void;
 }
 
-const UNLIMITED: PlanLimits = { members: null, groups: null, storageBytes: null, uploadBytes: 100 * 1024 * 1024, customDomains: 0 };
+const UNLIMITED: Limits = { members: null, groups: null, storageBytes: null, uploadBytes: 100 * 1024 * 1024, customDomains: 0 };
 
 export function createFakeCommunities(options: { usage?: (communityId: string, home: string | null, groups: readonly string[]) => Usage | Promise<Usage> } = {}): FakeCommunities {
   const communities = new Map<string, Community>();
@@ -40,7 +40,7 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
   const groups = new Map<string, string[]>();
   /** `${communityId}\0${did}` -> groups added */
   const added = new Map<string, string[]>();
-  const plans = new Map<string, Partial<PlanLimits>>();
+  const limitsSet = new Map<string, Partial<Limits>>();
   const listeners = new Set<(change: DirectoryChange) => void>();
 
   const emit = (change: DirectoryChange) => {
@@ -67,7 +67,7 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
     );
   };
 
-  const of = (id: string): PlanLimits => ({ ...UNLIMITED, ...plans.get(id) });
+  const of = (id: string): Limits => ({ ...UNLIMITED, ...limitsSet.get(id) });
   const usage = async (id: string): Promise<Usage> => {
     if (options.usage) return options.usage(id, communities.get(id)?.homeGroupDid ?? null, groupsOf(id));
     const home = communities.get(id)?.homeGroupDid;
@@ -149,7 +149,7 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
         return used + adding <= limit ? { ok: true } : { ok: false, name, limit, used };
       },
       set(id, limits) {
-        plans.set(id, { ...plans.get(id), ...limits });
+        limitsSet.set(id, { ...limitsSet.get(id), ...limits });
       },
     },
 
@@ -161,7 +161,6 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
         name: input.name ?? input.id,
         description: '',
         status: 'active',
-        plan: 'free',
         homeGroupDid: input.homeGroupDid ?? null,
         listed: true,
         brand: { accent: input.accent ?? '#88aaff', iconVersion: 0 },

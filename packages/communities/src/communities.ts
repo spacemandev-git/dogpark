@@ -1,9 +1,9 @@
 /**
- * The communities service: every community, host, group link and plan held in memory for the
+ * The communities service: every community, host and group link held in memory for the
  * synchronous reads in `types.ts`, and the writes that change them. Each write is one transaction;
  * after it commits the memory is reloaded from the database, so what was read back is what was
- * stored. Provisioning, domains and billing build on this (`provisioning.ts`, `domains.ts`,
- * `billing.ts`) through `CommunityService.core`.
+ * stored. Provisioning and domains build on this (`provisioning.ts`, `domains.ts`) through
+ * `CommunityService.core`.
  *
  * The client must be made with `transform: postgres.camel`, as the app's `createSql` does.
  */
@@ -11,18 +11,7 @@
 import type postgres from 'postgres';
 import { randomBytes } from 'node:crypto';
 import { checkDomain, handleLabelProblem, normalizeHost, slugProblem } from './names.ts';
-import {
-  FREE_COMMUNITIES_PER_PERSON,
-  WARNING_RATIO,
-  isPlanId,
-  limitsFor,
-  parseOverrides,
-  planOf,
-  PLANS,
-  type LimitOverrides,
-  type Plan,
-  type PlanId
-} from './plans.ts';
+import { COMMUNITIES_PER_PERSON, DELETED_COUNTS_FOR_MS, WARNING_RATIO, limitsFor, parseOverrides, type LimitOverrides } from './limits.ts';
 import type {
   Communities,
   Community,
@@ -30,19 +19,13 @@ import type {
   Did,
   LimitCheck,
   LimitName,
-  PlanLimits,
+  Limits,
   Site,
   Usage
 } from './types.ts';
 
 export type Sql = postgres.Sql;
 export type Tx = postgres.TransactionSql;
-
-const DAY = 24 * 60 * 60 * 1000;
-/** A past-due community keeps everything working for this long. */
-export const PAST_DUE_GRACE_MS = 14 * DAY;
-/** Member handles under a domain keep resolving this long after the plan that allowed them ends. */
-export const HANDLE_LAPSE_MS = 90 * DAY;
 
 export type ErrorCode =
   | 'slug-invalid'
@@ -54,9 +37,7 @@ export type ErrorCode =
   | 'domain-taken'
   | 'domain-not-verified'
   | 'limit'
-  | 'billing-disabled'
-  | 'already-subscribed'
-  | 'resubscribe-after'
+  | 'domains-disabled'
   | 'conflict';
 
 /** A refusal the app turns into a message. `code` is stable; `message` is for logs. */
@@ -81,8 +62,11 @@ export interface CommunitiesOptions {
   platformOrigin: string;
   now?: () => number;
   log?: Log;
-  /** The plan new communities start on: `selfhost` for a single-community install. */
-  defaultPlan?: PlanId;
+  /**
+   * A single-community install on its own server (`SELF_HOSTED=1`): no limits, and site admins
+   * may make as many communities as they like.
+   */
+  selfHosted?: boolean;
 }
 
 // --- Rows as held in memory ------------------------------------------------------------------
@@ -100,10 +84,7 @@ export interface CommunityRow {
   provisionKey: string;
   provisionError: string;
   homeGroupDid: string | null;
-  plan: string;
   limitOverrides: LimitOverrides;
-  needsPaidPlan: boolean;
-  handlesLapsedAt: number | null;
   createdBy: string;
   createdAt: number;
 }
@@ -118,24 +99,13 @@ export interface DomainRow {
   certStatus: 'none' | 'pending' | 'issued' | 'failed';
   certDetail: string;
   handlesReady: boolean;
+  /** An admin turned member handles on, so the wildcard certificate is (to be) requested. */
+  wildcardRequested: boolean;
   misses: number;
   failingSince: number | null;
   lastCheckedAt: number | null;
   verifiedAt: number | null;
   createdAt: number;
-}
-
-export type BillingState = 'none' | 'active' | 'past_due' | 'cancelling' | 'cancelled';
-
-export interface BillingRow {
-  communityId: string;
-  customerId: string | null;
-  subscriptionId: string | null;
-  state: BillingState;
-  billingInterval: string | null;
-  periodEnd: number | null;
-  pastDueSince: number | null;
-  lastEventAt: number;
 }
 
 interface Snapshot {
@@ -145,7 +115,6 @@ interface Snapshot {
   verifiedHosts: Map<string, DomainRow>;
   groups: Map<string, Did[]>;
   groupOwner: Map<Did, string>;
-  billing: Map<string, BillingRow>;
   handles: Map<string, { communityId: string; did: Did }>;
 }
 
@@ -161,9 +130,7 @@ export interface Core {
   refresh(): Promise<void>;
   row(id: string): CommunityRow | null;
   domains(id: string): readonly DomainRow[];
-  billing(id: string): BillingRow | null;
-  /** The plan whose features apply now (a lapsed grace period counts as free). */
-  effectivePlan(id: string): Plan;
+  limitsOf(id: string): Limits;
   subdomainHost(slug: string): string;
   originFor(host: string): string;
   /** Hosts nobody may claim as a custom domain. */
@@ -185,12 +152,17 @@ export interface CreateInput {
   accent: string;
   listed?: boolean;
   createdBy: Did;
+  /**
+   * The maker is a site admin. On a self-hosted install they are not held to the number of
+   * communities one person may make.
+   */
+  bySiteAdmin?: boolean;
 }
 
 export interface CommunityService extends Communities {
   core: Core;
   /** Makes a community in `provisioning`. Then run the provisioner (`provisioning.ts`). */
-  create(input: CreateInput): Promise<{ community: Community; needsPaidPlan: boolean }>;
+  create(input: CreateInput): Promise<{ community: Community }>;
   /** Whether a slug is free to take, for the form as someone types. */
   slugAvailable(slug: string): Promise<{ ok: true } | { ok: false; reason: 'invalid' | 'reserved' | 'taken' }>;
   updateDetails(id: string, input: { name?: string; description?: string; accent?: string; listed?: boolean }): Promise<Community>;
@@ -201,22 +173,28 @@ export interface CommunityService extends Communities {
   restore(id: string): Promise<Community>;
   /** Removes a community. Its slug stays taken forever. */
   remove(id: string): Promise<void>;
-  /** A site admin sets the plan by hand (always, and the only way when billing is not configured). */
-  setPlan(id: string, plan: PlanId): Promise<Community>;
   setLimitOverrides(id: string, overrides: unknown): Promise<void>;
-  /** A site admin lets one person make `extraFree` more free communities. */
-  setAllowance(did: Did, extraFree: number): Promise<void>;
+  /** How many communities one person may make: `COMMUNITIES_PER_PERSON` plus what a site admin allowed. */
+  allowanceOf(did: Did): Promise<{ extra: number; total: number; made: number }>;
+  /** A site admin lets one person make `extra` more communities than everyone may. */
+  setAllowance(did: Did, extra: number): Promise<void>;
   /** A group of this community is moving away (never limited). The home group cannot. */
   releaseGroup(communityId: string, groupDid: Did): Promise<void>;
   /** The communities a person made, for the platform's account page. */
   madeBy(did: Did): readonly Community[];
   /** Every community, for the directory (filter on `listed` and `status`). */
   all(): readonly Community[];
-  /** Gives a member `label.<domain>` under the community's verified domain. Plus only. */
+  /** Gives a member `label.<domain>` under the community's verified domain, once handles are set up there. */
   setMemberHandle(communityId: string, did: Did, label: string): Promise<string>;
   removeMemberHandle(communityId: string, did: Did): Promise<void>;
   /** The member handle a person has in this community, if any. */
   memberHandle(communityId: string, did: Did): string | null;
+  /**
+   * A person deleted their account here: forgets what this package keeps of theirs (the outside
+   * groups they added to any community's app, and their member handles). Communities they made
+   * stay: they are their members' too.
+   */
+  forgetPerson(did: Did): Promise<void>;
   /**
    * `check` inside the caller's transaction, holding a lock on this community's count until it
    * commits. Use it where two requests could both take the last place (joins, uploads): call it,
@@ -237,12 +215,12 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
   const log: Log = options.log ?? (() => {});
   const platformHost = options.platformHost.toLowerCase();
   const origin = new URL(options.platformOrigin);
-  const defaultPlan = options.defaultPlan ?? 'free';
+  const selfHosted = options.selfHosted ?? false;
 
   let snap: Snapshot = emptySnapshot();
   const added = new Map<string, Set<Did>>(); // `${cid}\n${did}` -> groups
   const addedIn = new Map<string, Set<string>>(); // `${groupDid}\n${did}` -> communities
-  let built = new Map<string, { community: Community; validUntil: number }>();
+  let built = new Map<string, Community>();
   const listeners = new Set<(change: { communityId: string }) => void>();
   const moved = (communityId: string) => {
     for (const tell of listeners) tell({ communityId });
@@ -258,18 +236,16 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       verifiedHosts: new Map(),
       groups: new Map(),
       groupOwner: new Map(),
-      billing: new Map(),
       handles: new Map()
     };
   }
 
   async function load(): Promise<Snapshot> {
     const s = emptySnapshot();
-    const [rows, domains, groups, billing, handles] = await Promise.all([
+    const [rows, domains, groups, handles] = await Promise.all([
       db`SELECT * FROM communities`,
       db`SELECT * FROM community_domains ORDER BY created_at, id`,
       db`SELECT group_did, community_id, is_home FROM community_groups ORDER BY is_home DESC, claimed_at, group_did`,
-      db`SELECT * FROM community_billing`,
       db`SELECT handle, community_id, member_did FROM community_handles`
     ]);
     for (const r of rows) {
@@ -286,10 +262,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         provisionKey: r.provisionKey,
         provisionError: r.provisionError,
         homeGroupDid: r.homeGroupDid,
-        plan: r.plan,
         limitOverrides: safeOverrides(r.limitOverrides),
-        needsPaidPlan: r.needsPaidPlan,
-        handlesLapsedAt: ms(r.handlesLapsedAt),
         createdBy: r.createdBy,
         createdAt: r.createdAt.getTime()
       };
@@ -307,6 +280,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         certStatus: d.certStatus,
         certDetail: d.certDetail,
         handlesReady: d.handlesReady,
+        wildcardRequested: d.wildcardRequested,
         misses: d.misses,
         failingSince: ms(d.failingSince),
         lastCheckedAt: ms(d.lastCheckedAt),
@@ -319,18 +293,6 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     for (const g of groups) {
       push(s.groups, g.communityId, g.groupDid);
       s.groupOwner.set(g.groupDid, g.communityId);
-    }
-    for (const b of billing) {
-      s.billing.set(b.communityId, {
-        communityId: b.communityId,
-        customerId: b.customerId,
-        subscriptionId: b.subscriptionId,
-        state: b.state,
-        billingInterval: b.billingInterval,
-        periodEnd: ms(b.periodEnd),
-        pastDueSince: ms(b.pastDueSince),
-        lastEventAt: Number(b.lastEventAt)
-      });
     }
     for (const h of handles) s.handles.set(h.handle, { communityId: h.communityId, did: h.memberDid });
     return s;
@@ -373,45 +335,10 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     }
   }
 
-  // --- Plans, hosts and the Community object -------------------------------------------------
+  // --- Hosts and the Community object -------------------------------------------------------
 
-  /**
-   * When a paid plan stops applying on its own, without another event: the end of a cancelled
-   * subscription's paid period, or the end of a failed renewal's grace. Null while it runs on.
-   */
-  function paidFeaturesEnd(id: string): number | null {
-    const b = snap.billing.get(id);
-    if (b?.state === 'past_due' && b.pastDueSince !== null) return b.pastDueSince + PAST_DUE_GRACE_MS;
-    if (b?.state === 'cancelling') return b.periodEnd ?? 0;
-    return null;
-  }
-
-  function effectivePlan(id: string): Plan {
-    const row = snap.rows.get(id);
-    if (!row) return PLANS.free;
-    const plan = planOf(row.plan);
-    const end = paidFeaturesEnd(id);
-    if (plan.id === 'plus' && end !== null && now() >= end) return PLANS.free;
-    return plan;
-  }
-
-  /** When the community's effective plan or hosts may next change with time alone. */
-  function nextBoundary(id: string): number {
-    const b = snap.billing.get(id);
-    const row = snap.rows.get(id);
-    const times: number[] = [];
-    const end = paidFeaturesEnd(id);
-    if (end !== null) times.push(end);
-    if (b?.state === 'cancelling' && b.periodEnd !== null) times.push(b.periodEnd + HANDLE_LAPSE_MS);
-    if (row?.handlesLapsedAt) times.push(row.handlesLapsedAt + HANDLE_LAPSE_MS);
-    const t = now();
-    const future = times.filter((x) => x > t);
-    return future.length ? Math.min(...future) : Number.POSITIVE_INFINITY;
-  }
-
-  function limitsOf(id: string): PlanLimits {
-    const row = snap.rows.get(id);
-    return limitsFor(effectivePlan(id), row?.limitOverrides ?? {});
+  function limitsOf(id: string): Limits {
+    return limitsFor(snap.rows.get(id)?.limitOverrides ?? {}, selfHosted);
   }
 
   function subdomainHost(slug: string): string {
@@ -422,17 +349,19 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     return `${origin.protocol}//${host}${origin.port ? `:${origin.port}` : ''}`;
   }
 
-  /** The verified domains this community's plan lets it serve, the primary first. */
+  /**
+   * The verified domains this community answers at, the primary first. All of them: a lower
+   * domain limit stops a new one, never one that works (CLAUDE.md, "Limits").
+   */
   function servedDomains(id: string): DomainRow[] {
-    const allowed = limitsOf(id).customDomains;
     const verified = (snap.domains.get(id) ?? []).filter((d) => d.status === 'verified');
     verified.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || (a.verifiedAt ?? 0) - (b.verifiedAt ?? 0));
-    return verified.slice(0, Math.max(0, allowed));
+    return verified;
   }
 
   function community(id: string): Community | null {
     const cached = built.get(id);
-    if (cached && now() < cached.validUntil) return cached.community;
+    if (cached) return cached;
     const row = snap.rows.get(id);
     if (!row) return null;
     const sub = subdomainHost(row.slug);
@@ -444,7 +373,6 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       name: row.name,
       description: row.description,
       status: row.status,
-      plan: row.plan,
       homeGroupDid: row.homeGroupDid,
       listed: row.listed,
       brand: Object.freeze({ accent: row.accent, iconVersion: row.iconVersion }),
@@ -453,7 +381,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       createdBy: row.createdBy,
       createdAt: row.createdAt
     });
-    built.set(id, { community: c, validUntil: nextBoundary(id) });
+    built.set(id, c);
     return c;
   }
 
@@ -565,8 +493,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       refresh,
       row: (id) => snap.rows.get(id) ?? null,
       domains: (id) => snap.domains.get(id) ?? [],
-      billing: (id) => snap.billing.get(id) ?? null,
-      effectivePlan,
+      limitsOf,
       subdomainHost,
       originFor,
       ownDomains,
@@ -587,9 +514,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       const d = snap.verifiedHosts.get(host);
       if (!d) return { kind: 'unknown' };
       const c = community(d.communityId);
-      if (!c) return { kind: 'unknown' };
-      if (!c.hosts.includes(host)) return { kind: 'community', community: c, redirectTo: originFor(subdomainHost(c.slug)) };
-      return { kind: 'community', community: c };
+      return c ? { kind: 'community', community: c } : { kind: 'unknown' };
     },
 
     bySlug(slug) {
@@ -694,11 +619,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       if (!row || row.status === 'suspended') return null;
       const parent = host.slice(host.indexOf('.') + 1);
       const domain = (snap.domains.get(h.communityId) ?? []).find((d) => d.host === parent && d.status === 'verified');
-      if (!domain) return null;
-      if (effectivePlan(row.id).memberHandles) return h.did;
-      // The plan ended: they keep working for a while so people can move to another handle.
-      const lapsed = row.handlesLapsedAt ?? graceEnd(row.id);
-      return lapsed !== null && now() < lapsed + HANDLE_LAPSE_MS ? h.did : null;
+      return domain ? h.did : null;
     },
 
     limits: {
@@ -751,33 +672,33 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       }
       const at = new Date(now());
       const result = await write(async (tx) => {
-        // One person making two at once must not get two free ones.
+        // One person making two at once must not get past the number they may make.
         await lock(tx, `community-create:${input.createdBy}`);
         const [taken] = await tx`
-          INSERT INTO community_slugs (slug, community_id, taken_at)
-          VALUES (${slug}, gen_random_uuid(), ${at})
+          INSERT INTO community_slugs (slug, community_id, taken_by, taken_at)
+          VALUES (${slug}, gen_random_uuid(), ${input.createdBy}, ${at})
           ON CONFLICT (slug) DO NOTHING
           RETURNING community_id
         `;
         if (!taken) throw new CommunityError('slug-taken', 'That address is taken.');
-        let needsPaidPlan = false;
-        if (defaultPlan === 'free') {
-          const [{ n }] = (await tx`
-            SELECT count(*)::int AS n FROM communities WHERE created_by = ${input.createdBy} AND NOT needs_paid_plan
-          `) as unknown as [{ n: number }];
-          const [allow] = await tx`SELECT extra_free FROM community_allowances WHERE did = ${input.createdBy}`;
-          needsPaidPlan = n >= FREE_COMMUNITIES_PER_PERSON + ((allow?.extraFree as number | undefined) ?? 0);
+        if (!(selfHosted && input.bySiteAdmin)) {
+          // The address just taken is one of them.
+          const made = (await countMade(tx, input.createdBy)) - 1;
+          const allowed = COMMUNITIES_PER_PERSON + (await extraFor(tx, input.createdBy));
+          if (made >= allowed) {
+            throw new CommunityError('limit', `One person can make ${allowed} communities.`, { name: 'communities', limit: allowed, used: made });
+          }
         }
         await tx`
-          INSERT INTO communities (id, slug, name, description, accent, listed, plan, provision_key,
-                                   needs_paid_plan, created_by, created_at, updated_at)
+          INSERT INTO communities (id, slug, name, description, accent, listed, provision_key,
+                                   created_by, created_at, updated_at)
           VALUES (${taken.communityId}, ${slug}, ${name}, ${description}, ${accent}, ${input.listed ?? false},
-                  ${defaultPlan}, ${randomBytes(16).toString('hex')}, ${needsPaidPlan}, ${input.createdBy}, ${at}, ${at})
+                  ${randomBytes(16).toString('hex')}, ${input.createdBy}, ${at}, ${at})
         `;
-        return { id: taken.communityId as string, needsPaidPlan };
+        return taken.communityId as string;
       });
-      log('communities: created', { id: result.id, slug });
-      return { community: community(result.id)!, needsPaidPlan: result.needsPaidPlan };
+      log('communities: created', { id: result, slug });
+      return { community: community(result)! };
     },
 
     async updateDetails(id, input) {
@@ -862,15 +783,11 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     },
 
     async remove(id) {
+      // Certificates are paid for until given up, and only `Domains.remove` gives them up.
+      const held = (snap.domains.get(id) ?? []).filter((d) => d.certStatus !== 'none' || d.wildcardRequested);
+      if (held.length) throw new CommunityError('conflict', 'Remove the community\'s domains first (Domains.remove), so their certificates are given up.');
       await write((tx) => tx`DELETE FROM communities WHERE id = ${id}`);
       log('communities: removed', { id });
-    },
-
-    async setPlan(id, plan) {
-      require(id);
-      if (!isPlanId(plan)) throw new CommunityError('invalid', 'Unknown plan.');
-      await write((tx) => applyPlan(tx, id, plan));
-      return community(id)!;
     },
 
     async setLimitOverrides(id, overrides) {
@@ -884,11 +801,16 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       await write((tx) => tx`UPDATE communities SET limit_overrides = ${tx.json(parsed as postgres.JSONValue)}, updated_at = ${new Date(now())} WHERE id = ${id}`);
     },
 
-    async setAllowance(did, extraFree) {
-      if (!Number.isSafeInteger(extraFree) || extraFree < 0) throw new CommunityError('invalid', 'extraFree is a whole number.');
+    async allowanceOf(did) {
+      const [made, extra] = await Promise.all([countMade(db, did), extraFor(db, did)]);
+      return { extra, total: COMMUNITIES_PER_PERSON + extra, made };
+    },
+
+    async setAllowance(did, extra) {
+      if (!Number.isSafeInteger(extra) || extra < 0) throw new CommunityError('invalid', 'The allowance is a whole number.');
       await db`
-        INSERT INTO community_allowances (did, extra_free, updated_at) VALUES (${did}, ${extraFree}, ${new Date(now())})
-        ON CONFLICT (did) DO UPDATE SET extra_free = EXCLUDED.extra_free, updated_at = EXCLUDED.updated_at
+        INSERT INTO community_allowances (did, extra, updated_at) VALUES (${did}, ${extra}, ${new Date(now())})
+        ON CONFLICT (did) DO UPDATE SET extra = EXCLUDED.extra, updated_at = EXCLUDED.updated_at
       `;
     },
 
@@ -902,7 +824,6 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
 
     async setMemberHandle(cid, did, rawLabel) {
       require(cid);
-      if (!effectivePlan(cid).memberHandles) throw new CommunityError('limit', 'Member handles need the Plus plan.');
       const label = rawLabel.trim().toLowerCase();
       if (handleLabelProblem(label)) throw new CommunityError('invalid', 'That name cannot be a handle.');
       const domain = servedDomains(cid).find((d) => d.isPrimary && d.handlesReady);
@@ -929,42 +850,40 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
     memberHandle(cid, did) {
       for (const [handle, h] of snap.handles) if (h.communityId === cid && h.did === did) return handle;
       return null;
+    },
+
+    async forgetPerson(did) {
+      const gone = await write(async (tx) => {
+        const rows = await tx`DELETE FROM community_added_groups WHERE member_did = ${did} RETURNING community_id, group_did`;
+        await tx`DELETE FROM community_handles WHERE member_did = ${did}`;
+        await tx`UPDATE community_slugs s SET taken_by = NULL WHERE taken_by = ${did} AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.slug = s.slug)`;
+        return rows.map((r) => ({ cid: r.communityId as string, groupDid: r.groupDid as string }));
+      });
+      for (const { cid, groupDid } of gone) noteAdded(cid, did, groupDid, false);
     }
   };
 
-  function graceEnd(id: string): number | null {
-    return paidFeaturesEnd(id);
+  /**
+   * Communities a person has, suspended ones too, and those they made and deleted lately: an
+   * address is never reused, so deleting must not let one person go on taking them.
+   */
+  async function countMade(q: Sql | Tx, did: Did): Promise<number> {
+    const [r] = await q`
+      SELECT count(*)::int AS n FROM community_slugs s
+       WHERE s.taken_by = ${did}
+         AND (s.taken_at > ${new Date(now() - DELETED_COUNTS_FOR_MS)} OR EXISTS (SELECT 1 FROM communities c WHERE c.slug = s.slug))
+    `;
+    return r!.n as number;
   }
 
-  /** Sets a plan, noting when member handles stop being part of it. Shared with billing. */
-  async function applyPlan(tx: Tx, id: string, plan: PlanId, featuresEndedAt?: number): Promise<void> {
-    const handles = PLANS[plan].memberHandles;
-    // Handles lapse from when the paid features ended (the end of the paid period), which can be
-    // before this write.
-    const lapse = new Date(Math.min(featuresEndedAt ?? now(), now()));
-    const at = new Date(now());
-    await tx`
-      UPDATE communities SET
-        plan = ${plan},
-        handles_lapsed_at = CASE
-          WHEN ${handles}::boolean THEN NULL
-          ELSE coalesce(handles_lapsed_at, ${lapse})
-        END,
-        updated_at = ${at}
-      WHERE id = ${id}
-    `;
+  async function extraFor(q: Sql | Tx, did: Did): Promise<number> {
+    const [r] = await q`SELECT extra FROM community_allowances WHERE did = ${did}`;
+    return (r?.extra as number | undefined) ?? 0;
   }
-  (service.core as Core & { applyPlan: typeof applyPlan }).applyPlan = applyPlan;
 
   snap = await load();
   await loadAdded();
   return service;
-}
-
-/** Billing reaches the plan write through here, so the handle lapse rule lives in one place. */
-export type ApplyPlan = (tx: Tx, id: string, plan: PlanId, featuresEndedAt?: number) => Promise<void>;
-export function applyPlanOf(core: Core): ApplyPlan {
-  return (core as Core & { applyPlan: ApplyPlan }).applyPlan;
 }
 
 function push<K, V>(m: Map<K, V[]>, k: K, v: V) {

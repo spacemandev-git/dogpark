@@ -8,6 +8,7 @@
 	const tabs = $derived([
 		{ href: '/admin', label: 'Overview' },
 		{ href: '/admin/accounts', label: 'Accounts' },
+		{ href: '/admin/communities', label: 'Communities' },
 		{ href: '/admin/audit', label: 'Audit log' },
 		...(data.invitesConfigured ? [{ href: '/admin/invites', label: 'Invite codes' }] : [])
 	]);

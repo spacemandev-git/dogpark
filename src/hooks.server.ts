@@ -16,6 +16,7 @@ import { getSessionUser } from '#lib/server/core/sessions.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { refusal } from '#lib/server/request-guard.ts';
 import { isSocialUpload } from '#lib/server/social/mount.ts';
+import { communityGate } from '#lib/server/platform/gate.ts';
 
 const plain = (status: number, text: string, headers: Record<string, string> = {}) =>
 	new Response(text, {
@@ -34,6 +35,9 @@ export const init: ServerInit = async () => {
 	// communities again itself; the social start is not awaited, so the site serves meanwhile.
 	try {
 		await communitiesReady();
+		// Provisioning, domain rechecks, certificates and housekeeping (`platform/work.ts`).
+		const { startPlatformWork } = await import('#lib/server/platform/index.ts');
+		startPlatformWork();
 	} catch (error) {
 		console.error('communities: could not load; every page answers 503 until they do', error);
 	}
@@ -57,6 +61,9 @@ const SHUTDOWN_HOOKED = Symbol.for('dogpark.shutdown-hooked');
 if (!building && !(globalThis as Record<symbol, unknown>)[SHUTDOWN_HOOKED]) {
 	(globalThis as Record<symbol, unknown>)[SHUTDOWN_HOOKED] = true;
 	process.on('sveltekit:shutdown', async () => {
+		await import('#lib/server/platform/index.ts')
+			.then((platform) => platform.stopPlatformWork())
+			.catch((error: unknown) => console.error('platform: stop failed', error));
 		if (socialEnabled) {
 			await import('#lib/server/social/runtime.ts')
 				.then((runtime) => runtime.stopSocialRuntime())
@@ -108,6 +115,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 	if (token) {
 		event.locals.user = await getSessionUser(sql, token, host);
 		if (!event.locals.user) clearCookie(event.cookies, 'session');
+	}
+
+	// A suspended community shows a notice; one still being made shows only to its maker.
+	if (site.kind === 'community') {
+		const closed = communityGate(site.community, event.url.pathname, event.locals.user);
+		if (closed) {
+			return new Response(closed.body, { status: closed.status, headers: { 'Content-Type': closed.contentType, 'Cache-Control': 'no-store' } });
+		}
 	}
 
 	const response = await resolve(event);

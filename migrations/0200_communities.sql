@@ -1,4 +1,4 @@
--- Communities: the brand, hosts, plan and groups kept around each community's home group.
+-- Communities: the brand, hosts, limits and groups kept around each community's home group.
 -- What a community is, and why it is a group, is in CLAUDE.md; the code is packages/communities.
 --
 -- People are named by DID only, with no foreign key to the account tables: those belong to another
@@ -10,8 +10,11 @@
 CREATE TABLE community_slugs (
   slug          text PRIMARY KEY,
   community_id  uuid NOT NULL,
+  -- Who took it, so making and deleting communities does not get past the number each may make.
+  taken_by      text,
   taken_at      timestamptz NOT NULL
 );
+CREATE INDEX community_slugs_taken_by_idx ON community_slugs (taken_by);
 
 -- Icon versions are drawn from one sequence so a version is never repeated, even after an icon is
 -- cleared and set again: caches keyed on it can be kept forever.
@@ -38,15 +41,9 @@ CREATE TABLE communities (
   provision_lease   timestamptz,
   provision_error   text NOT NULL DEFAULT '',
   home_group_did    text UNIQUE,
-  plan              text NOT NULL DEFAULT 'free',
-  -- A site admin's limits for this community, over the plan's: {"members": 5000, "groups": null}.
+  -- A site admin's limits for this community, over everyone's: {"storageBytes": 107374182400}.
   -- A key that is present wins; null there means no limit.
   limit_overrides   jsonb NOT NULL DEFAULT '{}',
-  -- Made beyond the maker's free allowance: it stays in provisioning until it is on a paid plan.
-  needs_paid_plan   boolean NOT NULL DEFAULT false,
-  -- When the community last left a plan that allows member handles on its domain. Handles keep
-  -- resolving for 90 days after.
-  handles_lapsed_at timestamptz,
   created_by        text NOT NULL,
   created_at        timestamptz NOT NULL,
   updated_at        timestamptz NOT NULL,
@@ -96,7 +93,9 @@ CREATE TABLE community_domains (
   -- What the certificate provider last said: none, pending, issued, failed.
   cert_status       text NOT NULL DEFAULT 'none',
   cert_detail       text NOT NULL DEFAULT '',
-  -- Whether `*.<host>` points at us too, for member handles.
+  -- Whether a wildcard certificate for `*.<host>` was asked for (member handles turned on), and
+  -- whether `*.<host>` points at us and that certificate is issued, so handles can be given.
+  wildcard_requested boolean NOT NULL DEFAULT false,
   handles_ready     boolean NOT NULL DEFAULT false,
   misses            integer NOT NULL DEFAULT 0,
   failing_since     timestamptz,
@@ -109,8 +108,15 @@ CREATE TABLE community_domains (
 CREATE UNIQUE INDEX community_domains_verified_host ON community_domains (host) WHERE status = 'verified';
 CREATE UNIQUE INDEX community_domains_one_primary ON community_domains (community_id) WHERE is_primary;
 
+-- Certificates to give up (`club.example.org`, `*.club.example.org`). The operator pays for each one
+-- until the provider has deleted it, so a hostname stays here until it says it has.
+CREATE TABLE community_certificate_releases (
+  host          text PRIMARY KEY,
+  since         timestamptz NOT NULL
+);
+
 -- Member handles under a community's own domain: `<label>.<domain host>` -> DID. One per person
--- per community. Kept after a downgrade so `handles_lapsed_at` can let them run out gently.
+-- per community. They resolve while the domain is verified and set up for handles.
 CREATE TABLE community_handles (
   handle        text PRIMARY KEY,
   community_id  uuid NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
@@ -119,55 +125,9 @@ CREATE TABLE community_handles (
   UNIQUE (community_id, member_did)
 );
 
--- More free communities for one person, granted by a site admin.
+-- More communities for one person than everyone may make, granted by a site admin.
 CREATE TABLE community_allowances (
   did           text PRIMARY KEY,
-  extra_free    integer NOT NULL CHECK (extra_free >= 0),
+  extra         integer NOT NULL CHECK (extra >= 0),
   updated_at    timestamptz NOT NULL
-);
-
--- Billing, per community. Provider-neutral names; the one implementation is Coinflow
--- (packages/communities/src/billing.ts). Written from verified webhook events, from our own
--- cancellations, and from the periodic recheck against the provider's subscriber list.
-CREATE TABLE community_billing (
-  community_id        uuid PRIMARY KEY REFERENCES communities(id) ON DELETE CASCADE,
-  -- The provider's customer ID. We give the community's own ID, so this is normally equal to it.
-  customer_id         text,
-  -- The live subscription, or null when there is none (never two at once).
-  subscription_id     text UNIQUE,
-  plan_code           text,
-  state               text NOT NULL DEFAULT 'none'
-                      CHECK (state IN ('none', 'active', 'past_due', 'cancelling', 'cancelled')),
-  billing_interval    text,
-  -- Paid through. From the provider's next payment date; Plus lasts to here after a cancellation.
-  period_end          timestamptz,
-  past_due_since      timestamptz,
-  -- Milliseconds: `created` of the newest event applied, so an older one arriving late is ignored.
-  last_event_at       bigint NOT NULL DEFAULT 0,
-  -- Bumped whenever a subscription ends, so a checkout link's idempotency key is new for each
-  -- subscription but the same for two tabs opened at once.
-  checkout_generation integer NOT NULL DEFAULT 0,
-  updated_at          timestamptz NOT NULL
-);
-
--- Every webhook delivery applied, by a key made from its content (the provider sends no event ID):
--- a redelivery is acknowledged and not applied twice.
-CREATE TABLE billing_events (
-  key           text PRIMARY KEY,
-  type          text NOT NULL,
-  created_at    timestamptz NOT NULL,
-  received_at   timestamptz NOT NULL,
-  outcome       text NOT NULL DEFAULT ''
-);
-
--- Subscriptions we must cancel at the provider: ours on request, a duplicate, one whose payment
--- was charged back. Done outside the webhook (which must answer within seconds) and retried by
--- the recheck until the provider confirms.
-CREATE TABLE billing_cancellations (
-  subscription_id text PRIMARY KEY,
-  community_id    uuid NOT NULL,
-  reason          text NOT NULL,
-  requested_at    timestamptz NOT NULL,
-  attempts        integer NOT NULL DEFAULT 0,
-  done_at         timestamptz
 );

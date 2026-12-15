@@ -25,6 +25,16 @@ export function describeAudit(action: string, detail: Record<string, unknown>): 
 		}
 		case 'invite.disable':
 			return withReason(`Disabled invite code ${s(detail.code) ?? '?'}`);
+		case 'community.suspend':
+			return withReason(`Suspended community ${s(detail.slug) ?? '?'}`);
+		case 'community.restore':
+			return withReason(`Restored community ${s(detail.slug) ?? '?'}`);
+		case 'community.limits':
+			return withReason(`Set limits of community ${s(detail.slug) ?? '?'} by hand`);
+		case 'community.provision':
+			return `Tried making community ${s(detail.slug) ?? '?'} again: ${s(detail.result) ?? '?'}`;
+		case 'community.allowance':
+			return withReason(`Let ${s(detail.did) ?? '?'} make ${n(detail.to)} more communities than everyone may (was ${n(detail.from)})`);
 		default:
 			return withReason(action);
 	}

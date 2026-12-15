@@ -115,10 +115,10 @@ export const variables = defineEnvVars({
 			'Comma-separated emails that become a site admin when they sign in with an email confirmed by a trusted issuer.',
 		schema: commaList('')
 	},
-	DEFAULT_PLAN: {
+	SELF_HOSTED: {
 		description:
-			'The plan a new community starts on: free, or selfhost (no limits, nothing for sale) on your own server. Empty means free.',
-		schema: v.optional(v.picklist(['', 'free', 'selfhost'], 'DEFAULT_PLAN must be free or selfhost'), '')
+			'1 on a server you run for your own community: no limits at all, and site admins may make as many communities as they like. Empty on the hosted platform.',
+		schema: v.optional(v.picklist(['', '1'], 'SELF_HOSTED must be 1 or empty'), '')
 	},
 	SITE_ADMIN_DIDS: {
 		description: 'Comma-separated DIDs that become a site admin when they sign in. The sign-in proves the DID.',
@@ -128,6 +128,21 @@ export const variables = defineEnvVars({
 			v.transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean))
 		)
 	},
+	// --- Custom domains (Fly's certificate API; docs/custom-domains.md) ----------------------
+	FLY_CERTS_TOKEN: {
+		description:
+			'A Fly token for this app only, with which the app adds, checks and removes custom domains’ certificates on itself. Secret. Empty: custom domains cannot be added.',
+		schema: optional()
+	},
+	FLY_APP_NAME: {
+		description: 'The Fly app the certificates are added to. Fly sets it on every machine.',
+		schema: optional()
+	},
+	FLY_API_URL: {
+		description: 'The Machines API. Default https://api.machines.dev.',
+		schema: optionalUrl()
+	},
+
 	DEV_AUTH: {
 		description:
 			'Set to 1 to enable /dev/login (sign in as any email without a PDS). Ignored in production builds.',

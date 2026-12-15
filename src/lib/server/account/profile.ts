@@ -41,14 +41,45 @@ export async function updateProfile(db: Db, accountId: string, values: { name: s
 }
 
 /**
- * Deletes what this site keeps about an account: the row, its picture, sessions and hand-off codes
- * (by cascade), and the record of its server refusing permissions. Its OAuth session is the
- * caller's to end first (`atproto/end.ts`), since that reaches the PDS. The atproto account itself,
- * and what is in its repository, live on the person's PDS and are not touched.
+ * What other parts of this server keep about a person, outside the accounts tables: the
+ * communities' (outside groups they added to an app, member handles) and the social index's (their
+ * profile's copy, onboarding, chat key backup, last location).
  */
-export async function deleteAccountData(db: Db, account: Pick<Account, 'id' | 'did'>): Promise<void> {
+export interface ForgetElsewhere {
+	communities?: { forgetPerson(did: string): Promise<void> };
+	social?: { forgetPerson(did: string): Promise<void> };
+}
+
+/** This server's own: the loaded communities, and the social space if it is on and running. */
+async function thisServer(): Promise<ForgetElsewhere> {
+	const { communities } = await import('../site.ts');
+	const { socialEnabled } = await import('../config.ts');
+	const social = socialEnabled ? await (await import('../social/runtime.ts')).socialRuntime().catch(() => undefined) : undefined;
+	return { communities: communities(), ...(social ? { social } : {}) };
+}
+
+/**
+ * Deletes what this site keeps about an account: the row, its picture, sessions and hand-off codes
+ * (by cascade), the record of its server refusing permissions, and what the communities and the
+ * social index keep of the person (`ForgetElsewhere`). Its OAuth session is the caller's to end
+ * first (`atproto/end.ts`), since that reaches the PDS; its push devices go when the caller says
+ * every session ended (`signedOut`). The atproto account itself, what is in its repository, and
+ * its memberships of groups (which are records on the group host) are not touched.
+ */
+export async function deleteAccountData(
+	db: Db,
+	account: Pick<Account, 'id' | 'did'>,
+	elsewhere?: ForgetElsewhere
+): Promise<void> {
 	await inTransaction(db, async (tx) => {
 		await tx`DELETE FROM oauth_scope_refusals WHERE did = ${account.did}`;
 		await tx`DELETE FROM accounts WHERE id = ${account.id}`;
 	});
+	// After the account is gone, so a failure here never leaves a half-deleted account that can still sign in.
+	const others = elsewhere ?? (await thisServer());
+	for (const [part, store] of Object.entries(others)) {
+		await store?.forgetPerson(account.did).catch((error: unknown) => {
+			console.error('account: deleting what is kept elsewhere failed', { part, error: error instanceof Error ? error.message : 'error' });
+		});
+	}
 }

@@ -1,6 +1,6 @@
 /**
- * Communities against a real Postgres: slug ownership, the free-community allowance, and limits
- * that stop only what is new, including when two people take the last place at once.
+ * Communities against a real Postgres: slug ownership, how many communities one person may make,
+ * and limits that stop only what is new, including when two people take the last place at once.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -60,30 +60,54 @@ describe('slugs', () => {
   });
 });
 
-describe('the free allowance', () => {
-  test('one free community per person, even when two are made at once; more wait for Plus', async () => {
+describe('communities per person', () => {
+  test('three each, even when two are made at once; a site admin can allow more', async () => {
     const by = 'did:plc:eager';
-    const made = await Promise.all([
-      svc.create({ slug: 'eager-one', name: 'One', accent: '#ffffff', createdBy: by }),
-      svc.create({ slug: 'eager-two', name: 'Two', accent: '#ffffff', createdBy: by })
-    ]);
-    expect(made.map((m) => m.needsPaidPlan).sort()).toEqual([false, true]);
+    const make = (slug: string) => svc.create({ slug, name: slug, accent: '#ffffff', createdBy: by });
+    await make('eager-one');
+    await make('eager-two');
+    const both = await Promise.allSettled([make('eager-three'), make('eager-four')]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = both.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ code: 'limit', detail: { name: 'communities', limit: 3, used: 3 } });
+    // Nothing half-made is left behind by the refusal.
+    expect(svc.madeBy(by)).toHaveLength(3);
 
-    const waiting = made.find((m) => m.needsPaidPlan)!.community;
-    const prov = createProvisioner(svc, { host, serviceDid: 'did:web:dogpark.space' });
-    expect(await prov.advance(waiting.id)).toEqual({ state: 'awaiting-plan' });
-    await svc.setPlan(waiting.id, 'plus');
-    expect(await prov.advance(waiting.id)).toEqual({ state: 'active' });
-
-    // A site admin's allowance lets a third be free.
     await svc.setAllowance(by, 1);
-    expect((await svc.create({ slug: 'eager-three', name: 'Three', accent: '#ffffff', createdBy: by })).needsPaidPlan).toBe(false);
+    expect(await svc.allowanceOf(by)).toEqual({ extra: 1, total: 4, made: 3 });
+    await make('eager-five');
+    // Deleting one gives its place back only later: its address stays taken for good.
+    await svc.remove(svc.madeBy(by)[0]!.id);
+    await expect(make('eager-six')).rejects.toMatchObject({ code: 'limit' });
+    clock.advance(31 * 24 * 60 * 60 * 1000);
+    await make('eager-seven');
+  });
+
+  test('self-hosted: no limits, and a site admin may make as many as they like', async () => {
+    const own = await createCommunities({
+      db: t.sql,
+      platformHost: 'club.example',
+      platformOrigin: 'https://club.example',
+      now: clock.now,
+      selfHosted: true
+    });
+    for (let i = 0; i < 4; i++) {
+      await own.create({ slug: `own-${i}`, name: 'Own', accent: '#ffffff', createdBy: 'did:plc:operator', bySiteAdmin: true });
+    }
+    expect(own.limits.of(own.bySlug('own-0')!.id).storageBytes).toBeNull();
+    // Anyone else is still held to the number, so a stranger cannot take every address.
+    for (let i = 0; i < 3; i++) await own.create({ slug: `guest-${i}`, name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' });
+    await expect(own.create({ slug: 'guest-3', name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' })).rejects.toMatchObject({
+      code: 'limit'
+    });
   });
 });
 
 describe('limits', () => {
   test('two joins at the last free place: exactly one gets in', async () => {
     const c = await makeActive('last-place');
+    // Members have no limit unless a site admin sets one.
+    await svc.setLimitOverrides(c.id, { members: 150 });
     await addMembers(c.homeGroupDid!, 149, 'did:plc:m');
     // The bot does not count.
     await t.sql`INSERT INTO social_roles (group_did, role_id, is_bot) VALUES (${c.homeGroupDid}, 'bot', true)`;
@@ -102,15 +126,14 @@ describe('limits', () => {
     expect((await svc.limits.usage(c.id)).members).toBe(150);
   });
 
-  test('Plus has no member or group limit; back on free, everything stays and only new things stop', async () => {
+  test('no member or group limit; under a lower override everything stays and only new things stop', async () => {
     const c = await makeActive('big-club');
-    await svc.setPlan(c.id, 'plus');
     await addMembers(c.homeGroupDid!, 400, 'did:plc:big');
     for (let i = 0; i < 12; i++) await svc.claimGroup(c.id, `did:plc:biggroup${i}`);
     expect(await svc.limits.check(c.id, 'members')).toEqual({ ok: true });
     expect(await svc.limits.check(c.id, 'groups')).toEqual({ ok: true });
 
-    await svc.setPlan(c.id, 'free');
+    await svc.setLimitOverrides(c.id, { members: 150, groups: 10 });
     expect(await svc.limits.check(c.id, 'members')).toEqual({ ok: false, name: 'members', limit: 150, used: 400 });
     expect(await svc.limits.check(c.id, 'groups')).toEqual({ ok: false, name: 'groups', limit: 10, used: 12 });
     expect(svc.groupsOf(c.id)).toHaveLength(13);
@@ -125,9 +148,8 @@ describe('limits', () => {
     expect(svc.communityOf('did:plc:biggroup0')).toBeNull();
   });
 
-  test('a site admin can put a number on a Plus community, and the warning comes at 80%', async () => {
+  test('a site admin can put a number on a community, and the warning comes at 80%', async () => {
     const c = await makeActive('watched');
-    await svc.setPlan(c.id, 'plus');
     await addMembers(c.homeGroupDid!, 79, 'did:plc:w');
     await svc.setLimitOverrides(c.id, { members: 100 });
     expect(svc.limits.of(c.id).members).toBe(100);
@@ -149,7 +171,7 @@ describe('limits', () => {
         ('m5', 'group', 'did:plc:elsewhere', 8888, 'ready')
     `;
     expect((await svc.limits.usage(c.id)).storageBytes).toBe(1500);
-    expect(await svc.limits.check(c.id, 'uploadBytes', 101 * 1024 * 1024)).toMatchObject({ ok: false, name: 'uploadBytes' });
+    expect(await svc.limits.check(c.id, 'uploadBytes', 501 * 1024 * 1024)).toMatchObject({ ok: false, name: 'uploadBytes' });
   });
 });
 

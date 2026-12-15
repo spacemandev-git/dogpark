@@ -1,10 +1,10 @@
 /**
- * Custom domains: who gets a host, how a domain stops working, and what happens to it and to
- * member handles on it when the plan that allowed it ends.
+ * Custom domains: who gets a host, how a domain stops working, and that a certificate (which the
+ * operator pays for) is asked for only when needed and given up when it no longer is.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { createCommunities, HANDLE_LAPSE_MS, type CommunityService } from './communities.ts';
+import { createCommunities, type CommunityService } from './communities.ts';
 import { CHALLENGE_LABEL, createDomains, RECHECK_EVERY_MS, type Domains } from './domains.ts';
 import { createProvisioner } from './provisioning.ts';
 import { createTestDb, FakeCertificates, fakeClock, FakeDns, FakeGroupHost, type TestDb } from './testing.ts';
@@ -27,10 +27,9 @@ beforeAll(async () => {
 afterAll(() => t.drop());
 
 let n = 0;
-async function plusCommunity(slug: string) {
+async function makeCommunity(slug: string) {
   const { community } = await svc.create({ slug, name: slug, accent: '#caffbf', createdBy: `did:plc:owner${++n}` });
   await createProvisioner(svc, { host: new FakeGroupHost(), serviceDid: 'did:web:dogpark.space' }).advance(community.id);
-  await svc.setPlan(community.id, 'plus');
   return community.id;
 }
 
@@ -43,8 +42,8 @@ function publish(host: string, token: string) {
 
 describe('custom domains', () => {
   test('two communities verifying one domain at once: exactly one gets it', async () => {
-    const a = await plusCommunity('verify-a');
-    const b = await plusCommunity('verify-b');
+    const a = await makeCommunity('verify-a');
+    const b = await makeCommunity('verify-b');
     const da = (await domains.add(a, 'shared.example.org')).domain;
     const db = (await domains.add(b, 'shared.example.org')).domain;
     publish('shared.example.org', da.token);
@@ -58,8 +57,8 @@ describe('custom domains', () => {
   });
 
   test('a pending claim does not block the real owner, and the squatter cannot take it after', async () => {
-    const squatter = await plusCommunity('squatter');
-    const owner = await plusCommunity('real-owner');
+    const squatter = await makeCommunity('squatter');
+    const owner = await makeCommunity('real-owner');
     const s = (await domains.add(squatter, 'club.example.net')).domain;
     const o = (await domains.add(owner, 'club.example.net')).domain;
     publish('club.example.net', o.token);
@@ -68,11 +67,11 @@ describe('custom domains', () => {
     expect(await domains.verify(o.id)).toMatchObject({ ok: true });
     expect(svc.byId(owner)!.primaryHost).toBe('club.example.net');
     expect(svc.originOf(owner)).toBe('https://club.example.net');
-    await expect(domains.add(await plusCommunity('latecomer'), 'club.example.net')).rejects.toMatchObject({ code: 'domain-taken' });
+    await expect(domains.add(await makeCommunity('latecomer'), 'club.example.net')).rejects.toMatchObject({ code: 'domain-taken' });
   });
 
   test('links switch to the domain only once its certificate is issued', async () => {
-    const c = await plusCommunity('slow-cert');
+    const c = await makeCommunity('slow-cert');
     certs.onRequest = { state: 'pending' };
     const d = (await domains.add(c, 'slow.example.com')).domain;
     publish('slow.example.com', d.token);
@@ -85,13 +84,16 @@ describe('custom domains', () => {
     certs.onRequest = { state: 'issued' };
   });
 
-  test('the free plan has no custom domain', async () => {
-    const { community } = await svc.create({ slug: 'free-domain', name: 'F', accent: '#caffbf', createdBy: 'did:plc:freedomain' });
-    await expect(domains.add(community.id, 'free.example.com')).rejects.toMatchObject({ code: 'limit' });
+  test('one custom domain each, unless a site admin allows more', async () => {
+    const c = await makeCommunity('one-domain');
+    await domains.add(c, 'first.example.com');
+    await expect(domains.add(c, 'second.example.com')).rejects.toMatchObject({ code: 'limit' });
+    await svc.setLimitOverrides(c, { customDomains: 2 });
+    await domains.add(c, 'second.example.com');
   });
 
   test('a recheck marks a domain failed only after repeated misses over days', async () => {
-    const c = await plusCommunity('flaky');
+    const c = await makeCommunity('flaky');
     const d = (await domains.add(c, 'flaky.example.com')).domain;
     publish('flaky.example.com', d.token);
     await domains.verify(d.id);
@@ -127,32 +129,54 @@ describe('custom domains', () => {
     expect(failedAt).toBeGreaterThanOrEqual(3 * DAY);
     expect(svc.byId(c)!.primaryHost).toBe('flaky.dogpark.space');
     expect(svc.siteFor('flaky.example.com')).toEqual({ kind: 'unknown' });
+    // Its certificate is given up, not paid for while it answers nothing.
+    expect(certs.removed).toContain('flaky.example.com');
+    expect(svc.core.domains(c)[0]!.certStatus).toBe('none');
   });
 });
 
-describe('after the plan ends', () => {
-  test('the domain redirects to the subdomain, and member handles run out after 90 days', async () => {
-    const c = await plusCommunity('lapsing');
-    const d = (await domains.add(c, 'lapsing.example.com')).domain;
-    publish('lapsing.example.com', d.token);
+describe('certificates', () => {
+  test('asked for only once needed, and every one given up again', async () => {
+    const c = await makeCommunity('paying');
+    const before = domains.counts();
+    const d = (await domains.add(c, 'paying.example.com')).domain;
+    // A claim anyone can make costs nothing until it is proven.
+    expect(certs.states.has('paying.example.com')).toBe(false);
+    await expect(domains.refreshCertificate(d.id)).rejects.toMatchObject({ code: 'domain-not-verified' });
+    expect(certs.states.has('paying.example.com')).toBe(false);
+    expect(domains.counts()).toEqual({ ...before, pending: before.pending + 1 });
+    publish('paying.example.com', d.token);
     await domains.verify(d.id);
-    dns.wildcards.set('lapsing.example.com', 'communities.dogpark.space');
+    expect(certs.states.has('paying.example.com')).toBe(true);
+    expect(certs.states.has('*.paying.example.com')).toBe(false);
+    expect(domains.counts()).toEqual({ ...before, domains: before.domains + 1 });
+
+    // The wildcard only when member handles are turned on.
+    dns.wildcards.set('paying.example.com', 'communities.dogpark.space');
     expect((await domains.setUpHandles(d.id)).ready).toBe(true);
-    const handle = await svc.setMemberHandle(c, 'did:plc:member', 'Sam');
-    expect(handle).toBe('sam.lapsing.example.com');
-    expect(svc.handleFor('SAM.lapsing.example.com')).toBe('did:plc:member');
+    expect(domains.counts().wildcards).toBe(before.wildcards + 1);
+    expect(await svc.setMemberHandle(c, 'did:plc:member', 'Sam')).toBe('sam.paying.example.com');
+    expect(svc.handleFor('SAM.paying.example.com')).toBe('did:plc:member');
 
-    await svc.setPlan(c, 'free');
-    expect(svc.siteFor('lapsing.example.com')).toMatchObject({ kind: 'community', redirectTo: 'https://lapsing.dogpark.space' });
-    expect(svc.byId(c)!.primaryHost).toBe('lapsing.dogpark.space');
-    clock.advance(HANDLE_LAPSE_MS - DAY);
-    expect(svc.handleFor('sam.lapsing.example.com')).toBe('did:plc:member');
-    clock.advance(2 * DAY);
-    expect(svc.handleFor('sam.lapsing.example.com')).toBeNull();
+    // Turned off: the wildcard goes, and so do the handles under it.
+    await domains.turnOffHandles(d.id);
+    expect(certs.removed).toContain('*.paying.example.com');
+    expect(svc.handleFor('sam.paying.example.com')).toBeNull();
+    expect(domains.counts().wildcards).toBe(before.wildcards);
 
-    // Paying again brings both back.
-    await svc.setPlan(c, 'plus');
-    expect(svc.siteFor('lapsing.example.com')).toEqual({ kind: 'community', community: svc.byId(c)! });
-    expect(svc.handleFor('sam.lapsing.example.com')).toBe('did:plc:member');
+    // A community cannot be deleted with certificates still held; removing its domains gives them up.
+    await domains.setUpHandles(d.id);
+    await expect(svc.remove(c)).rejects.toMatchObject({ code: 'conflict' });
+    certs.removed.length = 0;
+    // The provider is down: the domain goes anyway, and its certificates are given up later.
+    certs.failRemove = true;
+    await domains.remove(d.id);
+    expect(certs.removed).toEqual([]);
+    certs.failRemove = false;
+    await domains.releaseCertificates();
+    await domains.releaseCertificates();
+    expect(certs.removed.sort()).toEqual(['*.paying.example.com', 'paying.example.com']);
+    await svc.remove(c);
+    expect(domains.counts()).toEqual(before);
   });
 });

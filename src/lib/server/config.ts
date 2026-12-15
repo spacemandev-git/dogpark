@@ -6,15 +6,17 @@
 import { dev } from '$app/env';
 import {
 	ADMIN_EMAILS,
-	DEFAULT_PLAN,
+	FLY_API_URL,
+	FLY_APP_NAME,
+	FLY_CERTS_TOKEN,
 	DEV_AUTH,
 	PDS_URL,
 	PUBLIC_URL,
+	SELF_HOSTED,
 	SITE_ADMIN_DIDS,
 	SOCIAL_ENABLED,
 	TRUSTED_EMAIL_ISSUERS
 } from '$app/env/private';
-import type { PlanId } from '@dogpark/communities';
 import { normalizeOrigin } from './core/signin.ts';
 import type { SignInPolicy } from './core/types.ts';
 
@@ -57,11 +59,26 @@ export const platformHost = platformUrl.hostname.toLowerCase();
 /** https everywhere but a development server on http, where `__Host-` cookies cannot be set. */
 export const secureCookies = platformUrl.protocol === 'https:';
 
-/** The plan a new community starts on: `selfhost` (no limits) on an install that sells nothing. */
-export const defaultPlan: PlanId = DEFAULT_PLAN === 'selfhost' ? 'selfhost' : 'free';
+/**
+ * A server someone runs for their own community: no limits, and site admins may make as many
+ * communities as they like. The hosted platform has the limits in `@dogpark/communities`.
+ */
+export const selfHosted = SELF_HOSTED === '1';
 
 /** Cloudflare Turnstile: its script and its frame, on /signup. */
 const TURNSTILE = 'https://challenges.cloudflare.com';
+
+/** Fly's certificate API for custom domains, when there is a token for it; null turns custom domains off. */
+export interface CertificatesConfig {
+	token: string;
+	app: string;
+	apiUrl: string;
+}
+
+export const certificatesConfig: CertificatesConfig | null =
+	FLY_CERTS_TOKEN && FLY_APP_NAME
+		? { token: FLY_CERTS_TOKEN, app: FLY_APP_NAME, apiUrl: (FLY_API_URL || 'https://api.machines.dev').replace(/\/+$/, '') }
+		: null;
 
 /** What the platform's own pages may load or post to beyond every page's policy (`csp.ts`). */
 export const platformCsp: Readonly<Record<string, readonly string[]>> = {

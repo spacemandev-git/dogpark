@@ -1,6 +1,6 @@
 /**
- * /account, on the platform: a person's name, bio and picture (the same in every community), where
- * they are signed in, signing out of one place or everywhere, and deleting what Dog Park keeps
+ * /account, on the platform: a person's name, bio and picture (the same in every community), the
+ * communities they started, where they are signed in, signing out of one place or everywhere, and deleting what Dog Park keeps
  * about them.
  */
 
@@ -37,7 +37,18 @@ export const load: PageServerLoad = async (event) => {
 	const account = await getAccountById(sql, user.id);
 	if (!account) redirect(303, '/');
 	const sessions = await listSessions(sql, user.id);
+	const service = communities();
 	return {
+		// `?deleted=` is set by deleting a community, for the message; it is only ever shown back as text.
+		deleted: event.url.searchParams.get('deleted')?.slice(0, 60) ?? null,
+		made: service.madeBy(user.did).map((c) => ({
+			slug: c.slug,
+			name: c.name,
+			accent: c.brand.accent,
+			iconVersion: c.brand.iconVersion,
+			status: c.status,
+			host: c.primaryHost
+		})),
 		account: {
 			id: account.id,
 			did: account.did,

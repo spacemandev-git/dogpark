@@ -25,8 +25,6 @@ export type ProvisionResult =
   | { state: 'active' }
   /** Another run holds the lease. */
   | { state: 'busy' }
-  /** Made beyond the maker's free allowance; waits for a paid plan, then call `advance` again. */
-  | { state: 'awaiting-plan' }
   | { state: 'suspended' }
   /** A step failed. Everything before it is kept; `advance` again resumes here. */
   | { state: 'failed'; step: ProvisionStep; message: string };
@@ -125,10 +123,6 @@ export function createProvisioner(
         if (now?.status === 'active') return { state: 'active' };
         if (now?.status === 'suspended') return { state: 'suspended' };
         return { state: 'busy' };
-      }
-      if (row.needsPaidPlan && service.core.effectivePlan(id).id === 'free') {
-        await finish(id, '');
-        return { state: 'awaiting-plan' };
       }
       while (row.provisionStep !== 'active') {
         const at = row.provisionStep;

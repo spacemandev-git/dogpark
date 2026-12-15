@@ -14,8 +14,7 @@ import { safeReturnTo } from './guards.ts';
 const sites: Record<string, Site> = {
 	'dogpark.space': { kind: 'platform' },
 	'bonfire.dogpark.space': { kind: 'community', community: { slug: 'bonfire' } as Community },
-	'bonfire.example.org': { kind: 'community', community: { slug: 'bonfire' } as Community },
-	'lapsed.example.org': { kind: 'community', community: { slug: 'meadow' } as Community, redirectTo: 'https://meadow.dogpark.space' }
+	'bonfire.example.org': { kind: 'community', community: { slug: 'bonfire' } as Community }
 };
 const communities = {
 	siteFor: (host: string): Site => sites[host] ?? { kind: 'unknown' },
@@ -35,7 +34,6 @@ test.each([
 	['bonfire.dogpark.space', 'bonfire@bonfire.dogpark.space'],
 	['bonfire.example.org', 'bonfire@bonfire.example.org'],
 	['bonfire.dogpark.space.', 'bonfire@bonfire.dogpark.space'],
-	['lapsed.example.org', '-> https://meadow.dogpark.space'],
 	['www.dogpark.space', '-> https://dogpark.space'],
 	['rex.example.org', 'unknown'],
 	['nobody.dogpark.space', 'unknown'],

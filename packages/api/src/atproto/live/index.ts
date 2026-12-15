@@ -493,6 +493,41 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
       });
     },
 
+    async findGroupByAddress(address) {
+      if (!isGroupAddress(address)) throw invalid('That is not a group address.');
+      // The host answers its own accounts' handles to anyone, and only while the handle is current.
+      try {
+        const out = await host.publicQuery('com.atproto.identity.resolveHandle', { handle: `${address}${a.groupHandleDomain}` });
+        return typeof out.did === 'string' && isDid(out.did) ? out.did : null;
+      } catch (e) {
+        if (isXrpcError(e, 'HandleNotFound', 'NotFound')) return null;
+        throw toApiError(e, 'look for the group');
+      }
+    },
+
+    async setGroupHandle({ actor, groupDid, handle }) {
+      if (!isHandle(handle)) throw invalid('That is not a handle.');
+      return guard('give the group its address', async () => {
+        // The host resolves the handle itself (its own /.well-known/atproto-did, then DNS) and
+        // refuses with `NotPointing` until it names the group; the caller needs `group.configure`.
+        await host.procedure(await agentFor(actor), 'org.atgrp.internal.updateGroupHandle', { group: groupDid, handle });
+      });
+    },
+
+    async putGroupRecord({ actor, groupDid, collection, rkey, record }) {
+      if (!isRecordKey(rkey)) throw invalid('That record key is not valid.');
+      return guard('publish the group’s record', async () => {
+        // A token for the board carries `repo:<collection>` for what the actor may write there as
+        // the group; an admin may write any collection there, so it may publish any.
+        const writer = await groupWriter(actor, groupDid, boardOf(groupDid));
+        if (record === null) {
+          await writer.call('com.atproto.repo.deleteRecord', { collection, rkey }, false);
+        } else {
+          await writer.call('com.atproto.repo.putRecord', { collection, rkey, record: { ...record, $type: collection } }, false);
+        }
+      });
+    },
+
     // ----- Membership --------------------------------------------------------------------------
 
     async requestJoin({ actor, groupDid, message }) {
@@ -867,6 +902,10 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
         out.add(v.uri);
       }
       return out;
+    },
+
+    spaceRevision(space, since) {
+      return reading.revision(space, since);
     },
 
     async watchSpace(space) {

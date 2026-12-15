@@ -34,7 +34,6 @@ export function resolveSite(hostHeader: string | null, pathname: string, deps: R
 	// One address for the platform: cookies and OAuth live on the apex.
 	if (host === `www.${deps.platformHost}`) return { kind: 'redirect', location: deps.platformOrigin };
 	const site = deps.communities.siteFor(host);
-	if (site.kind === 'community' && site.redirectTo) return { kind: 'redirect', location: site.redirectTo };
 	if (site.kind !== 'unknown') return { kind: 'serve', site, host };
 	const did = pathname === '/.well-known/atproto-did' ? deps.communities.handleFor(host) : null;
 	return did ? { kind: 'handle', did } : { kind: 'unknown' };

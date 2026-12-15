@@ -162,6 +162,23 @@ export interface Gateway {
    * `BOT_ROLE_PERMISSIONS`) is ever used for.
    */
   deleteGroupForCommunity(input: { groupDid: string }): Promise<void>;
+  /**
+   * The group whose address (one label under the group host's handle domain) is `address`, while
+   * that is still its handle; null when there is none. Read without signing in. Provisioning asks
+   * it after a crash, before starting a community's home group again.
+   */
+  findGroupByAddress(address: string): Promise<string | null>;
+  /**
+   * Gives the group `handle`, a name outside the group host's handle domain that already names the
+   * group (its `/.well-known/atproto-did` answers the group's DID), as `actor`, who must be allowed
+   * to configure the group. Giving it the handle it already has succeeds.
+   */
+  setGroupHandle(input: { actor: string; groupDid: string; handle: string }): Promise<void>;
+  /**
+   * Writes a record in the group's public repo as `actor`, who must be able to write any kind of
+   * record as the group (its admins), or deletes it when `record` is null.
+   */
+  putGroupRecord(input: { actor: string; groupDid: string; collection: string; rkey: string; record: Record<string, unknown> | null }): Promise<void>;
 
   // ----- Membership ----------------------------------------------------------------------------
   /** Asks to join. On `admitted`, also writes the person's confirmation. */
@@ -219,6 +236,14 @@ export interface Gateway {
   readSpace(space: SpaceRef): AsyncIterable<SpaceRecord>;
   /** URIs the group has taken down in a space (unexpired `!takedown` labels by the group). */
   readTakedowns(space: SpaceRef): Promise<Set<string>>;
+  /**
+   * The space's revision, asked cheaply (the host's writer log after `since`, one request when
+   * nothing moved): `since` itself when nothing was written in the space after it, else a later
+   * revision, compared as strings. `since` is null, or a revision this answered within the last
+   * 72 hours (the host forgets removals after that). Null when the space does not exist. The host
+   * does not move it for policy changes, space creation or deletion, or a new handle.
+   */
+  spaceRevision(space: SpaceRef, since: string | null): Promise<string | null>;
   /** Asks the space's host to call our `notifySpaceUpdate` endpoint when the space changes. */
   watchSpace(space: SpaceRef): Promise<void>;
   /** DIDs of every Dog Park group the service account is a member of. The reconciler's worklist. */

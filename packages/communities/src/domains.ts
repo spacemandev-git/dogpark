@@ -7,10 +7,16 @@
  *
  * Member handles (`name.their.domain`) additionally need `*.their.domain` pointing at us and a
  * wildcard certificate; `setUpHandles` checks both.
+ *
+ * Certificates cost the operator money each month (a wildcard about ten times a plain one), and
+ * anyone can add a domain. So a certificate is requested only once a domain is verified and points
+ * at us, a wildcard only when an admin turns member handles on, and both are given up when the
+ * domain is removed, turns handles off, or finally fails its rechecks. Deleting a community removes
+ * its domains first (`remove` on each).
  */
 
 import { randomBytes } from 'node:crypto';
-import { CommunityError, type CommunityService, type DomainRow } from './communities.ts';
+import { CommunityError, type CommunityService, type DomainRow, type Tx } from './communities.ts';
 import { checkDomain } from './names.ts';
 import { DnsUnavailable, type Certificates, type CertificateInfo, type DnsRecord, type DnsResolver, type DomainTarget } from './ports.ts';
 
@@ -30,6 +36,16 @@ export type VerifyResult =
   | { ok: true; domain: DomainRow }
   | { ok: false; reason: 'token-missing' | 'not-pointing' | 'dns-unavailable' };
 
+/** How many certificates the operator is paying for, across every community. */
+export interface CertificateCounts {
+  /** Verified domains with a certificate requested or issued. */
+  domains: number;
+  /** Wildcard certificates requested for member handles. */
+  wildcards: number;
+  /** Claims not yet verified: these cost nothing. */
+  pending: number;
+}
+
 export interface Domains {
   /** Starts a claim. Answers the records the community must add. */
   add(communityId: string, input: string): Promise<{ domain: DomainRow; records: DnsRecord[] }>;
@@ -39,9 +55,16 @@ export interface Domains {
   refreshCertificate(domainId: string): Promise<CertificateInfo>;
   /** Links are built from this host once its certificate is issued. */
   makePrimary(domainId: string): Promise<void>;
+  /** Removes the domain and gives up its certificates. */
   remove(domainId: string): Promise<void>;
   /** Checks `*.<host>` and requests the wildcard certificate member handles need. */
   setUpHandles(domainId: string): Promise<{ ready: boolean; records: DnsRecord[]; certificate: CertificateInfo }>;
+  /** Stops member handles under the domain and gives up the wildcard certificate. */
+  turnOffHandles(domainId: string): Promise<void>;
+  /** For the site admin's page. */
+  counts(): CertificateCounts;
+  /** Run from a timer: tries again to give up certificates the provider has not deleted yet. */
+  releaseCertificates(): Promise<void>;
   /** Run from a timer: rechecks verified domains not checked for `RECHECK_EVERY_MS`. */
   recheck(): Promise<{ checked: number; failed: string[] }>;
 }
@@ -91,6 +114,38 @@ export function createDomains(
     `;
   }
 
+  /** Asks for a certificate, which is then not one to give up any more. */
+  async function requestCertificate(host: string): Promise<CertificateInfo> {
+    await db`DELETE FROM community_certificate_releases WHERE host = ${host}`;
+    return opts.certificates.request(host);
+  }
+
+  /** Notes, with the change that makes them useless, certificates to give up. */
+  async function noteRelease(tx: Tx, hosts: string[]) {
+    for (const host of hosts) {
+      await tx`INSERT INTO community_certificate_releases (host, since) VALUES (${host}, ${new Date(now())}) ON CONFLICT (host) DO NOTHING`;
+    }
+  }
+
+  /** Gives up what is noted. A failure is logged and tried again by the timer: the domain is gone either way. */
+  async function releaseCertificates() {
+    for (const { host } of await db<{ host: string }[]>`SELECT host FROM community_certificate_releases ORDER BY since LIMIT 100`) {
+      try {
+        await opts.certificates.remove(host);
+        await db`DELETE FROM community_certificate_releases WHERE host = ${host}`;
+      } catch (err) {
+        log('communities: certificate removal failed', { host, error: String(err) });
+      }
+    }
+  }
+
+  // A verified domain counts even when nothing was recorded: the request may have reached the
+  // provider and its answer been lost. Giving up one that does not exist is harmless.
+  const certificatesOf = (d: DomainRow) => [
+    ...(d.status === 'verified' || d.certStatus !== 'none' ? [d.host] : []),
+    ...(d.wildcardRequested ? [`*.${d.host}`] : [])
+  ];
+
   const domains: Domains = {
     async add(cid, input) {
       if (!service.byId(cid)) throw new CommunityError('not-found', 'No such community.');
@@ -102,7 +157,7 @@ export function createDomains(
       const holder = service.siteFor(host);
       if (holder.kind === 'community' && holder.community.id !== cid) throw new CommunityError('domain-taken', 'Another community uses that domain.');
       const allowed = await service.limits.check(cid, 'customDomains');
-      if (!allowed.ok) throw new CommunityError('limit', 'The plan does not include another custom domain.', allowed);
+      if (!allowed.ok) throw new CommunityError('limit', 'This community already has as many custom domains as it may have.', allowed);
       await db`
         INSERT INTO community_domains (community_id, host, token, created_at)
         VALUES (${cid}, ${host}, ${randomBytes(18).toString('base64url')}, ${new Date(now())})
@@ -151,7 +206,7 @@ export function createDomains(
       }
       log('communities: domain verified', { communityId: d.communityId, host: d.host });
       try {
-        await storeCert(d, await opts.certificates.request(d.host));
+        await storeCert(d, await requestCertificate(d.host));
       } catch (err) {
         // The domain is ours either way; the certificate is asked for again by refreshCertificate.
         log('communities: certificate request failed', { host: d.host, error: String(err) });
@@ -162,7 +217,9 @@ export function createDomains(
 
     async refreshCertificate(domainId) {
       const d = find(domainId);
-      const info = d.certStatus === 'none' ? await opts.certificates.request(d.host) : await opts.certificates.check(d.host);
+      // Anyone can claim a domain, and a certificate is paid for: never one for a domain not proven.
+      if (d.status !== 'verified') throw new CommunityError('domain-not-verified', 'Verify the domain first.');
+      const info = d.certStatus === 'none' ? await requestCertificate(d.host) : await opts.certificates.check(d.host);
       await storeCert(d, info);
       await service.core.refresh();
       return info;
@@ -180,13 +237,38 @@ export function createDomains(
 
     async remove(domainId) {
       const d = find(domainId);
-      await db`DELETE FROM community_domains WHERE id = ${d.id}`;
+      await db.begin(async (tx) => {
+        await tx`DELETE FROM community_domains WHERE id = ${d.id}`;
+        await noteRelease(tx, certificatesOf(d));
+      });
       await service.core.refresh();
-      if (d.status === 'verified') {
-        for (const h of [d.host, `*.${d.host}`]) {
-          await opts.certificates.remove(h).catch((err) => log('communities: certificate removal failed', { host: h, error: String(err) }));
+      await releaseCertificates();
+    },
+
+    async turnOffHandles(domainId) {
+      const d = find(domainId);
+      await db.begin(async (tx) => {
+        await tx`UPDATE community_domains SET handles_ready = false, wildcard_requested = false WHERE id = ${d.id}`;
+        // Handles under it would stop resolving anyway; removing them frees the names.
+        await tx`DELETE FROM community_handles WHERE community_id = ${d.communityId} AND handle LIKE ${'%.' + d.host.replace(/[%_\\]/g, '\\$&')}`;
+        if (d.wildcardRequested) await noteRelease(tx, [`*.${d.host}`]);
+      });
+      await service.core.refresh();
+      await releaseCertificates();
+    },
+
+    releaseCertificates,
+
+    counts() {
+      const out: CertificateCounts = { domains: 0, wildcards: 0, pending: 0 };
+      for (const c of service.all()) {
+        for (const d of service.core.domains(c.id)) {
+          if (d.status === 'pending') out.pending++;
+          if (d.status === 'verified' && d.certStatus !== 'none') out.domains++;
+          if (d.wildcardRequested) out.wildcards++;
         }
       }
+      return out;
     },
 
     async setUpHandles(domainId) {
@@ -202,7 +284,9 @@ export function createDomains(
       } catch (err) {
         if (!(err instanceof DnsUnavailable)) throw err;
       }
-      const certificate = await opts.certificates.request(`*.${d.host}`);
+      // Noted before asking, so a crash between the two still leaves it to be given up.
+      if (!d.wildcardRequested) await db`UPDATE community_domains SET wildcard_requested = true WHERE id = ${d.id}`;
+      const certificate = await requestCertificate(`*.${d.host}`);
       const ready = pointing && certificate.state === 'issued';
       await db`UPDATE community_domains SET handles_ready = ${ready} WHERE id = ${d.id}`;
       await service.core.refresh();
@@ -235,11 +319,17 @@ export function createDomains(
         const misses = d.misses + 1;
         const since = d.failingSince ?? t;
         if (misses >= RECHECK_MISSES && t - since >= RECHECK_FAILING_FOR_MS) {
-          await db`
-            UPDATE community_domains SET status = 'failed', is_primary = false, handles_ready = false,
-                   misses = ${misses}, last_checked_at = ${at}
-             WHERE id = ${d.id}
-          `;
+          // It stops answering as the community. Its certificates are given up; verifying it
+          // again asks for a new one.
+          await db.begin(async (tx) => {
+            await tx`
+              UPDATE community_domains SET status = 'failed', is_primary = false, handles_ready = false,
+                     wildcard_requested = false, cert_status = 'none', cert_detail = '',
+                     misses = ${misses}, last_checked_at = ${at}
+               WHERE id = ${d.id}
+            `;
+            await noteRelease(tx, certificatesOf(d));
+          });
           failed.push(d.id);
           log('communities: domain failed its rechecks', { communityId: d.communityId, host: d.host });
         } else {
@@ -250,6 +340,7 @@ export function createDomains(
         }
       }
       await service.core.refresh();
+      if (failed.length) await releaseCertificates();
       return { checked: due.length, failed };
     }
   };

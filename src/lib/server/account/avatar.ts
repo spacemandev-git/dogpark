@@ -107,3 +107,16 @@ export async function getAvatar(db: Db, accountId: string): Promise<StoredAvatar
 	`;
 	return row ?? null;
 }
+
+/**
+ * The picture `/avatars/<id>` serves: none for an account that is suspended, has no picture, or
+ * does not exist, which all answer the same 404 so the address says nothing about which it is.
+ */
+export async function publicAvatar(db: Db, accountId: string): Promise<(StoredAvatar & { accountId: string; version: number }) | null> {
+	const [row] = await db<(StoredAvatar & { accountId: string; version: number })[]>`
+		SELECT a.id AS account_id, a.avatar_version AS version, p.content_type, p.bytes, p.updated_at
+		FROM accounts a JOIN account_avatars p ON p.account_id = a.id
+		WHERE a.id = ${accountId} AND NOT a.is_suspended AND a.avatar_version > 0
+	`;
+	return row ?? null;
+}

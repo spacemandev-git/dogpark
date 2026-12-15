@@ -31,7 +31,6 @@ export interface Community {
   name: string;
   description: string;
   status: CommunityStatus;
-  plan: string;
   /** The group whose members are this community's members. Null only while `provisioning`. */
   homeGroupDid: Did | null;
   /** Whether Dog Park's directory shows it. An unlisted community still opens by its address. */
@@ -49,23 +48,14 @@ export interface Community {
 /** What a `Host` header names. */
 export type Site =
   | { kind: 'platform' }
-  | {
-      kind: 'community';
-      community: Community;
-      /**
-       * Set when this host still names the community but should not serve it: a custom domain
-       * after the plan that allowed it ended. The app answers with a redirect to this origin plus
-       * the request's path. Addition (not in the first draft of the contract).
-       */
-      redirectTo?: string;
-    }
+  | { kind: 'community'; community: Community }
   | { kind: 'unknown' };
 
 /**
- * The most a community's plan allows. `null` is no limit. A limit stops something new and never
- * touches what is already there.
+ * The most a community may have (`limits.ts`: the same for every community, unless a site admin
+ * changed one). `null` is no limit. A limit stops something new and never touches what is already there.
  */
-export interface PlanLimits {
+export interface Limits {
   members: number | null;
   /** Groups beside the home group. */
   groups: number | null;
@@ -123,7 +113,7 @@ export interface CommunityDirectory {
 }
 
 export interface CommunityLimits {
-  of(communityId: string): PlanLimits;
+  of(communityId: string): Limits;
   usage(communityId: string): Promise<Usage>;
   /** Asked before the thing is made. `adding` is how many, or how many bytes; 1 when left out. */
   check(communityId: string, name: LimitName, adding?: number): Promise<LimitCheck>;

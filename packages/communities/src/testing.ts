@@ -33,7 +33,8 @@ export async function createTestDb(label = 'communities'): Promise<TestDb> {
   const url = new URL(ADMIN_URL);
   url.pathname = `/${name}`;
   const sql = postgres(url.toString(), { max: 6, transform: postgres.camel, onnotice: () => {} });
-  const files = (await readdir(MIGRATIONS)).filter((f) => /^0[12]\d\d_.+\.sql$/.test(f)).sort();
+  // Every migration, not only the social and community ones: later files may refer to accounts.
+  const files = (await readdir(MIGRATIONS)).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
   for (const f of files) await sql.unsafe(await readFile(join(MIGRATIONS, f), 'utf8'));
   return {
     sql,
@@ -84,6 +85,7 @@ export class FakeCertificates implements Certificates {
   /** What a new request answers. */
   onRequest: CertificateInfo = { state: 'issued' };
   removed: string[] = [];
+  failRemove = false;
   async request(host: string) {
     const s = this.states.get(host) ?? this.onRequest;
     this.states.set(host, s);
@@ -93,6 +95,7 @@ export class FakeCertificates implements Certificates {
     return this.states.get(host) ?? { state: 'none' as const };
   }
   async remove(host: string) {
+    if (this.failRemove) throw new Error('The provider is down.');
     this.states.delete(host);
     this.removed.push(host);
   }

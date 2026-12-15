@@ -6,6 +6,7 @@
 	import { enhance } from '$app/forms';
 	import AvatarUploader from '#lib/components/member/AvatarUploader.svelte';
 	import Confirm from '#lib/components/admin/Confirm.svelte';
+	import CommunityMark from '#lib/platform/CommunityMark.svelte';
 	import { fmtDateTime } from '#lib/components/admin/format.ts';
 	import { signOutForgettingPush } from '#lib/components/site/sign-out.ts';
 	import type { PageProps } from './$types';
@@ -30,6 +31,33 @@
 			Your name, picture and bio are public, and the same in every community on Dog Park.
 		</p>
 	</header>
+
+	{#if data.deleted}
+		<p class="alert ok" role="status">{data.deleted} is deleted. Its groups are still there for their members.</p>
+	{/if}
+
+	<section class="stack" aria-labelledby="made-heading">
+		<h2 id="made-heading">Communities you started</h2>
+		{#if data.made.length}
+			<ul class="made">
+				{#each data.made as c (c.slug)}
+					<li class="panel">
+						<CommunityMark slug={c.slug} name={c.name} accent={c.accent} iconVersion={c.status === 'provisioning' ? 0 : c.iconVersion} size={44} />
+						<div class="stack" style="--gap: 2px; min-width: 0">
+							<a href="/manage/{c.slug}"><strong>{c.name}</strong></a>
+							<span class="muted small mono">{c.host}</span>
+						</div>
+						{#if c.status !== 'active'}
+							<span class="pill {c.status === 'suspended' ? 'danger' : 'warn'}">{c.status === 'suspended' ? 'Suspended' : 'Not finished'}</span>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+			<p class="help">Communities you help run but did not start are reached from their own app.</p>
+		{:else}
+			<p class="muted">None yet. <a href="/start">Start a community</a></p>
+		{/if}
+	</section>
 
 	<section class="stack" aria-labelledby="profile-heading">
 		<h2 id="profile-heading">Name and bio</h2>
@@ -132,3 +160,31 @@
 		</Confirm>
 	</section>
 </div>
+
+<style>
+	.made {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.made li {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.made .pill {
+		margin-left: auto;
+	}
+
+	.made a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		color: var(--ink);
+	}
+</style>
