@@ -3,8 +3,8 @@
  *
  * Timeouts: an upload request stays open while the file is processed, which for a large video is
  * minutes (each ffmpeg run is killed after TRANSCODE_TIMEOUT_MS, 20 minutes). Bun's idle timeout
- * is lifted for that one request through `server.timeout(request, 0)`; the composition root must
- * also set `maxRequestBodySize` above 500 MB, since Bun's default is 128 MB.
+ * is lifted for that one request through `server.timeout(request, 0)`, and `slow-answer.ts` keeps
+ * proxies on the way from cutting it; the composition root must also set `maxRequestBodySize` above 500 MB, since Bun's default is 128 MB.
  */
 
 import { Hono, type Context } from 'hono';
@@ -13,6 +13,7 @@ import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
 import { ApiError, invalid, notFound } from '../errors.ts';
 import { boundaryOf } from './multipart.ts';
 import { coreOf, createMediaCore, type MediaCore } from './service.ts';
+import { slowAnswer } from './slow-answer.ts';
 
 interface BunServerLike {
   timeout?: (request: Request, seconds: number) => void;
@@ -49,7 +50,8 @@ export function createMediaRoutes(deps: Deps, auth: AuthMiddleware, core: MediaC
     const body = c.req.raw.body;
     if (!body) throw invalid('Choose a file to upload.');
     keepAlive(c);
-    return c.json(await core.upload(c.var.viewer.did, body, boundary));
+    const received = Promise.withResolvers<void>();
+    return slowAnswer(core.upload(c.var.viewer.did, body, boundary, received.resolve), received.promise);
   });
 
   app.post('/api/media/encrypted', auth.requireOnboarded, async (c) => {

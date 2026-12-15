@@ -7,14 +7,16 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LIMITS } from '@dogpark/shared';
+import { LIMITS, type MediaInfo } from '@dogpark/shared';
 import sharp from 'sharp';
 import type { Deps } from '../context.ts';
+import { ApiError } from '../errors.ts';
 import { fakeAuth, fakeIndex, mount, testConfig, testDeps, type FakeIndex } from './fakes.ts';
 import { JobQueue, probe, run } from './ffmpeg.ts';
 import { createMediaCore, createMediaRoutes } from './index.ts';
 import { parseRange } from './routes.ts';
 import { UPLOADS_PER_PERSON } from './service.ts';
+import { slowAnswer } from './slow-answer.ts';
 import { sniffMime } from './sniff.ts';
 
 const LIMIT = LIMITS.attachmentMaxBytes;
@@ -119,7 +121,7 @@ describe('images', () => {
 
     const info = await uploadOk(new Uint8Array(jpeg), { type: 'image/jpeg', name: 'photo.jpg' });
     expect(info.status).toBe('ready');
-    expect(info.mime).toBe('image/jpeg');
+    expect(info.mime).toBe('image/webp');
     // Orientation 6 is a quarter turn: 600x400 is shown as 400x600.
     expect([info.width, info.height]).toEqual([400, 600]);
 
@@ -147,9 +149,16 @@ describe('images', () => {
     const stored = await download(info.id);
     expect(stored.length).toBe(info.size);
     const meta = await sharp(stored).metadata();
-    expect(meta.width).toBe(4000);
-    expect(info.mime).toBe(`image/${meta.format}`);
+    expect(meta.format).toBe('webp');
+    expect([meta.width, meta.height]).toEqual([2560, 1920]);
   }, 60_000);
+
+  test('a long screenshot keeps a width that can be read', async () => {
+    const tall = await sharp({ create: { width: 720, height: 8000, channels: 3, background: '#fafafa' } }).png().toBuffer();
+    const info = await uploadOk(new Uint8Array(tall), { type: 'image/png', name: 'thread.png' });
+    expect(info.mime).toBe('image/webp');
+    expect(info.width).toBeGreaterThan(600);
+  });
 
   test('an animated GIF stays animated', async () => {
     const frames = await Promise.all(
@@ -157,13 +166,13 @@ describe('images', () => {
     );
     const gif = await sharp(frames, { join: { animated: true } }).gif({ delay: [100, 100, 100], loop: 0 }).toBuffer();
     const info = await uploadOk(new Uint8Array(gif), { type: 'image/gif', name: 'a.gif' });
-    expect(info.mime).toBe('image/gif');
+    expect(info.mime).toBe('image/webp');
     expect([info.width, info.height]).toEqual([40, 30]);
     const meta = await sharp(await download(info.id)).metadata();
     expect(meta.pages).toBe(3);
   });
 
-  test('HEIC from an iPhone is converted to JPEG', async () => {
+  test('HEIC from an iPhone is converted to WebP', async () => {
     // macOS's sips is the only HEIC encoder available here; skip elsewhere.
     if (!Bun.which('sips')) return;
     const png = await saveTemp(new Uint8Array(await sharp({ create: { width: 320, height: 240, channels: 3, background: '#aabbcc' } }).png().toBuffer()), 'in.png');
@@ -172,7 +181,7 @@ describe('images', () => {
     const heic = new Uint8Array(await Bun.file(heicPath).arrayBuffer());
     expect(sniffMime(heic)).toBe('image/heic');
     const info = await uploadOk(heic, { type: 'image/heic', name: 'IMG_0001.HEIC' });
-    expect(info.mime).toBe('image/jpeg');
+    expect(info.mime).toBe('image/webp');
     expect([info.width, info.height]).toEqual([320, 240]);
   });
 
@@ -191,7 +200,7 @@ describe('images', () => {
     const heicPath = join(dir, 'portrait.heic');
     await run(['sips', '-s', 'format', 'heic', jpegPath, '--out', heicPath], { timeoutMs: 30_000 });
     const info = await uploadOk(new Uint8Array(await Bun.file(heicPath).arrayBuffer()), { type: 'image/heic', name: 'IMG_0003.HEIC' });
-    expect(info.mime).toBe('image/jpeg');
+    expect(info.mime).toBe('image/webp');
     expect([info.width, info.height]).toEqual([400, 600]);
     // A quarter turn clockwise takes the stored top-left corner to the top-right.
     const { data, info: raw } = await sharp(await download(info.id)).raw().toBuffer({ resolveWithObject: true });
@@ -256,6 +265,19 @@ describe('video and audio', () => {
     // Decodes end to end without errors.
     await run(['ffmpeg', '-v', 'error', '-xerror', '-i', out, '-f', 'null', '-'], { timeoutMs: 120_000 });
   }, 180_000);
+
+  test('a phone clip under 25 MB is made smaller too, not kept at the size it was filmed', async () => {
+    const src = join(dir, 'clip.mp4');
+    await ffmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60', '-t', '4', '-vf', 'noise=alls=20:allf=t',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '16M', '-f', 'mp4', src,
+    ]);
+    const bytes = new Uint8Array(await Bun.file(src).arrayBuffer());
+    expect(bytes.length).toBeLessThan(LIMIT);
+    const info = await uploadOk(bytes, { type: 'video/mp4', name: 'clip.mp4' });
+    expect([info.width, info.height]).toEqual([1280, 720]);
+    expect(info.size).toBeLessThan(bytes.length / 3);
+  }, 60_000);
 
   test('a small H.264 video is remuxed with faststart and its location dropped', async () => {
     const src = join(dir, 'small.mp4');
@@ -748,4 +770,18 @@ describe('serving', () => {
     const plain = await uploadOk(new TextEncoder().encode('notes'), { type: 'text/plain', name: 'plain.txt' });
     expect(deps.media.refsFor([plain.id], ALICE, { kind: 'group', id: PRIVATE_GROUP })[0]).not.toHaveProperty('alt');
   });
+});
+
+test('an upload that takes long to process is answered in time, and its failure still reaches the person', async () => {
+  const work = Promise.withResolvers<MediaInfo>();
+  const res = await slowAnswer(work.promise, Promise.resolve(), 5);
+  expect(res.status).toBe(200);
+  await Bun.sleep(20);
+  work.reject(new ApiError('UnsupportedMedia', 'This video could not be read.'));
+  const text = await res.text();
+  expect(text).toMatch(/^ {2,}\{/);
+  expect(JSON.parse(text)).toMatchObject({ status: 'failed', error: 'This video could not be read.' });
+
+  // Quick work keeps its own status, and nothing is said while the file is still arriving.
+  await expect(slowAnswer(Promise.reject(new ApiError('Forbidden', 'No.')), new Promise(() => {}), 5)).rejects.toThrow('No.');
 });

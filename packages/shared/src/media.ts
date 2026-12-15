@@ -28,9 +28,9 @@ export function mediaKindForMime(mime: string): MediaKind | null {
 export const ACCEPTED_MIMES: readonly string[] = [...IMAGE_MIMES, ...VIDEO_MIMES, ...AUDIO_MIMES, ...FILE_MIMES];
 
 export type UploadPlan =
-  /** Stored as uploaded (images are still re-encoded to strip metadata). */
+  /** Ready soon after it arrives. (Images are always re-encoded, which takes a second.) */
   | { action: 'store' }
-  /** Over the attachment limit, and a kind the server can shrink. */
+  /** Made smaller, which takes long enough to tell the person: any video, and whatever is over the limit. */
   | { action: 'compress' }
   | { action: 'reject'; reason: string };
 
@@ -45,7 +45,7 @@ export function planUpload(mime: string, size: number): UploadPlan {
   if (size > LIMITS.uploadHardMaxBytes) {
     return { action: 'reject', reason: `Files over ${formatBytes(LIMITS.uploadHardMaxBytes)} cannot be uploaded.` };
   }
-  if (size <= LIMITS.attachmentMaxBytes) return { action: 'store' };
+  if (size <= LIMITS.attachmentMaxBytes) return { action: kind === 'video' ? 'compress' : 'store' };
   if (kind === 'file') {
     return { action: 'reject', reason: `Documents over ${formatBytes(LIMITS.attachmentMaxBytes)} cannot be attached.` };
   }
@@ -56,6 +56,9 @@ export function planUpload(mime: string, size: number): UploadPlan {
 export function isCameraPhoto(mime: string): boolean {
   return ['image/jpeg', 'image/heic', 'image/heif'].includes(mime.toLowerCase().split(';')[0]!.trim());
 }
+
+/** A PNG over this is re-encoded before it goes into an encrypted chat. */
+const PNG_SHRINK_BYTES = 512 * 1024;
 
 /**
  * The same decision for an encrypted chat, where the server only ever sees ciphertext and so cannot
@@ -68,8 +71,8 @@ export function planEncryptedUpload(mime: string, size: number): UploadPlan {
   if (size <= 0) return { action: 'reject', reason: 'The file is empty.' };
   // A camera's photo is re-encoded on the device whatever its size. That takes out where it was
   // taken, which the server does for posts and cannot do here, and it turns an iPhone's HEIC into
-  // a JPEG, which every device opens.
-  if (isCameraPhoto(mime)) return { action: 'compress' };
+  // a format every device opens. A big PNG is a photo or a screenshot that shrinks to a fraction.
+  if (isCameraPhoto(mime) || (mime.startsWith('image/png') && size > PNG_SHRINK_BYTES)) return { action: 'compress' };
   if (size <= LIMITS.attachmentMaxBytes) return { action: 'store' };
   if (kind === 'image') return { action: 'compress' };
   return {

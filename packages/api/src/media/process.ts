@@ -1,7 +1,8 @@
 /**
- * Turns an uploaded file into what is stored: images re-encoded without metadata, video and audio
- * remuxed or transcoded under the attachment limit with location data dropped, documents as they
- * are. Every output and thumbnail is written into `work`, a directory the caller removes.
+ * Turns an uploaded file into what is stored, small: every picture becomes a WebP, video becomes
+ * 720p H.264 unless it is already light, and audio is remuxed or transcoded under the attachment
+ * limit. Metadata, location included, is dropped from all of them. Documents are kept as they are.
+ * Stored bytes are paid for every month and again each time somebody looks at them. Every output and thumbnail is written into `work`, a directory the caller removes.
  */
 
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ export interface ProcessOutput {
   height: number;
   durationMs: number;
   thumbPath: string | null;
-  /** True when the upload was over the limit and was shrunk to fit. */
+  /** True when the upload was over the attachment limit and was shrunk to fit. */
   compressed: boolean;
 }
 
@@ -44,9 +45,13 @@ export interface ProcessTools {
   limit?: number;
 }
 
-/** Long edge of a stored still image. Phone cameras exceed it; nothing on a screen needs more. */
-const IMAGE_MAX_EDGE = 4096;
-const GIF_MAX_EDGE = 1080;
+/**
+ * Pixels in a stored still image: a 4:3 photo becomes 2560 by 1920, which fills any phone or laptop
+ * screen. Counted in pixels, not by the long edge, so a long screenshot stays readable.
+ */
+const IMAGE_MAX_PIXELS = 2560 * 1920;
+/** WebP itself stops at 16383. */
+const IMAGE_MAX_EDGE = 8192;
 const THUMB_EDGE = 480;
 /**
  * Decoding beyond this many pixels is refused: a decompression bomb, not a photo. It admits a
@@ -97,10 +102,6 @@ export async function processUpload(input: ProcessInput, tools: ProcessTools): P
 const FFMPEG_BASE = ['-hide_banner', '-nostdin', '-y', '-loglevel', 'error'];
 
 // ----- Images ------------------------------------------------------------------------------------
-
-type StillFormat = 'jpeg' | 'png' | 'webp';
-
-const MIME_OF: Record<StillFormat | 'gif', string> = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 
 /**
  * Decodes a HEIC photo to PNG. Phone cameras store a photo as a grid of 512-pixel tiles.
@@ -154,39 +155,28 @@ async function encodeImage(source: string, input: ProcessInput, limit: number): 
   }
   const pages = meta.pages ?? 1;
   const animated = pages > 1 && (meta.format === 'gif' || meta.format === 'webp');
-  const hasAlpha = meta.hasAlpha === true;
-
-  // Keep each format where it is the right one; convert what not every client can show.
-  let format: StillFormat | 'gif';
-  if (meta.format === 'gif') format = animated ? 'gif' : 'png';
-  else if (meta.format === 'webp') format = 'webp';
-  else if (meta.format === 'png') format = 'png';
-  else if (meta.format === 'jpeg') format = 'jpeg';
-  else format = hasAlpha ? 'webp' : 'jpeg';
-  // HEIC and AVIF do not show everywhere (and HEIC may arrive here already decoded to PNG).
-  if (input.mime === 'image/heic' || input.mime === 'image/avif') format = hasAlpha ? 'webp' : 'jpeg';
-
-  const lossy: StillFormat | 'gif' = format === 'png' ? (hasAlpha ? 'webp' : 'jpeg') : format;
-  const steps: { edge: number; quality: number; format: StillFormat | 'gif' }[] = animated
-    ? [GIF_MAX_EDGE, 800, 640, 480, 360, 240].map((edge, i) => ({ edge, quality: 80 - i * 8, format }))
-    : [IMAGE_MAX_EDGE, 3072, 2560, 2048, 1600, 1280].map((edge, i) => ({ edge, quality: 85 - i * 5, format: lossy }));
-  // A PNG is tried as PNG first; one still too big is a photo saved as PNG, and lossy suits it.
-  if (format === 'png') steps.unshift({ edge: IMAGE_MAX_EDGE, quality: 100, format: 'png' });
+  const { width = 1, height = 1 } = meta;
+  // The first step is nearly always the one kept; the rest are for pictures that barely compress.
+  const steps = animated
+    ? [720, 540, 400, 280].map((edge, i) => ({ edge, quality: 70 - i * 10 }))
+    : [1, 0.75, 0.5, 0.3].map((share, i) => ({
+        edge: Math.round(Math.min(IMAGE_MAX_EDGE, Math.max(width, height) * Math.min(1, share * Math.sqrt(IMAGE_MAX_PIXELS / (width * height))))),
+        quality: 80 - i * 10,
+      }));
 
   for (let i = 0; i < steps.length; i++) {
-    const { edge, quality, format: stepFormat } = steps[i]!;
+    const { edge, quality } = steps[i]!;
     let pipeline = sharp(source, { animated, limitInputPixels: MAX_INPUT_PIXELS });
     // Auto-orient from EXIF; animated images carry no orientation. Metadata is dropped by default.
     if (!animated) pipeline = pipeline.rotate();
-    pipeline = pipeline.resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
-    if (stepFormat === 'jpeg') pipeline = pipeline.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
-    else if (stepFormat === 'png') pipeline = pipeline.png({ compressionLevel: 9, adaptiveFiltering: true });
-    else if (stepFormat === 'webp') pipeline = pipeline.webp({ quality, effort: 4 });
-    else pipeline = pipeline.gif({ colours: Math.max(64, 256 - i * 48), effort: 7 });
-    const target = join(input.work, `image-${i}.${stepFormat === 'jpeg' ? 'jpg' : stepFormat}`);
+    const target = join(input.work, `image-${i}.webp`);
     let info: OutputInfo;
     try {
-      info = await pipeline.toFile(target);
+      info = await pipeline
+        .resize(edge, edge, { fit: 'inside', withoutEnlargement: true })
+        // A PNG is mostly a screenshot or a drawing, whose coloured text blurs without the better subsampling.
+        .webp({ quality, effort: animated ? 3 : 4, smartSubsample: meta.format === 'png' })
+        .toFile(target);
     } catch {
       throw failed('This image could not be processed. It may be damaged.');
     }
@@ -198,7 +188,7 @@ async function encodeImage(source: string, input: ProcessInput, limit: number): 
         .toFile(thumbPath);
       return {
         path: target,
-        mime: MIME_OF[stepFormat],
+        mime: 'image/webp',
         size: info.size,
         width: info.width,
         // An animated output is a vertical strip of its frames.
@@ -238,6 +228,16 @@ const inputArgs = (input: ProcessInput): string[] => {
 /** Global and per-stream metadata (GPS location, device, owner) and chapters are not carried over. */
 const STRIP = ['-map_metadata', '-1', '-map_chapters', '-1', '-sn', '-dn'];
 
+/**
+ * A video lighter than this (kbit/s, sound included) is kept as it is if every browser plays it:
+ * it is about what our own encoding may reach at most, so encoding it again would save little.
+ * A phone records at 10,000 and up.
+ */
+const LIGHT_KBPS = 3000;
+
+/** x264's constant quality. Most clips come out well under their rung's `maxKbps`. */
+const VIDEO_CRF = 24;
+
 /** Short edge, and the least video bitrate (kbit/s) that still looks acceptable at it. */
 const LADDER = [
   { edge: 720, minKbps: 1000, maxKbps: 2500 },
@@ -263,12 +263,14 @@ async function processVideo(input: ProcessInput, tools: ProcessTools, limit: num
   const isoContainer = ['video/mp4', 'video/quicktime', 'video/3gpp'].includes(input.mime);
   const webmContainer = input.mime === 'video/webm';
   const audioOk = (codecs: string[]) => !info.audio || codecs.includes(info.audio.codec);
-  // H.264 in MP4 and VP8/VP9/AV1 in WebM play in every browser the site supports, so they are only remuxed.
+  const seconds = info.durationMs / 1000;
+  const light = (input.size * 8) / seconds / 1000 <= LIGHT_KBPS;
+  // H.264 in MP4 and VP8/VP9/AV1 in WebM play in every browser the site supports, so a light one is only remuxed.
   // HEVC (the iPhone default) does not play in every browser, so it is transcoded like the rest.
   const remuxMp4 = isoContainer && info.video.codec === 'h264' && audioOk(['aac', 'mp3']);
   const remuxWebm = webmContainer && ['vp8', 'vp9', 'av1'].includes(info.video.codec) && audioOk(['opus', 'vorbis']);
 
-  if (input.size <= limit && (remuxMp4 || remuxWebm)) {
+  if (light && input.size <= limit && (remuxMp4 || remuxWebm)) {
     const out = join(input.work, remuxMp4 ? 'video.mp4' : 'video.webm');
     await run(
       [
@@ -285,7 +287,7 @@ async function processVideo(input: ProcessInput, tools: ProcessTools, limit: num
     if (size <= limit) return finishVideo(out, remuxMp4 ? 'video/mp4' : 'video/webm', size, input, tools, false);
   }
 
-  const seconds = info.durationMs / 1000;
+  // What would fill the limit. Quality decides the size of a short video; this bounds a long one.
   const totalKbps = (limit * 0.92 * 8) / seconds / 1000;
   const audioKbps = !info.audio ? 0 : totalKbps > 1200 ? 128 : totalKbps > 500 ? 96 : 64;
   let videoKbps = totalKbps - audioKbps;
@@ -312,7 +314,7 @@ async function processVideo(input: ProcessInput, tools: ProcessTools, limit: num
         '-map', '0:v:0', '-map', '0:a:0?', ...STRIP,
         '-vf', scale, '-fpsmax', '30',
         '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high',
-        '-b:v', `${videoKbps}k`, '-maxrate', `${Math.floor(videoKbps * 1.5)}k`, '-bufsize', `${videoKbps * 2}k`,
+        '-crf', String(VIDEO_CRF), '-maxrate', `${videoKbps}k`, '-bufsize', `${videoKbps * 2}k`,
         ...(info.audio ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`, '-ac', '2'] : []),
         '-max_muxing_queue_size', '1024',
         '-movflags', '+faststart', '-f', 'mp4', out,

@@ -92,7 +92,7 @@ function timedMutes(hub: RealtimeHub): Readable<Loadable<ReadonlyMap<string, num
 /** Longest side of an encrypted image's thumbnail, and its byte budget. */
 const THUMB_DIMENSION = 320;
 const THUMB_MAX_BYTES = 48 * 1024;
-const IMAGE_MAX_DIMENSION = 4096;
+const IMAGE_MAX_DIMENSION = 2560;
 const ROTATION_ATTEMPTS = 4;
 const EPOCH_WAIT_MS = 3_000;
 const KEY_WAIT_MS = 8_000;
@@ -1181,7 +1181,7 @@ export class ChatEngine {
       const { id } = await this.session.api.uploadEncrypted(encrypted.ciphertext, { chatId, kind }, ({ sent, total: t }) =>
         onProgress(Math.min(1, (base + (t > 0 ? (sent / t) * file.size : 0)) / total)),
       );
-      // A re-encoded photo goes by its new name: `IMG_0001.HEIC` that holds a JPEG opens nowhere once saved.
+      // A re-encoded photo goes by its new name: `IMG_0001.HEIC` that holds a WebP opens nowhere once saved.
       const ref: EncryptedMediaRef = { id, kind, mime: file.type || original.type, size: bytes.length, name: file.name || original.name, key: encrypted.key, nonce: encrypted.nonce };
       if (width) ref.width = width;
       if (height) ref.height = height;

@@ -58,7 +58,8 @@ export interface MediaCore {
   canRead(row: MediaRow, did: string): boolean;
   sharedBanner(row: MediaRow, token: string): boolean;
   info(row: MediaRow): MediaInfo;
-  upload(did: string, body: ReadableStream<Uint8Array>, boundary: string): Promise<MediaInfo>;
+  /** `onReceived` is called once the whole file has arrived, before the work on it starts. */
+  upload(did: string, body: ReadableStream<Uint8Array>, boundary: string, onReceived?: () => void): Promise<MediaInfo>;
   uploadEncrypted(did: string, chatId: string, kind: string, body: ReadableStream<Uint8Array>): Promise<{ id: string }>;
   service: MediaService;
 }
@@ -78,9 +79,9 @@ const sharedQueue = new JobQueue(FFMPEG_CONCURRENCY, FFMPEG_MAX_WAITING);
  * Bytes of uploads that may be on the machine's disk at once, across everyone. An upload is
  * written to disk as it arrives and stays until it has been processed, and nothing about a request
  * says in advance how big it will turn out, so the bytes are counted as they land. The budget is
- * six of the largest uploads: the two ffmpeg may be working on and the four it lets wait.
+ * six of the largest uploads (the Dockerfile says where that disk space comes from).
  */
-export const SPOOL_BUDGET_BYTES = (FFMPEG_CONCURRENCY + FFMPEG_MAX_WAITING) * LIMITS.uploadHardMaxBytes;
+export const SPOOL_BUDGET_BYTES = 6 * LIMITS.uploadHardMaxBytes;
 /** Uploads one person may have under way. `@dogpark/client` sends three at a time. */
 export const UPLOADS_PER_PERSON = 4;
 
@@ -210,10 +211,15 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
     throw new ApiError('UnsupportedMedia', 'This kind of file cannot be attached, or its contents could not be recognised.');
   }
 
-  const upload = (did: string, body: ReadableStream<Uint8Array>, boundary: string): Promise<MediaInfo> =>
-    underway(did, (take) => receive(did, body, boundary, take));
+  const upload: MediaCore['upload'] = (did, body, boundary, onReceived) => underway(did, (take) => receive(did, body, boundary, take, onReceived));
 
-  async function receive(did: string, body: ReadableStream<Uint8Array>, boundary: string, take: (bytes: number) => void): Promise<MediaInfo> {
+  async function receive(
+    did: string,
+    body: ReadableStream<Uint8Array>,
+    boundary: string,
+    take: (bytes: number) => void,
+    onReceived?: () => void,
+  ): Promise<MediaInfo> {
     const work = await mkdtemp(join(tmpRoot, 'dogpark-upload-'));
     try {
       const fields: Record<string, string> = {};
@@ -283,8 +289,10 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
       const got = file as { name: string; contentType: string; size: number } | null;
       const scope = place as ReturnType<typeof authorizeUpload> | null;
       if (!got || !scope) throw invalid('Choose a file to upload.');
-      // Now that the size is known: room for all of it.
-      if (scope.kind === 'group') await requireRoom(deps, deps.communities.communityOf(scope.id)?.id ?? null, 'storageBytes', got.size);
+      // Now that the size is known: room for all of it, or for the most it can be once it is stored.
+      if (scope.kind === 'group') {
+        await requireRoom(deps, deps.communities.communityOf(scope.id)?.id ?? null, 'storageBytes', Math.min(got.size, limits.attachment));
+      }
       const { mime, kind } = await identify(spool, got.size, got.contentType);
       const plan = planUpload(mime, got.size);
       if (plan.action === 'reject') {
@@ -323,6 +331,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
         alt: cleanAlt(fields.alt ?? ''),
       };
       await index.putMedia(row);
+      onReceived?.();
 
       const stored: string[] = [];
       try {

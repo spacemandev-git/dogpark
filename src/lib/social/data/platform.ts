@@ -52,7 +52,11 @@ function pickFiles(options: { accept: readonly string[]; multiple: boolean; sour
   });
 }
 
-/** Re-encodes an image on a canvas, stepping quality and then size down until it fits. */
+/**
+ * Re-encodes an image on a canvas, stepping quality and then size down until it fits. WebP, at
+ * about half a JPEG's size; a browser that cannot write it (Safari) answers with a PNG instead, and
+ * then it is a JPEG on white, since a JPEG cannot be see-through.
+ */
 async function shrinkImage(file: PickedFile, options: { maxBytes: number; maxDimension: number }): Promise<PickedFile & { width: number; height: number }> {
   const bitmap = await createImageBitmap(await blobOf(file)).catch(() => {
     throw new Error(`${file.name} could not be read as an image.`);
@@ -68,10 +72,17 @@ async function shrinkImage(file: PickedFile, options: { maxBytes: number; maxDim
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('This browser cannot resize images.');
       ctx.drawImage(bitmap, 0, 0, width, height);
-      for (const quality of [0.85, 0.7, 0.55]) {
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', quality));
+      const encode = (type: string, quality: number) => new Promise<Blob | null>((r) => canvas.toBlob(r, type, quality));
+      for (const quality of [0.8, 0.65, 0.5]) {
+        let blob = await encode('image/webp', quality);
+        if (blob?.type !== 'image/webp') {
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          blob = await encode('image/jpeg', quality);
+        }
         if (blob && blob.size <= options.maxBytes) {
-          const name = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          const name = file.name.replace(/\.[^.]+$/, '') + (blob.type === 'image/webp' ? '.webp' : '.jpg');
           return { ...pickedFromFile(blob, name), width, height };
         }
       }

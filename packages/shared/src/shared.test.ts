@@ -257,17 +257,17 @@ describe('media', () => {
 
   test('stores small files, compresses big media, refuses big documents', () => {
     expect(planUpload('image/jpeg', 2 * MB)).toEqual({ action: 'store' });
-    expect(planUpload('video/mp4', LIMITS.attachmentMaxBytes)).toEqual({ action: 'store' });
-    expect(planUpload('video/mp4', LIMITS.attachmentMaxBytes + 1)).toEqual({ action: 'compress' });
+    expect(planUpload('image/jpeg', LIMITS.attachmentMaxBytes + 1)).toEqual({ action: 'compress' });
+    expect(planUpload('video/mp4', 2 * MB)).toEqual({ action: 'compress' });
     expect(planUpload('application/pdf', 30 * MB).action).toBe('reject');
     expect(planUpload('application/x-msdownload', 1 * MB).action).toBe('reject');
     expect(planUpload('video/mp4', LIMITS.uploadHardMaxBytes + 1).action).toBe('reject');
   });
 
   test('encrypted chats shrink images on the device and refuse oversized video', () => {
-    expect(planEncryptedUpload('image/png', 30 * MB)).toEqual({ action: 'compress' });
-    expect(planEncryptedUpload('image/png', 2 * MB)).toEqual({ action: 'store' });
-    // A camera's photo is re-encoded at any size: its location comes out, and HEIC becomes JPEG.
+    expect(planEncryptedUpload('image/png', 2 * MB)).toEqual({ action: 'compress' });
+    expect(planEncryptedUpload('image/png', 100 * 1024)).toEqual({ action: 'store' });
+    // A camera's photo is re-encoded at any size: its location comes out, and HEIC opens everywhere.
     expect(planEncryptedUpload('image/jpeg', 2 * MB)).toEqual({ action: 'compress' });
     expect(planEncryptedUpload('image/heic', 2 * MB)).toEqual({ action: 'compress' });
     expect(planEncryptedUpload('IMAGE/HEIF', 2 * MB)).toEqual({ action: 'compress' });

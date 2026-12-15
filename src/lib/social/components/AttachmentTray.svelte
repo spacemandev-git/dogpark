@@ -1,6 +1,6 @@
 <!-- Files attached in a composer, each with its upload progress, a compression note, or why it failed. -->
 <script lang="ts">
-  import { LIMITS, formatBytes } from '@dogpark/shared';
+  import { formatBytes } from '@dogpark/shared';
   import Icon from '../icons/Icon.svelte';
   import type { IconName } from '../icons/paths.ts';
   import IconButton from '../ui/IconButton.svelte';
@@ -33,7 +33,7 @@
             {#if upload.status === 'uploading'}
               Uploading · {Math.round(upload.progress * 100)}% of {formatBytes(upload.size)}
             {:else if upload.status === 'compressing'}
-              {formatBytes(upload.size)} is over {formatBytes(LIMITS.attachmentMaxBytes)}, so it is being compressed. This can take a minute.
+              Making it smaller so it loads fast. This can take a minute.
             {:else if upload.status === 'failed'}
               <span class="error">{upload.error ?? 'This file could not be uploaded.'}</span>
             {:else}

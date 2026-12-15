@@ -331,11 +331,11 @@ describe('chat engine', () => {
     await alice.social.chats.sendFiles(chatId, [bigPhoto]);
     const [, second] = await messagesOf(bob, chatId, (m) => m.length === 2);
     const shrunk = (second!.body as { kind: 'message'; payload: import('@dogpark/shared').ChatPayload }).payload.media![0]!;
-    expect(shrunk).toMatchObject({ mime: 'image/jpeg', width: 4096 });
+    expect(shrunk).toMatchObject({ mime: 'image/jpeg', width: 2560 });
     expect(shrunk.size).toBeLessThanOrEqual(25 * 1024 * 1024);
   });
 
-  test('a photo is re-encoded before it is sent, whatever its size, and a HEIC goes as a JPEG', async () => {
+  test('a photo is re-encoded before it is sent, whatever its size, and a HEIC goes as what the device can write', async () => {
     const { alice, bob } = await setUp();
     const chatId = await alice.social.chats.openDm(BOB);
     // The fake encoder keeps the bytes and renames the file; a real one writes a JPEG with no
@@ -350,11 +350,11 @@ describe('chat engine', () => {
     const [message] = await messagesOf(bob, chatId, (m) => m.length === 1);
     const media = (message!.body as { kind: 'message'; payload: import('@dogpark/shared').ChatPayload }).payload.media!;
     expect(media.map((ref) => [ref.name, ref.mime, ref.width])).toEqual([
-      ['IMG_0001.jpg', 'image/jpeg', 4096],
-      ['beach.jpg', 'image/jpeg', 4096],
+      ['IMG_0001.jpg', 'image/jpeg', 2560],
+      ['beach.jpg', 'image/jpeg', 2560],
     ]);
     // Each photo once at full size and once for its thumbnail.
-    expect(shrinks).toEqual(['IMG_0001.HEIC 4096', 'IMG_0001.jpg 320', 'beach.jpg 4096', 'beach.jpg 320']);
+    expect(shrinks).toEqual(['IMG_0001.HEIC 2560', 'IMG_0001.jpg 320', 'beach.jpg 2560', 'beach.jpg 320']);
 
     // A device that cannot read the photo does not send it as it is: its location would go too.
     alice.platform.shrinkImage = () => Promise.reject(new Error('IMG_0002.HEIC could not be read as an image.'));

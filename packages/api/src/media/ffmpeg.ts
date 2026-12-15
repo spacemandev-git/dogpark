@@ -6,8 +6,8 @@
 
 /** Two jobs at once keeps a 2–4 CPU machine responsive; more only makes each job slower. */
 export const FFMPEG_CONCURRENCY = 2;
-/** Uploads waiting beyond this are refused instead of queued for many minutes. */
-export const FFMPEG_MAX_WAITING = 4;
+/** Uploads waiting beyond this are refused. A phone clip takes seconds, so this many is a short wait. */
+export const FFMPEG_MAX_WAITING = 12;
 
 export class JobQueue {
   private running = 0;
