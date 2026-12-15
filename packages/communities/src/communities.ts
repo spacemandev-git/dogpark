@@ -11,7 +11,7 @@
 import type postgres from 'postgres';
 import { randomBytes } from 'node:crypto';
 import { checkDomain, handleLabelProblem, normalizeHost, slugProblem } from './names.ts';
-import { COMMUNITIES_PER_PERSON, DELETED_COUNTS_FOR_MS, WARNING_RATIO, limitsFor, parseOverrides, type LimitOverrides } from './limits.ts';
+import { COMMUNITIES_PER_PERSON, DELETED_COUNTS_FOR_MS, PERSONAL_STORAGE_BYTES, WARNING_RATIO, limitsFor, parseOverrides, type LimitOverrides } from './limits.ts';
 import type {
   Communities,
   Community,
@@ -634,6 +634,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         return { members, groups: groups.filter((g) => g !== row.homeGroupDid).length, storageBytes };
       },
       check: (id, name, adding) => checkWith(db, id, name, adding),
+      personalStorageBytes: selfHosted ? null : PERSONAL_STORAGE_BYTES,
       async warnings(id) {
         const limits = limitsOf(id);
         const out: { name: LimitName; limit: number; used: number }[] = [];

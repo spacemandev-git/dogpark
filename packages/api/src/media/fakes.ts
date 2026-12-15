@@ -100,6 +100,7 @@ export function fakeIndex(): FakeIndex {
     getChatMember: (c, m) => chatMembers.get(`${c}#${m}`),
     listChatMembers: (c) => [...chatMembers.values()].filter((m) => m.chatId === c),
     getMedia: (id) => media.get(id),
+    listMediaOf: (did) => [...media.values()].filter((m) => m.ownerDid === did),
     async putMedia(row) {
       media.set(row.id, { ...row });
     },

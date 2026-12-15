@@ -391,6 +391,7 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 
 		getMedia: (id) => copyOf(t.media.get(id)),
 		listMediaIn: (scopeKind, scopeId) => copies(t.media.find(['scopeKind', 'scopeId'], scopeKind, scopeId)).sort(by((m) => m.createdAt, (m) => m.id)),
+		listMediaOf: (ownerDid) => copies(t.media.find(['ownerDid'], ownerDid)).sort(by((m) => m.createdAt, (m) => m.id)),
 
 		getChatMember: (chatId, did) => copyOf(t.chat_member.get(chatId, did)),
 		listChatMembers: (chatId) => copies(t.chat_member.find(['chatId'], chatId)).sort(by((m) => m.joinedAt, (m) => m.memberDid)),
@@ -473,6 +474,7 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		// ---- Writes -------------------------------------------------------------------------------------
 		putUser: (row) => write((tx, c) => writes.putUser(tx, c, row)),
 		putUserPrivate: (row) => write((tx, c) => writes.putUserPrivate(tx, c, row)),
+		deleteUser: (did) => write((tx, c) => writes.deleteUser(tx, c, did)),
 		putPushDevice: (row) => write((tx, c) => writes.putPushDevice(tx, c, row)),
 		deletePushDevice: (id) => write((tx, c) => writes.deletePushDevice(tx, c, id)),
 		putGroup: (row) => write((tx, c) => writes.putGroup(tx, c, row)),

@@ -155,6 +155,7 @@ verified; `turnOffHandles` deletes the handles under the domain.
 | Largest upload | 500 MB | 4 GB |
 | Custom domains | 1, with member handles | 100 |
 | Communities per person | 3, more if a site admin allows | the same, none for site admins |
+| One person's files outside any community | 5 GB | no limit |
 
 `null` is no limit everywhere: `check` answers `ok` without counting, warnings skip it. No
 community shows a "Powered by Dog Park" line.
@@ -170,6 +171,10 @@ community shows a "Powered by Dog Park" line.
 - Usage: members are counted live from `social_memberships` of the home group, leaving out holders
   of an `is_bot` role; storage is `social_media.size` of the community's groups (scope `group`,
   not `failed`); groups and domains from our own tables.
+- Files in chats, and in groups no community here owns (a deleted community's, another
+  deployment's), count against the person who sent them (`PERSONAL_STORAGE_BYTES`, checked by
+  `requireFileRoom` in `packages/api`). Messages themselves are never limited. When a chat's last
+  member leaves, its files are removed within the hour (`src/lib/server/social/chat-files.ts`).
 - Never limited: history, encrypted chat, push, RSVPs and check-in, adding outside groups
   (`NEVER_LIMITED`). The site lists these, so an entry is added only once the feature exists.
 - A community somebody deleted still counts toward their three for 30 days (`community_slugs.taken_by`).
@@ -187,8 +192,10 @@ page shows how many domain and wildcard certificates are held in all.
 ## When a person deletes their account
 
 `deleteAccountData` (`src/lib/server/account/profile.ts`) also calls `forgetPerson(did)`: the
-outside groups they added to any community's app and their member handles go. Communities they
-made stay; they are their members' too.
+outside groups they added to any community's app and their member handles go. So does what the
+social index keeps about them (`deleteUser`): name, picture, public key, chat key backup, last
+location, notifications and their settings, push devices. What they posted, joined and RSVPed to
+stays, under their account's DID. Communities they made stay; they are their members' too.
 
 ## The public record
 

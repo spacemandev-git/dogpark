@@ -1,7 +1,7 @@
 /**
  * The community a request is for, and what that changes: which groups are listed to a viewer (the
  * community's own and the outside groups they added), how a group names its community, and the
- * plan's limits on anything new.
+ * limits on anything new.
  *
  * Listing is all this decides. Who may read a group is decided by membership alone
  * (`access.ts`), and nothing here is ever consulted for that: a group left out of a list is still
@@ -59,11 +59,30 @@ export function limitReached(details: LimitDetails): ApiError {
 }
 
 /**
- * Refuses something new that the community's plan has no room for. A group that belongs to no
- * community (`communityId` null) has no plan and nothing to count against.
+ * Refuses something new that the community has no room for. A group that belongs to no community
+ * (`communityId` null) has nothing to count against; its files do (`requireFileRoom`).
  */
 export async function requireRoom(deps: Pick<Deps, 'limits'>, communityId: string | null, name: LimitName, adding = 1): Promise<void> {
   if (!communityId) return;
   const check = await deps.limits.check(communityId, name, adding);
   if (!check.ok) throw limitReached({ name: check.name, limit: check.limit, used: check.used });
+}
+
+/**
+ * Refuses a file there is no room for. One in a community's group counts against the community;
+ * any other (a chat's, or a group's that no community here owns: `groupDid` null or unowned)
+ * counts against the person who sends it.
+ */
+export async function requireFileRoom(deps: Pick<Deps, 'limits' | 'communities' | 'index'>, did: string, groupDid: string | null, adding = 1): Promise<void> {
+  const owner = groupDid ? deps.communities.communityOf(groupDid) : null;
+  if (owner) return requireRoom(deps, owner.id, 'storageBytes', adding);
+  const limit = deps.limits.personalStorageBytes;
+  if (limit === null) return;
+  let used = 0;
+  for (const row of deps.index.listMediaOf(did)) {
+    if (row.scopeKind !== 'group' || !deps.communities.communityOf(row.scopeId)) used += row.size;
+  }
+  if (used + adding <= limit) return;
+  const gb = Math.round(limit / 1024 ** 3);
+  throw new ApiError('PayloadTooLarge', `You have used the ${gb} GB you have for files in chats and in groups outside a community. Delete some messages or posts with files to make room.`);
 }

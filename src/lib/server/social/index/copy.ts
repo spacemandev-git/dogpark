@@ -61,7 +61,7 @@ export const SHAPES: { readonly [K in CachedName]: Shape<K> } = {
 	event: { key: ['uri'], indexes: [['groupDid'], ['shareToken']] },
 	rsvp: { key: ['eventUri', 'attendeeDid'], indexes: [['eventUri'], ['attendeeDid']] },
 	ticket: { key: ['eventUri', 'attendeeDid'], indexes: [['eventUri'], ['attendeeDid']] },
-	media: { key: ['id'], indexes: [['scopeKind', 'scopeId']] },
+	media: { key: ['id'], indexes: [['scopeKind', 'scopeId'], ['ownerDid']] },
 	chat_member: { key: ['chatId', 'memberDid'], indexes: [['chatId'], ['memberDid']] },
 	notify_setting: { key: ['did', 'scope', 'target'], indexes: [['did'], ['scope', 'target']] }
 };

@@ -122,7 +122,7 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
 
   /**
    * Refuses a new member of a home group, which is a new member of its community, when the
-   * community's plan has no room. Any other group's members count for nothing.
+   * community has no room. Any other group's members count for nothing.
    */
   const requireMemberRoom = async (groupDid: string) => {
     if (isHomeGroup(deps, groupDid)) await requireRoom(deps, communities.communityOf(groupDid)?.id ?? null, 'members');

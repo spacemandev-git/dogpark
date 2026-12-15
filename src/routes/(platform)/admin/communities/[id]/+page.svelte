@@ -1,6 +1,7 @@
 <!-- /admin/communities/<id>: the community at a glance, its limits and domains, how its making went, the actions, and its history. -->
 <script lang="ts">
 	import ActionMessage from '#lib/components/admin/ActionMessage.svelte';
+	import CommunityReport from '#lib/components/admin/CommunityReport.svelte';
 	import Confirm from '#lib/components/admin/Confirm.svelte';
 	import { fmtDateTime } from '#lib/components/admin/format.ts';
 	import AuditList from '../../AuditList.svelte';
@@ -90,6 +91,8 @@
 		<form method="POST" action="?/retry" class="row"><button class="btn" type="submit">Try again now</button></form>
 	</section>
 {/if}
+
+<CommunityReport report={data.report} />
 
 <section class="stack">
 	<h2>Limits</h2>

@@ -43,11 +43,13 @@ import {
 	VAPID_PUBLIC_KEY,
 	VAPID_SUBJECT
 } from '$app/env/private';
-import { createLogger, loadConfig, type Config } from '@dogpark/api';
+import { createHomeGroupHost, createLogger, loadConfig, type Config } from '@dogpark/api';
+import type { ProvisioningHost } from '@dogpark/communities';
 import type { ServiceIndex } from '@dogpark/index';
 import { devAuthEnabled, publicUrl } from '#lib/server/config.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { communitiesReady } from '#lib/server/site.ts';
+import { createTrafficCounter } from '#lib/server/platform/traffic.ts';
 import { composeSocial, type ComposedSocial } from './compose.ts';
 import { createPeopleDirectory, createPersonSessions, onSignedOut } from './identity/index.ts';
 
@@ -55,6 +57,10 @@ export interface SocialRuntime {
 	/** See `ComposedSocial.fetch`. */
 	fetch: ComposedSocial['fetch'];
 	index: ServiceIndex;
+	/** Communities' home groups on the group host, for the platform's provisioner (`platform/`). */
+	homeGroups: ProvisioningHost;
+	/** A person deleted their account here: see `ServiceIndexWrites.deleteUser` for what goes and what stays. */
+	forgetPerson(did: string): Promise<void>;
 	stop(): Promise<void>;
 }
 
@@ -105,12 +111,15 @@ function socialEnv(): Record<string, string> {
 async function build(): Promise<SocialRuntime> {
 	const config: Config = loadConfig(socialEnv());
 	const log = createLogger();
+	const communityService = await communitiesReady();
+	const traffic = createTrafficCounter({ db: sql, communityOf: (groupDid) => communityService.communityOf(groupDid)?.id ?? null });
 	const social = await composeSocial({
 		config,
 		db: sql,
 		sessions: createPersonSessions(sql),
 		directory: createPeopleDirectory(sql),
-		communities: await communitiesReady(),
+		communities: communityService,
+		traffic,
 		now: () => Date.now(),
 		log
 	});
@@ -121,17 +130,32 @@ async function build(): Promise<SocialRuntime> {
 	const stopListening = onSignedOut((event) => social.signedOut(event));
 
 	social.start();
+	traffic.start();
 	log.info('social: ready', { gateway: config.devAuth ? 'memory' : 'live', media: config.media.driver });
+
+	const homeGroups = createHomeGroupHost({
+		gateway: social.gateway,
+		index: social.index,
+		now: () => Date.now(),
+		log,
+		handleOf: async (did) => {
+			const [row] = await sql<{ handle: string | null }[]>`SELECT handle FROM accounts WHERE did = ${did}`;
+			return row?.handle ?? null;
+		}
+	});
 
 	let stopped = false;
 	return {
 		index: social.index,
+		homeGroups,
+		forgetPerson: (did) => social.index.deleteUser(did),
 		fetch: social.fetch,
 		async stop() {
 			if (stopped) return;
 			stopped = true;
 			stopListening();
 			await social.stop();
+			await traffic.stop();
 			log.info('social: stopped');
 		}
 	};

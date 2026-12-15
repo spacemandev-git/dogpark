@@ -117,6 +117,8 @@ export interface CommunityLimits {
   usage(communityId: string): Promise<Usage>;
   /** Asked before the thing is made. `adding` is how many, or how many bytes; 1 when left out. */
   check(communityId: string, name: LimitName, adding?: number): Promise<LimitCheck>;
+  /** Bytes one person may keep in chats and in groups no community here owns. Null: no limit. */
+  readonly personalStorageBytes: number | null;
 }
 
 export interface Communities extends CommunityDirectory {

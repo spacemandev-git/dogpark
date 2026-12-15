@@ -114,6 +114,21 @@ export function createWrites({ now }: WriteContext) {
 			changes.touch({ table: 'user_private', did: row.did });
 		},
 
+		async deleteUser(tx: Tx, changes: ChangeCollector, did: string): Promise<Outcome> {
+			await tx`DELETE FROM social_users WHERE did = ${did}`;
+			await tx`DELETE FROM social_user_private WHERE did = ${did}`;
+			await tx`DELETE FROM social_notify_settings WHERE did = ${did}`;
+			await tx`DELETE FROM social_notifications WHERE recipient_did = ${did}`;
+			await tx`DELETE FROM social_push_devices WHERE did = ${did}`;
+			changes.touch({ table: 'user', did }, { table: 'user_private', did }, { table: 'notify_setting', did }, { table: 'notification', did });
+			// Each membership keeps a copy of the name it sorts and is searched by (0180), which its
+			// triggers follow on a rename, not on a removal.
+			const named = await tx<{ groupDid: string }[]>`
+				UPDATE social_memberships SET sort_name = '', search_text = '' WHERE member_did = ${did} RETURNING group_did`;
+			for (const { groupDid } of named) changes.touch({ table: 'membership', groupDid, did });
+			return { slices: [{ table: 'push_device', where: { did } }] };
+		},
+
 		async putPushDevice(tx: Tx, _changes: ChangeCollector, row: PushDeviceRow): Promise<Outcome> {
 			await upsertRow(tx, 'push_device', row);
 			return { slices: [{ table: 'push_device', where: { id: row.id } }] };

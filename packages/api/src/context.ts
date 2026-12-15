@@ -153,7 +153,7 @@ export interface Deps {
   directory: PeopleDirectory;
   /** Which groups belong to which community, and what each person added to each community's app. */
   communities: CommunityDirectory & Pick<Communities, 'siteFor' | 'bySlug'>;
-  /** What each community's plan allows. Asked before anything new is made. */
+  /** What each community and person may add. Asked before anything new is made. */
   limits: CommunityLimits;
   /** Milliseconds since the epoch. Injected so tests control time. */
   now: () => number;

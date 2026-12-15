@@ -4,7 +4,7 @@
  * place the platform's pages read these from packages/communities.
  */
 
-import { COMMUNITIES_PER_PERSON, limitsFor, NEVER_LIMITED, WARNING_RATIO } from '@dogpark/communities';
+import { COMMUNITIES_PER_PERSON, limitsFor, NEVER_LIMITED, PERSONAL_STORAGE_BYTES, WARNING_RATIO } from '@dogpark/communities';
 import { selfHosted } from '#lib/server/config.ts';
 
 export function communityLimits() {
@@ -12,6 +12,7 @@ export function communityLimits() {
 		limits: limitsFor({}, selfHosted),
 		neverLimited: [...NEVER_LIMITED],
 		perPerson: COMMUNITIES_PER_PERSON,
+		personalStorageBytes: selfHosted ? null : PERSONAL_STORAGE_BYTES,
 		warningRatio: WARNING_RATIO
 	};
 }

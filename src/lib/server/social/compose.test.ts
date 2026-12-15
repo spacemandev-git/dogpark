@@ -17,6 +17,7 @@ import { dmChatId } from '@dogpark/crypto';
 import { connectRealtime, type RealtimeClient, type ViewArgs, type ViewName, type ViewRow } from '@dogpark/index';
 import { createSql } from '../db/client.ts';
 import { createTestDb, type TestDb } from '../db/testing.ts';
+import { removeFilesOfGoneChats } from './chat-files.ts';
 import { composeSocial, type ComposedSocial } from './compose.ts';
 import { onSignedOut, signedOut } from './identity/signed-out.ts';
 import { expectCopyMatches, keptLog } from './index/testing.ts';
@@ -243,6 +244,15 @@ test('a chat started by a client reaches the other person and the index', async 
 	// these held rows, and a client may upload as soon as its call returns.
 	expect(social.index.getChatMember(chatId, dan.did)?.memberDid).toBe(dan.did);
 	expect(social.index.listChatMembers(chatId)).toHaveLength(2);
+
+	// The hourly sweep takes the files of chats that are gone, and only those.
+	const file = (id: string, scopeKind: string, scopeId: string) =>
+		t.sql`INSERT INTO social_media (id, owner_did, scope_kind, scope_id) VALUES (${id}, ${cat.did}, ${scopeKind}, ${scopeId})`;
+	await Promise.all([file('kept', 'chat', chatId), file('gone', 'chat', 'no-such-chat'), file('posted', 'group', 'did:plc:elsewhere')]);
+	const removed: string[] = [];
+	await removeFilesOfGoneChats(t.sql, { remove: async (ids) => void removed.push(...ids) });
+	expect(removed).toEqual(['gone']);
+	await t.sql`DELETE FROM social_media WHERE id IN ('kept', 'gone', 'posted')`;
 });
 
 test('after both kinds of write, what the index holds is what the database holds', async () => {

@@ -21,6 +21,7 @@ import { safeReturnTo } from '#lib/server/guards.ts';
 import { finishSignIn, forgetSession, SignInError } from '#lib/server/atproto/flow.ts';
 import { getOAuth } from '#lib/server/atproto/index.ts';
 import { handOff, handoffTarget, startSession } from '#lib/server/signing-in.ts';
+import { countSignUp } from '#lib/server/platform/signups.ts';
 import { recordSocialGrant } from '#lib/server/social/identity/access.ts';
 import type { PageServerLoad } from './$types';
 
@@ -60,6 +61,7 @@ export const load: PageServerLoad = async (event) => {
 	const asked = finished.appState.handoff;
 	// Checked again: the community may have gone, or changed hosts, while the person signed in.
 	const target = asked ? handoffTarget(asked.host, asked.binding) : null;
+	if (target && result.created) countSignUp(target.host);
 	if (target) redirect(303, await handOff(result.account.id, target, returnTo), { external: true });
 	if (asked) redirect(303, '/login?error=unknown-community');
 

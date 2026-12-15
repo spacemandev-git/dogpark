@@ -198,6 +198,30 @@ describe('people', () => {
 		expect(index.getUser(me)?.displayName).toBe(me);
 	});
 
+	test('a deleted person leaves nothing of their own behind, and stays a member without a name', async () => {
+		const did = 'did:plc:leaver';
+		const g = 'did:plc:grp-left';
+		await user(did);
+		await index.putUserPrivate({ did, onboarded: true, keyBackup: '{"v":1}', location: '41.9,-87.6' });
+		await index.putPushDevice({ id: 'dev-leaver', did, platform: 'web', token: '{}', communityId: '', createdAt: 1, lastSeenAt: 1 });
+		await t.sql`INSERT INTO social_notify_settings (did, scope, target) VALUES (${did}, 'group', ${g})`;
+		await t.sql`INSERT INTO social_notifications (recipient_did, preview) VALUES (${did}, 'hello')`;
+		await index.putGroup(groupInput(g, { visibility: 'public' }));
+		await member(g, did);
+		expect((await index.pageMembers(g, { query: 'leaver', limit: 5 }))?.members.length).toBe(1);
+
+		await index.deleteUser(did);
+
+		expect([index.getUser(did), index.getUserPrivate(did), index.listPushDevices(did)]).toEqual([undefined, undefined, []]);
+		const [left] = await t.sql<{ n: number }[]>`
+			SELECT (SELECT count(*) FROM social_users WHERE did = ${did}) + (SELECT count(*) FROM social_user_private WHERE did = ${did})
+			     + (SELECT count(*) FROM social_push_devices WHERE did = ${did}) + (SELECT count(*) FROM social_notify_settings WHERE did = ${did})
+			     + (SELECT count(*) FROM social_notifications WHERE recipient_did = ${did}) AS n`;
+		expect(Number(left!.n)).toBe(0);
+		expect(index.getMembership(g, did)).toBeDefined();
+		expect((await index.pageMembers(g, { query: 'leaver', limit: 5 }))?.members).toEqual([]);
+	});
+
 	test('a handle moving between DIDs belongs to the newer row', async () => {
 		await user('did:plc:handle-old', { handle: 'moving.test', updatedAt: now() - 1000 });
 		await user('did:plc:handle-new', { handle: 'moving.test', updatedAt: now() });

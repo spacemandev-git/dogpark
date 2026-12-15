@@ -13,6 +13,7 @@ import { completeSignIn, normalizeEmail } from '#lib/server/core/signin.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { safeReturnTo } from '#lib/server/guards.ts';
 import { handOff, handoffTarget, startSession } from '#lib/server/signing-in.ts';
+import { countSignUp } from '#lib/server/platform/signups.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals }) => {
@@ -54,6 +55,7 @@ export const actions: Actions = {
 
 		const returnTo = safeReturnTo(String(form.get('returnTo') ?? ''));
 		const target = event.locals.site.kind === 'platform' ? handoffTarget(form.get('host'), form.get('bind')) : null;
+		if (target && result.created) countSignUp(target.host);
 		// `returnTo` is a path (safeReturnTo), so only the hand-off URL leaves this origin.
 		if (target) redirect(303, await handOff(result.account.id, target, returnTo), { external: true });
 		redirect(303, returnTo);

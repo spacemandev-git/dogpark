@@ -473,6 +473,17 @@ describe('scopes', () => {
     expect(await status(`/media/${banner.id}`, CAROL)).toBe(404);
   });
 
+  test('files in chats and in groups outside a community count against the person who sends them', async () => {
+    const small = createMediaCore({ ...deps, limits: { ...deps.limits, personalStorageBytes: 1500 } }, { tmpDir: dir });
+    const send = (did: string, size: number) => small.uploadEncrypted(did, CHAT, 'file', new Response(new Uint8Array(size)).body!);
+    for (const row of [...index.media.values()]) if (row.ownerDid === BOB) index.media.delete(row.id);
+    const first = await send(BOB, 1000);
+    await expect(send(BOB, 600)).rejects.toThrow('outside a community');
+    // Someone else's files are not his, and what he deletes makes room.
+    await small.service.remove([first.id]);
+    await small.service.remove([(await send(BOB, 600)).id]);
+  });
+
   test('only its uploader deletes an encrypted attachment; group and profile uploads are not deleted this way', async () => {
     const remove = (id: string, did: string) => app.request(`/api/media/${id}`, { method: 'DELETE', headers: { 'x-test-did': did } });
     const enc = await app.request(`/api/media/encrypted?chatId=${CHAT}&kind=file`, { method: 'POST', body: new Uint8Array(500).fill(9), headers: { 'x-test-did': ALICE } });

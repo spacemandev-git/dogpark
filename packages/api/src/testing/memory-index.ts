@@ -271,6 +271,7 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     getMedia: (id) => (media.has(id) ? copy(media.get(id)!) : undefined),
     listMediaIn: (scopeKind, scopeId) =>
       [...media.values()].filter((m) => m.scopeKind === scopeKind && m.scopeId === scopeId).sort(by((m) => m.createdAt, (m) => m.id)).map(copy),
+    listMediaOf: (ownerDid) => [...media.values()].filter((m) => m.ownerDid === ownerDid).sort(by((m) => m.createdAt, (m) => m.id)).map(copy),
     getChatMember: (chatId, did) => {
       const row = chatMembers.get(compositeId(chatId, did));
       return row ? copy(row) : undefined;
@@ -340,6 +341,13 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     },
     async putUserPrivate(row) {
       userPrivate.set(row.did, copy(row));
+    },
+    async deleteUser(did) {
+      users.delete(did);
+      userPrivate.delete(did);
+      for (const [id, d] of pushDevices) if (d.did === did) pushDevices.delete(id);
+      for (const [id, s] of notifySettings) if (s.did === did) notifySettings.delete(id);
+      for (let i = notifications.length - 1; i >= 0; i--) if (notifications[i]!.recipientDid === did) notifications.splice(i, 1);
     },
     async putPushDevice(row) {
       pushDevices.set(row.id, copy(row));

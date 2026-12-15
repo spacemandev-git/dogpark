@@ -226,6 +226,7 @@
 				<div><dt>Members</dt><dd>{limitText('members', L.limits.members)}</dd></div>
 				<div><dt>Groups</dt><dd>{limitText('groups', L.limits.groups)}</dd></div>
 				<div><dt>Photos, video and files</dt><dd>{limitText('storageBytes', L.limits.storageBytes)}</dd></div>
+				<div><dt>Files in your private chats</dt><dd>{limitText('storageBytes', L.personalStorageBytes)}{L.personalStorageBytes === null ? '' : ' a person'}</dd></div>
 				<div><dt>Largest single upload</dt><dd>{limitText('uploadBytes', L.limits.uploadBytes)}</dd></div>
 				<div>
 					<dt>Your own domain</dt>

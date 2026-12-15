@@ -8,7 +8,7 @@
  * counted across everyone as they land, and image and ffmpeg work run in short queues.
  */
 
-import { limitReached, requireRoom } from '../domain/community.ts';
+import { limitReached, requireFileRoom } from '../domain/community.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -237,10 +237,10 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
           place = authorizeUpload(did, fields.scopeKind ?? '', fields.scopeId ?? '');
           const current = { name: part.filename, contentType: part.contentType, size: 0 };
           file = current;
-          // A file in a group counts against the plan of the community the group belongs to.
-          const owner = place.kind === 'group' ? (deps.communities.communityOf(place.id)?.id ?? null) : null;
-          const planMax = owner ? deps.limits.of(owner).uploadBytes : Infinity;
-          let checked = owner === null;
+          const groupDid = place.kind === 'group' ? place.id : null;
+          const owner = groupDid ? (deps.communities.communityOf(groupDid)?.id ?? null) : null;
+          const uploadMax = owner ? deps.limits.of(owner).uploadBytes : Infinity;
+          let checked = false;
           // Bun's FileSink writes synchronously once its buffer fills, so the request stream is
           // consumed as fast as the disk takes it and Bun buffers little of the body in memory.
           const writer = Bun.file(spool).writer({ highWaterMark: 1024 * 1024 });
@@ -250,14 +250,14 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
               if (!checked) {
                 // Before the first byte is kept: is there room for anything new at all?
                 checked = true;
-                await requireRoom(deps, owner, 'storageBytes');
+                await requireFileRoom(deps, did, groupDid);
               }
               current.size += chunk.length;
               // Stops the read here: the rest of an oversized body is never received.
               if (current.size > limits.hard) {
                 throw new ApiError('PayloadTooLarge', `Files over ${Math.round(limits.hard / 1024 / 1024)} MB cannot be uploaded.`);
               }
-              if (current.size > planMax) throw limitReached({ name: 'uploadBytes', limit: planMax, used: current.size });
+              if (current.size > uploadMax) throw limitReached({ name: 'uploadBytes', limit: uploadMax, used: current.size });
               take(chunk.length);
               writer.write(chunk);
             },
@@ -290,9 +290,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
       const scope = place as ReturnType<typeof authorizeUpload> | null;
       if (!got || !scope) throw invalid('Choose a file to upload.');
       // Now that the size is known: room for all of it, or for the most it can be once it is stored.
-      if (scope.kind === 'group') {
-        await requireRoom(deps, deps.communities.communityOf(scope.id)?.id ?? null, 'storageBytes', Math.min(got.size, limits.attachment));
-      }
+      await requireFileRoom(deps, did, scope.kind === 'group' ? scope.id : null, Math.min(got.size, limits.attachment));
       const { mime, kind } = await identify(spool, got.size, got.contentType);
       const plan = planUpload(mime, got.size);
       if (plan.action === 'reject') {
@@ -381,6 +379,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
   }
 
   async function receiveEncrypted(did: string, chatId: string, kind: string, body: ReadableStream<Uint8Array>, take: (bytes: number) => void): Promise<{ id: string }> {
+    await requireFileRoom(deps, did, null);
     const work = await mkdtemp(join(tmpRoot, 'dogpark-upload-'));
     try {
       // To disk, not memory: twenty-five megabytes each adds up across everyone sending at once.
@@ -413,6 +412,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
         if (open) await Promise.resolve(writer.end()).catch(() => {});
       }
       if (size === 0) throw invalid('The file is empty.');
+      await requireFileRoom(deps, did, null, size);
       return await keepEncrypted(did, chatId, kind, spool, size, hasher.digest('hex'));
     } finally {
       await rm(work, { recursive: true, force: true }).catch(() => {});

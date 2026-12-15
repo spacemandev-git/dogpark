@@ -19,6 +19,7 @@ import {
 	suspendCommunity,
 	type CommunityAdminDeps
 } from '#lib/server/platform/admin.ts';
+import { loadCommunityReport } from '#lib/server/platform/dashboard.ts';
 import { domainsEnabled, provisioner } from '#lib/server/platform/index.ts';
 import { communities } from '#lib/server/site.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -32,7 +33,7 @@ export const load: PageServerLoad = async (event) => {
 	const row = service.core.row(event.params.id);
 	if (!community || !row) error(404, 'Not found');
 
-	const [usage, warnings, maker, history, allowance] = await Promise.all([
+	const [usage, warnings, maker, history, allowance, report] = await Promise.all([
 		service.limits.usage(community.id),
 		service.limits.warnings(community.id),
 		sql<{ id: string; name: string; handle: string | null }[]>`SELECT id, name, handle FROM accounts WHERE did = ${community.createdBy}`.then((r) => r[0] ?? null),
@@ -43,7 +44,8 @@ export const load: PageServerLoad = async (event) => {
 			WHERE l.action LIKE 'community.%' AND l.detail->>'communityId' = ${community.id}
 			ORDER BY l.created_at DESC, l.id LIMIT 50
 		`,
-		service.allowanceOf(community.createdBy)
+		service.allowanceOf(community.createdBy),
+		loadCommunityReport(sql, { community: { id: community.id, name: community.name, limits: service.limits.of(community.id) }, selfHosted })
 	]);
 	const effective = service.limits.of(community.id);
 	const everyone = limitsFor({}, selfHosted);
@@ -75,7 +77,8 @@ export const load: PageServerLoad = async (event) => {
 		domainsEnabled: domainsEnabled(),
 		maker,
 		allowance,
-		history
+		history,
+		report
 	};
 };
 

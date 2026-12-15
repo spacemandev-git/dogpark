@@ -142,6 +142,8 @@ export interface ServiceIndexReads {
   getMedia(id: string): MediaRow | undefined;
   /** Every upload in one scope (`group` and its DID, say). Walks the whole table: for removing a group, not for a request path. */
   listMediaIn(scopeKind: string, scopeId: string): MediaRow[];
+  /** Every upload of one person, wherever it went. */
+  listMediaOf(ownerDid: string): MediaRow[];
 
   getChatMember(chatId: string, memberDid: string): ChatMemberRow | undefined;
   listChatMembers(chatId: string): ChatMemberRow[];
@@ -185,6 +187,12 @@ export interface ServiceIndexReads {
 export interface ServiceIndexWrites {
   putUser(row: UserRow): Promise<void>;
   putUserPrivate(row: UserPrivateRow): Promise<void>;
+  /**
+   * Removes what is kept about a person themselves: their profile's copy and public key, their
+   * private row (chat key backup, location), notification settings, notifications and push devices.
+   * What they did with others stays: memberships, posts, RSVPs, chats.
+   */
+  deleteUser(did: string): Promise<void>;
 
   putPushDevice(row: PushDeviceRow): Promise<void>;
   deletePushDevice(id: string): Promise<void>;

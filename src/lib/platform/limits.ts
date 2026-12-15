@@ -45,7 +45,7 @@ export function limitText(name: LimitName, value: number | null): string {
 /** What `NEVER_LIMITED` means, in words. Typed so that a new entry there fails the build here. */
 export const NEVER_LIMITED_TEXT: Record<NeverLimited, { title: string; detail: string }> = {
 	history: { title: 'History', detail: 'Old posts, messages and events stay readable.' },
-	encryptedChat: { title: 'Encrypted chat', detail: 'Private chats are end-to-end encrypted.' },
+	encryptedChat: { title: 'Encrypted chat', detail: 'Private messages are end-to-end encrypted, as many as you like.' },
 	push: { title: 'Notifications', detail: 'Push notifications to phones and computers.' },
 	rsvpsAndCheckIn: { title: 'RSVPs and check-in', detail: 'Tickets, RSVPs and checking people in at the door.' },
 	addingOutsideGroups: { title: 'Adding outside groups', detail: 'Members can add groups from other communities to your app.' }

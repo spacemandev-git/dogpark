@@ -109,7 +109,9 @@ export function createMediaRoutes(deps: Deps, auth: AuthMiddleware, core: MediaC
     if (!key) throw notFound('That file');
     const object = await core.storage.open(key);
     if (!object) throw notFound('That file');
-    return respondWithObject(c.req.raw, row, thumb, object, core.deps.secrets.hash(key));
+    const response = respondWithObject(c.req.raw, row, thumb, object, core.deps.secrets.hash(key));
+    const traffic = deps.traffic;
+    return traffic ? countSent(response, (bytes) => traffic.sent(row, bytes)) : response;
   };
 
   app.get('/media/:id', serve(false));
@@ -164,6 +166,53 @@ export function respondWithObject(
   }
   headers.set('Content-Length', String(size));
   return new Response(request.method === 'HEAD' ? null : object.stream(0, size), { status: 200, headers });
+}
+
+/**
+ * The same response, with its body counted as it is read: what was sent, so a range counts its
+ * part and a cancelled download what it got. Pulls one chunk at a time as the client takes them,
+ * so the count follows the client, not a buffer. Reports once, at the end or the cancel.
+ */
+export function countSent(response: Response, report: (bytes: number) => void): Response {
+  const source = response.body;
+  if (!source) return response;
+  const reader = source.getReader();
+  let sent = 0;
+  let reported = false;
+  const finish = () => {
+    if (reported) return;
+    reported = true;
+    try {
+      report(sent);
+    } catch {
+      // Counting never breaks a download.
+    }
+  };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            finish();
+            controller.close();
+            return;
+          }
+          sent += value.byteLength;
+          controller.enqueue(value);
+        } catch (error) {
+          finish();
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        finish();
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, { status: response.status, headers: response.headers });
 }
 
 /**

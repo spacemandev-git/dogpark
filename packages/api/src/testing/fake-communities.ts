@@ -148,6 +148,7 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
         const used = (await usage(id))[name];
         return used + adding <= limit ? { ok: true } : { ok: false, name, limit, used };
       },
+      personalStorageBytes: null,
       set(id, limits) {
         limitsSet.set(id, { ...limitsSet.get(id), ...limits });
       },

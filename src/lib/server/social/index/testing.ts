@@ -98,6 +98,7 @@ export async function expectCopyMatches(index: PgServiceIndex, db: postgres.Sql)
 		for (const m of all((i) => rows(i).media.values())) {
 			both((i) => i.getMedia(m.id), `getMedia ${m.id}`);
 			both((i) => i.listMediaIn(m.scopeKind, m.scopeId), `listMediaIn ${m.scopeKind} ${m.scopeId}`);
+			both((i) => i.listMediaOf(m.ownerDid), `listMediaOf ${m.ownerDid}`);
 		}
 		for (const m of all((i) => rows(i).chat_member.values())) {
 			both((i) => i.getChatMember(m.chatId, m.memberDid), `getChatMember ${m.id}`);

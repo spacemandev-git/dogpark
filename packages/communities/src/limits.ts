@@ -33,6 +33,13 @@ export const SELF_HOSTED_LIMITS: Readonly<Limits> = {
 };
 
 /**
+ * What one person may keep outside any community: the files in their chats, and in groups that no
+ * community here owns (a deleted community's, another deployment's). They count against no
+ * community's storage, so without this they would count against nothing.
+ */
+export const PERSONAL_STORAGE_BYTES = 5 * GB;
+
+/**
  * What is never limited, named so pages can say so and so nobody adds a check for one: leaving
  * and safety never are.
  */

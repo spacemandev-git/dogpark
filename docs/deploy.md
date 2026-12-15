@@ -364,7 +364,8 @@ run.
 
 ## What it costs
 
-Fly list prices per month, read 2026-12-15:
+Fly list prices per month, read 2026-12-15. The prices the owner's dashboard (`/admin`) uses are in
+`src/lib/server/platform/costs.ts`: change them there, and this table only if the machines change.
 
 | | |
 | --- | --- |
@@ -376,7 +377,7 @@ Fly list prices per month, read 2026-12-15:
 | Wildcards: `*.dogpark.space`, `*.pack.dogpark.space`, `*.groups.dogpark.space` | 3 × $1 = $3.00 |
 | Snapshots, 30 days of three small volumes | $0 while under 10 GB in all ($0.08/GB after) |
 | IPv4 (shared) and IPv6 | $0 |
-| Tigris media and outbound traffic | about $0 at launch ($0.02/GB stored; $0.02/GB out in North America) |
+| Media | about $0 at launch: $0.02/GB stored a month (Tigris), $0.02/GB sent (Fly's outbound traffic in North America: every view streams through the web app) |
 | **Total** | **13.39 + 7.45 + 7.45 + 4.44 + 3.00 = $35.73** |
 
 On top of that:
