@@ -1,6 +1,6 @@
 /**
  * Where media bytes are fetched from. Live, that is the API's `/media/:id` routes (same origin, so
- * the session cookie authorises the read); the fixture seam points it at bundled sample images.
+ * the session cookie authorizes the read); the fixture seam points it at bundled sample images.
  */
 import { RAW_PATHS } from '@dogpark/shared';
 

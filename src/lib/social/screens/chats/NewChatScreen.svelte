@@ -80,7 +80,7 @@
     <TextField label={kind === 'dm' ? 'Who do you want to message?' : 'Add people'} icon="search" type="search" bind:value={query} oninput={() => onsearch(query.trim())} placeholder="Name or @handle" />
     {#if query.trim()}
       {#if results.length === 0}
-        <p class="muted small">No one matches. People appear here once they've used Dog Park.</p>
+        <p class="muted small">No one matches. People appear here once they've signed in here.</p>
       {:else}
         <ul class="results" role="list">
           {#each results as user (user.did)}

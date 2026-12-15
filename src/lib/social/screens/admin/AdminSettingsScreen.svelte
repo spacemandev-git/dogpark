@@ -37,9 +37,11 @@
     error?: string | null;
     onsave: (draft: GroupSettingsDraft) => void;
     ondelete: () => void;
+    /** Set when this group is a community's home group: the community's name. It cannot be deleted here. */
+    homeOf?: string | null;
   }
 
-  let { view, viewer, saving = false, error = null, onsave, ondelete }: Props = $props();
+  let { view, viewer, saving = false, error = null, onsave, ondelete, homeOf = null }: Props = $props();
   // The form edits a copy; it starts from the group as it is when the screen opens.
   // svelte-ignore state_referenced_locally
   const g = view.group;
@@ -58,7 +60,7 @@
   let radiusText = $state(String(startArea ? fromMeters(startArea.radiusMeters, startArea.unit) : 5));
   let confirmDelete = $state(false);
 
-  /** The radius in metres, or null while the field does not hold a number. */
+  /** The radius in meters, or null while the field does not hold a number. */
   const radiusMeters = $derived.by(() => {
     const value = Number(radiusText.trim().replace(',', '.'));
     return radiusText.trim() && Number.isFinite(value) ? toMeters(value, unit) : null;
@@ -133,7 +135,7 @@
       <h2 id="s-area" class="section-title">Who can post</h2>
       <p class="muted small">
         Limit a group to people nearby. Members outside the area can still read everything, but they cannot post, comment or send
-        messages in channels. It uses the last location each member shared with Dog Park, which nobody else sees. People with the
+        messages in channels. It uses the last location each member shared, which nobody else sees. People with the
         Manage group power can always post.
       </p>
       <RadioGroup
@@ -148,7 +150,7 @@
         <AreaMap map={viewer.map} bind:center radiusMeters={radiusMeters ?? 0} start={viewer.location} editable label="Pick the centre of the area" />
         <div class="radius">
           <TextField label="Radius" bind:value={radiusText} inputmode="decimal" autocomplete="off" />
-          <RadioGroup legend="Unit" value={unit} columns={2} onchange={changeUnit} options={[{ value: 'mi', label: 'Miles' }, { value: 'km', label: 'Kilometres' }]} />
+          <RadioGroup legend="Unit" value={unit} columns={2} onchange={changeUnit} options={[{ value: 'mi', label: 'Miles' }, { value: 'km', label: 'Kilometers' }]} />
         </div>
         {#if areaProblem}<Banner tone="warning">{areaProblem}</Banner>{/if}
       {/if}
@@ -157,11 +159,18 @@
     {#if error}<Banner tone="danger">{error}</Banner>{/if}
     <div class="row end"><Button type="submit" variant="primary" loading={saving} disabled={!!areaProblem}>Save changes</Button></div>
 
-    <section class="card danger stack" aria-labelledby="s-danger">
-      <h2 id="s-danger" class="section-title">Delete group</h2>
-      <p class="small">Deletes the group for everyone, with its posts, events and channels. Members' own copies of what they wrote stay in their accounts.</p>
-      <div><Button variant="danger" icon="trash" onclick={() => (confirmDelete = true)}>Delete group</Button></div>
-    </section>
+    {#if homeOf}
+      <section class="card stack" aria-labelledby="s-danger">
+        <h2 id="s-danger" class="section-title">Deleting this group</h2>
+        <p class="small">{g.name} is {homeOf}’s home group: its members are {homeOf}’s members. It cannot be deleted while {homeOf} exists.</p>
+      </section>
+    {:else}
+      <section class="card danger stack" aria-labelledby="s-danger">
+        <h2 id="s-danger" class="section-title">Delete group</h2>
+        <p class="small">Deletes the group for everyone, with its posts, events and channels. Members' own copies of what they wrote stay in their accounts.</p>
+        <div><Button variant="danger" icon="trash" onclick={() => (confirmDelete = true)}>Delete group</Button></div>
+      </section>
+    {/if}
   </form>
 
   <ConfirmDialog bind:open={confirmDelete} title="Delete {g.name}?" body="This cannot be undone. Every member loses access to the group's posts, events and channels." confirmLabel="Delete group" onconfirm={ondelete} />

@@ -9,7 +9,6 @@
   import GroupPostsTab from '../screens/group/GroupPostsTab.svelte';
   import GroupEventsTab from '../screens/group/GroupEventsTab.svelte';
   import GroupChannelsTab from '../screens/group/GroupChannelsTab.svelte';
-  import GroupMembersTab from '../screens/group/GroupMembersTab.svelte';
   import GroupAboutTab from '../screens/group/GroupAboutTab.svelte';
   import ChannelScreen from '../screens/ChannelScreen.svelte';
   import ChannelEditorScreen from '../screens/ChannelEditorScreen.svelte';
@@ -17,7 +16,6 @@
   import AdminSettingsScreen from '../screens/admin/AdminSettingsScreen.svelte';
   import AdminRolesScreen from '../screens/admin/AdminRolesScreen.svelte';
   import RoleEditorScreen from '../screens/admin/RoleEditorScreen.svelte';
-  import AdminMembersScreen from '../screens/admin/AdminMembersScreen.svelte';
   import JoinRequestsScreen from '../screens/admin/JoinRequestsScreen.svelte';
   import InvitesScreen from '../screens/admin/InvitesScreen.svelte';
   import ModerationScreen from '../screens/admin/ModerationScreen.svelte';
@@ -112,8 +110,6 @@
         <GroupEventsTab view={frameView} events={sample === 'populated' || sample === 'as-member' ? EVENTS.filter((e) => e.groupDid === DOGS.did || e.groupDid === RUNNERS.did) : []} {rsvpOf} status={st(sample)} now={NOW} onretry={noop} />
       {:else if id === 'group-channels'}
         <GroupChannelsTab view={frameView} channels={sample === 'loading' || sample === 'empty' ? [] : CHANNELS.filter((c) => c.groupDid === DOGS.did)} unreadOf={(c) => CHANNEL_UNREAD[c] ?? 0} status={st(sample)} now={NOW} />
-      {:else if id === 'group-members'}
-        <GroupMembersTab view={frameView} members={sample === 'loading' ? [] : memberViews(DOGS.did)} status={st(sample)} />
       {:else if id === 'group-about'}
         <GroupAboutTab view={frameView} map={VIEWER.map} />
       {/if}
@@ -156,8 +152,6 @@
         <AdminRolesScreen view={adminView} holders={holdersOf(DOGS.did)} />
       {:else if id === 'role-editor'}
         <RoleEditorScreen view={adminView} role={adminRole} saving={sample === 'saving'} error={sample === 'error' ? errorText : null} onsave={noop} ondelete={adminRole ? noop : undefined} />
-      {:else if id === 'admin-members'}
-        <AdminMembersScreen view={adminView} members={memberViews(DOGS.did)} viewerDid={ME.did} now={NOW} onsetroles={noop} onremove={noop} />
       {:else if id === 'join-requests'}
         <JoinRequestsScreen view={adminView} requests={sample === 'populated' || sample === 'deciding' ? JOIN_REQUESTS : []} status={st(sample)} deciding={sample === 'deciding' ? [JOIN_REQUESTS[0]!.member.did] : []} now={NOW} ondecide={noop} onretry={noop} />
       {:else if id === 'invites'}

@@ -63,6 +63,7 @@ export function groupRow(g: CoreGroupView): GroupRow {
     createdAt: g.createdAt,
     updatedAt: 0,
     area: g.area ? json(g.area) : '',
+    createGroups: '',
   };
 }
 
@@ -83,6 +84,7 @@ export function summaryRow(g: GroupSummary): GroupRow {
     createdAt: 0,
     updatedAt: 0,
     area: '',
+    createGroups: '',
   };
 }
 
@@ -116,9 +118,8 @@ export function memberViews(groupDid: string, members: readonly CoreMemberView[]
 export function groupViewOf(detail: GroupDetail & { group: CoreGroupView }): GroupView {
   const did = detail.group.did;
   const group = groupRow(detail.group);
-  // The index's count includes the Dog Park service account, which the social client leaves out of
-  // `members`; when the members are visible, count those instead.
-  if (detail.members.length > 0) group.memberCount = detail.members.length;
+  // `memberCount` is the index's counter, which already leaves the service account out; `members`
+  // is only the head of the list, so it is never counted.
   return {
     group,
     roles: detail.roles.map((r) => roleRow(did, r)),

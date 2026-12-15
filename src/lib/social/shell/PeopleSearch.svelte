@@ -9,6 +9,7 @@
   import Modal from '../ui/Modal.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import TextField from '../ui/TextField.svelte';
+  import { communityName } from '../community.svelte.ts';
   import { profilePath } from '../paths.ts';
 
   interface Props {
@@ -117,13 +118,13 @@
 
     <p class="status" role="status">
       {#if status === 'idle'}
-        Search by someone's name or their handle, such as @maya.dogpark.space.
+        Search by someone's name or their handle, such as @maya.pack.dogpark.space.
       {:else if status === 'loading'}
         <Spinner size={16} /> Searching…
       {:else if status === 'error'}
         Search isn't working right now. Check your connection and try again.
       {:else if results.length === 0}
-        No one on Dog Park matches “{query.trim()}”.
+        No one in {communityName()} matches “{query.trim()}”.
       {:else}
         <span class="visually-hidden">{results.length === 1 ? '1 person found' : `${results.length} people found`}. Use the arrow keys to choose, Enter to open.</span>
       {/if}

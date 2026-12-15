@@ -1,5 +1,7 @@
 <!-- The group page frame (header, join state, tabs) around the Posts, Events, Channels, Members and About tabs. -->
 <script lang="ts">
+  import { communityName, titled } from '#lib/social/community.svelte.ts';
+  import GroupStanding from '#lib/social/components/GroupStanding.svelte';
   import { page } from '$app/state';
   import GroupFrame from '#lib/social/screens/group/GroupFrame.svelte';
   import type { LayoutProps } from './$types';
@@ -15,9 +17,12 @@
   });
 </script>
 
-<svelte:head><title>{current.state === 'ready' ? current.view.group.name : 'Group'} · Dog Park</title></svelte:head>
+<svelte:head><title>{titled(`${current.state === 'ready' ? current.view.group.name : 'Group'}`)}</title></svelte:head>
 <GroupGate handle={params.handle}>
-  {#snippet children({ view })}
-    <GroupFrame {view} {tab} {...frame}>{@render tabBody()}</GroupFrame>
+  {#snippet children({ did, view })}
+    <GroupFrame {view} {tab} {...frame}>
+      {#snippet standing()}<GroupStanding groupDid={did} communityName={communityName()} />{/snippet}
+      {@render tabBody()}
+    </GroupFrame>
   {/snippet}
 </GroupGate>

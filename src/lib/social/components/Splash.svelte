@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { pwa } from '../data/pwa.svelte.ts';
+  import { communityName } from '../community.svelte.ts';
   import Spinner from '../ui/Spinner.svelte';
   import Logo from './Logo.svelte';
 </script>
@@ -11,9 +12,9 @@
 <div class="splash" aria-busy="true">
   <Logo size={48} />
   {#if pwa.offline}
-    <p class="muted" role="status">You’re offline. Dog Park will open as soon as you’re back online.</p>
+    <p class="muted" role="status">You’re offline. {communityName()} will open as soon as you’re back online.</p>
   {:else}
-    <p class="muted"><Spinner size={18} /> Loading Dog Park…</p>
+    <p class="muted"><Spinner size={18} /> Loading {communityName()}…</p>
   {/if}
 </div>
 

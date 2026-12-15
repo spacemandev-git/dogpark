@@ -4,10 +4,11 @@ import { hasPower } from '@dogpark/shared';
 import type { GroupInviteRow, UserRow } from '@dogpark/index';
 import { goto } from '$app/navigation';
 import { act } from '#lib/social/data/act.ts';
-import { memberViews, roleRow, userRow } from '#lib/social/data/adapt.ts';
+import { roleRow, userRow } from '#lib/social/data/adapt.ts';
+import { memberListData } from '../(tabs)/data.svelte.ts';
 import { social, live } from '#lib/social/data/client.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
-import { groupDetail } from '#lib/social/data/groups.svelte.ts';
+import { forgetGroup, groupDetail } from '#lib/social/data/groups.svelte.ts';
 import { uploadImage } from '#lib/social/data/images.ts';
 import { retry } from '#lib/social/data/retry.ts';
 import { session } from '#lib/social/data/session.svelte.ts';
@@ -113,9 +114,12 @@ export function settingsData(did: string, getView: () => GroupView) {
         });
     },
     ondelete() {
-      const name = getView().group.name;
-      void act(() => social.groups.remove(did), `${name} was deleted.`).then((done) => {
-        if (done !== undefined) void goto('/groups');
+      const { name, handle } = getView().group;
+      const undo = forgetGroup(handle);
+      // `act` answers undefined when the call failed; the call itself answers nothing, so say true.
+      void act(async () => (await social.groups.remove(did), true), `${name} was deleted.`).then((done) => {
+        if (done) void goto('/groups', { replaceState: true });
+        else undo();
       });
     },
   };
@@ -123,7 +127,13 @@ export function settingsData(did: string, getView: () => GroupView) {
 
 export function rolesData(did: string) {
   return {
-    holders: (roleId: string) => groupDetail(did).data.members.filter((m) => m.roles.some((r) => r.roleId === roleId)).length,
+    // Everyone holds the default role, so the group's own count. Other roles count what the live head
+    // holds: their holders sort first, so this is exact unless they are more than the head.
+    holders: (roleId: string) => {
+      const detail = groupDetail(did).data;
+      if (detail.roles.find((r) => r.roleId === roleId)?.isDefault && detail.group) return detail.group.memberCount;
+      return detail.members.filter((m) => m.roles.some((r) => r.roleId === roleId)).length;
+    },
   };
 }
 
@@ -162,18 +172,17 @@ export function roleEditorData(did: string, getHandle: () => string, roleId: str
         });
     },
     ondelete() {
-      void act(() => social.groups.deleteRole(did, roleId), 'Role deleted.').then((done) => {
-        if (done !== undefined) void goto(back());
+      void act(async () => (await social.groups.deleteRole(did, roleId), true), 'Role deleted.').then((done) => {
+        if (done) void goto(back());
       });
     },
   };
 }
 
 export function membersData(did: string) {
+  const list = memberListData(did);
   return {
-    get members() {
-      return memberViews(did, groupDetail(did).data.members);
-    },
+    list,
     get viewerDid() {
       return session.me?.did ?? '';
     },
@@ -181,10 +190,15 @@ export function membersData(did: string) {
       return clock.now;
     },
     onsetroles(memberDid: string, roles: string[]) {
-      void act(() => social.groups.setMemberRoles(did, memberDid, roles), 'Roles updated.');
+      // `act` answers undefined for a failure, and these resolve to nothing on success: hence `true`.
+      void act(() => social.groups.setMemberRoles(did, memberDid, roles).then(() => true), 'Roles updated.').then((done) => {
+        if (done) list.amend(memberDid, roles);
+      });
     },
     onremove(memberDid: string) {
-      void act(() => social.groups.removeMember(did, memberDid), 'Removed from the group.');
+      void act(() => social.groups.removeMember(did, memberDid).then(() => true), 'Removed from the group.').then((done) => {
+        if (done) list.amend(memberDid, null);
+      });
     },
   };
 }
@@ -234,6 +248,7 @@ export function invitesData(did: string) {
     get searchResults() {
       return state.results;
     },
+    // The search leaves members out already; this only marks someone who joined since it ran.
     get memberDids() {
       return new Set(groupDetail(did).data.members.map((m) => m.did));
     },
@@ -246,8 +261,8 @@ export function invitesData(did: string) {
         state.results = [];
         return;
       }
-      // Everyone on Dog Park, not only members: invites are for people outside the group.
-      social.composer.searchMentions(query, undefined, 10).then(
+      // People in this community who are not members yet: invites are for people outside the group.
+      social.groups.searchToInvite(did, query, 10).then(
         (users) => {
           if (mine === seq) state.results = users;
         },
@@ -258,7 +273,7 @@ export function invitesData(did: string) {
       void act(() => social.groups.invite(did, memberDid), 'Invite sent.');
     },
     oncancel(memberDid: string) {
-      void act(() => social.groups.revokeInvite(did, memberDid), 'Invite cancelled.');
+      void act(() => social.groups.revokeInvite(did, memberDid), 'Invite canceled.');
     },
   };
 }

@@ -17,7 +17,7 @@
 	import OfflineIndicator from './OfflineIndicator.svelte';
 	import UpdatePrompt from './UpdatePrompt.svelte';
 
-	let { social = false }: { social?: boolean } = $props();
+	let { social = false, name }: { social?: boolean; name: string } = $props();
 
 	/**
 	 * Keeps `--pwa-top` on the document at the room the social layouts leave at the top: the cards'
@@ -43,31 +43,32 @@
 <OfflineIndicator />
 
 <div class={['pwa-dock', { 'pwa-dock--social': social }]} {@attach social && reserveRoom}>
-	<UpdatePrompt />
+	<UpdatePrompt {name} />
 	{#if !social}
-		<InstallPrompt />
+		<InstallPrompt {name} />
 	{/if}
 </div>
 
 <style>
+	/* Flat cards in the host's colors (the community's on its host: \`/theme.css\`). */
 	.pwa-dock {
 		position: fixed;
-		right: var(--cf-gutter);
-		bottom: calc(env(safe-area-inset-bottom, 0px) + 1rem);
+		right: 16px;
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
 		z-index: 900;
 		display: flex;
 		flex-direction: column;
-		gap: 0.75rem;
-		width: min(22rem, calc(100vw - 2 * var(--cf-gutter)));
+		gap: 12px;
+		width: min(22rem, calc(100vw - 32px));
 		/* The empty dock must not catch taps meant for the page under it. */
 		pointer-events: none;
 	}
 
-	/* The social space: at the top of the page under the nav, in the room the layouts leave there
-	   (--pwa-top), and scrolling away with the page, so no content ever passes under the card. */
+	/* The social space: at the top of the page under its header, in the room the layouts leave
+	   there (--pwa-top), and scrolling away with the page, so no content ever passes under the card. */
 	.pwa-dock--social {
 		position: absolute;
-		top: calc(var(--cf-nav-height) + 0.5rem);
+		top: calc(var(--site-nav, 60px) + 8px);
 		bottom: auto;
 	}
 
@@ -76,41 +77,58 @@
 		pointer-events: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
-		padding: 0.85rem 1rem;
-		background: linear-gradient(145deg, #1c0b36, #0b0418);
-		border: 1px solid var(--cf-border-subtle);
-		border-left: 3px solid var(--cf-cyan);
-		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+		gap: 6px;
+		padding: 14px 16px;
+		background: var(--surface, #fff);
+		color: var(--ink, #2b2733);
+		border: 1px solid var(--line, #e6dfd3);
+		border-radius: 14px;
 	}
 
 	.pwa-dock :global(.pwa-card__title) {
 		margin: 0;
-		font-family: var(--cf-font-mono);
-		font-size: var(--cf-text-micro);
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--cf-cyan);
+		font-weight: 650;
+		font-size: 1rem;
 	}
 
 	.pwa-dock :global(.pwa-card__text) {
 		margin: 0;
 		font-size: 0.95rem;
 		line-height: 1.45;
-		color: var(--cf-fg);
+		color: var(--ink-soft, #5c5668);
 	}
 
 	.pwa-dock :global(.pwa-card__actions) {
 		display: flex;
 		align-items: center;
-		gap: 1rem;
-		margin-top: 0.3rem;
+		gap: 8px;
+		margin-top: 4px;
 	}
 
-	/* A link-styled button still needs a 44px target. */
+	.pwa-dock :global(.pwa-card__button) {
+		min-height: 44px;
+		padding: 0 18px;
+		border: 0;
+		border-radius: 999px;
+		background: var(--accent-strong, #236b4a);
+		color: var(--on-accent, #fff);
+		font: inherit;
+		font-weight: 650;
+		cursor: pointer;
+	}
+
 	.pwa-dock :global(.pwa-card__dismiss) {
 		min-height: 44px;
-		padding-inline: 0.25rem;
+		padding: 0 12px;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--ink, #2b2733);
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.pwa-dock :global(.pwa-card__dismiss:hover) {
+		background: var(--surface-alt, #f3ede3);
 	}
 </style>

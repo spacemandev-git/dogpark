@@ -37,16 +37,20 @@ export function afterUnlockPath(from: string | null): string {
 /** A person's profile, named by handle so the link reads well; the API also takes a DID. */
 export const profilePath = (handle: string) => `/u/${encodeURIComponent(handle)}`;
 
-/** The social space's front page (the feed). `/` is the site's own landing page. */
+/** The app's front page for members (the feed). `/` on a community's host leads here. */
 export const HOME_PATH = '/home';
+
+/** The community's public front page, for visitors who are not signed in. */
+export const WELCOME_PATH = '/welcome';
 
 /** The site's sign-in page, coming back to `returnTo` (a path on this site) afterwards. */
 export const loginPath = (returnTo: string) => `/login?returnTo=${encodeURIComponent(returnTo)}`;
 
 /**
- * Social pages anyone may open signed out: an event's share link (the link is the permission) and,
- * in development, the fixture gallery. Pure, so the server layout and the client gate share it.
+ * Social pages anyone may open signed out: the community's front page, an event's share link (the
+ * link is the permission) and, in development, the fixture gallery. Pure, so the server layout and
+ * the client gate share it.
  */
 export function isPublicSocialPath(path: string): boolean {
-  return path.startsWith('/e/') || path.startsWith('/events/shared/') || path === '/dev/gallery' || path.startsWith('/dev/gallery/');
+  return path === WELCOME_PATH || path.startsWith('/e/') || path.startsWith('/events/shared/') || path === '/dev/gallery' || path.startsWith('/dev/gallery/');
 }

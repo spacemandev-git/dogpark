@@ -5,6 +5,7 @@
   offers to try again; the social layout also tries again on its own, waiting longer each time.
 -->
 <script lang="ts">
+  import { communityName } from '../community.svelte.ts';
   import Button from '../ui/Button.svelte';
 
   interface Props {
@@ -22,9 +23,9 @@
 
 <main id="main" class="unavailable">
   <section class="card" aria-labelledby="unavailable-title">
-    <h1 id="unavailable-title">Community is not available right now</h1>
+    <h1 id="unavailable-title">{communityName()} is not available right now</h1>
     <p>Groups, events and chats could not be loaded. {message}</p>
-    <p>The rest of the site still works: your profile, your onions and the member directory.</p>
+    <p>Nothing is lost: everything is still there once it answers again.</p>
     <p class="status" role="status">
       {#if trying}
         Trying again…
@@ -34,8 +35,6 @@
     </p>
     <div class="actions">
       <Button variant="primary" icon="refresh" loading={trying} disabled={trying} onclick={onretry}>Try again</Button>
-      <Button variant="ghost" href="/members">See the members</Button>
-      <Button variant="ghost" href="/">Back to Dog Park</Button>
     </div>
   </section>
 </main>

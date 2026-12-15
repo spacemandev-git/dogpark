@@ -1,5 +1,6 @@
 <!-- Edit a channel's name, description and who can read and post. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { hasPower } from '@dogpark/shared';
   import ChannelEditorScreen from '#lib/social/screens/ChannelEditorScreen.svelte';
   import NoPermission from '#lib/social/screens/admin/NoPermission.svelte';
@@ -11,7 +12,7 @@
   let { params }: PageProps = $props();
 </script>
 
-<svelte:head><title>Edit channel · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('Edit channel')}</title></svelte:head>
 <GroupGate handle={params.handle}>
   {#snippet children({ did, view })}
     {@const found = channelBySkey(did, params.skey)}

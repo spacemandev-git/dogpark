@@ -1,6 +1,6 @@
 <!-- Gallery specimens for the app-level screens: onboarding, the two blocked states, the API not answering, home, groups, posts, profiles, notifications, settings. -->
 <script lang="ts">
-  import { BIRDS, COMMENTS, DOGS, EV_PUPPY, EV_WALK, GARDEN, GROUP_STATUS, ME, MY_GROUPS, PRIYA, RUNNERS, NOTIFICATIONS, NOW, OTHER_GROUPS, PEOPLE, POSTS, TENANTS, ALL_GROUPS, CHATS } from '../fixtures/index.ts';
+  import { BIRDS, COMMENTS, DOGS, EV_PUPPY, EV_WALK, GARDEN, GROUP_STATUS, ME, MY_GROUPS, PRIYA, RUNNERS, NOTIFICATIONS, NOW, OTHER_GROUPS, PEOPLE, POSTS, TENANTS, ALL_GROUPS, CHATS, SITE } from '../fixtures/index.ts';
   import { CHANNEL_PREVIEWS, HOME_EVENTS, HOME_FEED, MY_GROUP_VIEWS, VIEWER, VIEWER_NO_LOCATION, flairsIn, flairsOf, groupView, profileOf } from '../fixtures/views.ts';
   import { notConnected, previewComposer, previewPostActions } from './preview.svelte.ts';
   import { asMember, asPlainMember, asStatus, composerWithError, composerWithUploads } from './samples.ts';
@@ -61,7 +61,7 @@
   <AccessBlockedScreen reason={sample === 'unsupported' ? 'unsupported' : 'consent'} returnTo="/groups" />
 {:else if id === 'unavailable'}
   <UnavailableScreen
-    message={sample === 'offline' ? 'Could not reach Dog Park. Check your connection.' : 'A server Dog Park depends on did not answer. Please try again.'}
+    message={sample === 'offline' ? 'Could not reach Bonfire. Check your connection.' : 'A server Bonfire depends on did not answer. Please try again.'}
     trying={sample === 'trying'}
     retryIn={sample === 'trying' ? null : sample === 'offline' ? 40 : 5}
     onretry={noop}
@@ -101,6 +101,7 @@
   {/key}
 {:else if id === 'groups'}
   <GroupsScreen
+    communityName={SITE.name}
     query={sample === 'discover' || sample === 'suggestions-loading' ? '' : sample === 'no-results' ? 'underwater basket weaving' : 'dog'}
     results={sample === 'results' ? ALL_GROUPS.filter((g) => /dog|walk|bird/i.test(g.name)) : sample === 'no-results' ? [] : sample === 'searching' || sample === 'search-error' ? [] : null}
     searchStatus={sample === 'searching' ? 'loading' : sample === 'search-error' ? 'error' : 'ready'}
@@ -174,16 +175,17 @@
     <SettingsScreen
       viewer={sample === 'location-off' ? VIEWER_NO_LOCATION : VIEWER}
       now={NOW}
-      locationError={sample === 'location-error' ? 'Location is blocked for Dog Park in this browser. Allow it in the site settings, then try again.' : null}
+      locationError={sample === 'location-error' ? 'Location is blocked for this app in this browser. Allow it in the site settings, then try again.' : null}
       push={sample === 'push-on' ? 'on' : sample === 'push-denied' ? 'denied' : sample === 'push-unsupported' ? 'unsupported' : sample === 'install-ios' ? 'install' : 'off'}
       install={sample === 'install-available' ? 'available' : sample === 'install-ios' ? 'ios' : 'installed'}
       oninstall={noop}
+      about={{ operatorName: 'Onion DAO', operatorUrl: 'https://oniondao.dev', termsUrl: '/terms', privacyUrl: '/privacy', support: 'support@oniondao.dev' }}
       keyState={sample === 'chat-locked' ? 'locked' : sample === 'chat-not-set-up' ? 'notSetUp' : 'ready'}
       theme="system"
       passphraseError={sample === 'passphrase-error' ? "That isn't your current passphrase." : null}
       onsignouteverywhere={noop}
       signingOutEverywhere={sample === 'sign-out-everywhere'}
-      signOutEverywhereError={sample === 'sign-out-everywhere-error' ? "Dog Park couldn't reach the server. Check your connection and try again." : null}
+      signOutEverywhereError={sample === 'sign-out-everywhere-error' ? "Bonfire couldn't reach the server. Check your connection and try again." : null}
       onupdatelocation={noop}
       onforgetlocation={noop}
       onpush={noop}

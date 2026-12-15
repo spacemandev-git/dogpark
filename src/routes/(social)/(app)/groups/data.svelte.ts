@@ -3,6 +3,7 @@ import type { ViewerGroupStatus } from '@dogpark/shared';
 import type { GroupRow } from '@dogpark/index';
 import { groupRow, summaryRow } from '#lib/social/data/adapt.ts';
 import { social, live } from '#lib/social/data/client.ts';
+import { addedGroups, communityHome, communitySettings } from '#lib/social/data/community.svelte.ts';
 import type { LoadStatus } from '#lib/social/types.ts';
 
 export function groupsData() {
@@ -14,7 +15,12 @@ export function groupsData() {
     searchStatus: 'ready' as LoadStatus,
     suggested: [] as GroupRow[],
     suggestedStatus: 'loading' as LoadStatus,
+    managersOnly: false,
   });
+  communitySettings().then(
+    (settings) => (state.managersOnly = settings.whoCreatesGroups === 'managers'),
+    () => undefined,
+  );
   let seq = 0;
 
   function loadSuggested() {
@@ -36,12 +42,16 @@ export function groupsData() {
     get searchStatus() {
       return state.searchStatus;
     },
+    /** The person's groups of this community; those added from elsewhere are listed apart. */
     get myGroups() {
-      return mine.current.data.map((g) => groupRow(g.group));
+      return mine.current.data.filter((g) => !addedGroups.has(g.group.did)).map((g) => groupRow(g.group));
+    },
+    get canCreate() {
+      return !state.managersOnly || communityHome.runs;
     },
     get suggested() {
       const joined = new Set(mine.current.data.map((g) => g.group.did));
-      return state.suggested.filter((g) => !joined.has(g.did));
+      return state.suggested.filter((g) => !joined.has(g.did) && !addedGroups.has(g.did));
     },
     get suggestedStatus() {
       return state.suggestedStatus;

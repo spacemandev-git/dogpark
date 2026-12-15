@@ -26,7 +26,7 @@ export function eventsData() {
       return [...upcoming, ...past].map((e) => ({
         event: eventRow(e),
         // An event I joined as a guest is in a group I'm not in; its row carries only the DID.
-        group: e.group ? groupRow(e.group) : summaryRow({ did: e.groupDid, handle: e.groupDid, name: 'Another group', description: '', avatarUrl: '', bannerUrl: '', visibility: 'public', joinPolicy: 'open', listed: false, memberCount: 0 }),
+        group: e.group ? groupRow(e.group) : summaryRow({ did: e.groupDid, handle: e.groupDid, name: 'Another group', description: '', avatarUrl: '', bannerUrl: '', visibility: 'public', joinPolicy: 'open', listed: false, memberCount: 0, community: null }),
         rsvp: rsvps.current.data.get(e.uri) ?? null,
       }));
     },

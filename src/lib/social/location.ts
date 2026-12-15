@@ -35,7 +35,7 @@ export function locationProblem(outcome: ShareOutcome): string | null {
     case 'shared':
       return null;
     case 'denied':
-      return 'Location is blocked for Dog Park in this browser. Allow it in the site settings, then try again.';
+      return 'Location is blocked for this app in this browser. Allow it in the site settings, then try again.';
     case 'unavailable':
       return 'Your location could not be found. Check that location services are on for this device, then try again.';
   }

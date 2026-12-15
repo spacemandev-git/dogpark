@@ -1,20 +1,16 @@
 <!--
-  The social space's frame, under the site's nav (which every page of the site has, this one
-  included). Wide screens: a navigation rail on the left (compact under 1200px), the main column,
-  and the chats and channels sidebar on the right (from 1200px). Narrow screens: a bottom tab bar,
-  where the sidebar becomes the Chats tab.
-
-  The way back to the rest of the site, to the member's own profile (`/profile`, where name, bio
-  and picture are edited) and to the admin area is the site's nav, the same as on every other
-  page, so the shell has no logo and no links of its own for them. "Find people" and Settings are
-  in the rail; on narrow screens, where the rail is hidden, the shell puts them in the nav bar
-  (`showNavTools`), so each is one tap away on every page at every width.
+  The community app's frame. One header across the top, the app's own: the community's icon and
+  name, and "Find people"; on narrow screens Settings and the person's profile too, since the rail
+  that has them is hidden there. Wide screens: a navigation rail on the left (compact under
+  1200px), the main column, and the chats and channels sidebar on the right (from 1200px). Narrow
+  screens: a bottom tab bar, where the sidebar becomes the Chats tab.
 -->
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import type { UserSummary } from '@dogpark/shared';
   import type { GroupRow, UserRow } from '@dogpark/index';
-  import { showNavTools } from '#lib/components/site/nav-tools.svelte.ts';
+  import type { CommunitySiteView } from '../site.ts';
+  import CommunityMark from './CommunityMark.svelte';
   import Avatar from '../ui/Avatar.svelte';
   import Icon from '../icons/Icon.svelte';
   import type { IconName } from '../icons/paths.ts';
@@ -24,6 +20,8 @@
   import type { ChannelPreview, ChatPreview, LoadStatus } from '../types.ts';
 
   interface Props {
+    /** The community whose app this is. */
+    site: CommunitySiteView;
     me: UserRow;
     groups: readonly GroupRow[];
     chats: readonly ChatPreview[];
@@ -36,19 +34,13 @@
     now?: number;
     /** People whose name or handle matches, for "Find people". */
     searchPeople: (query: string) => Promise<UserSummary[]>;
+    /** Whether the person runs the community, for the link to running it. */
+    runsCommunity?: boolean;
     children: Snippet;
   }
 
-  let { me, groups, chats, channels, sidebarStatus = 'ready', unreadNotifications = 0, currentPath, hideSidebar = false, now, searchPeople, children }: Props = $props();
+  let { site, runsCommunity = false, me, groups, chats, channels, sidebarStatus = 'ready', unreadNotifications = 0, currentPath, hideSidebar = false, now, searchPeople, children }: Props = $props();
   let findingPeople = $state(false);
-
-  // The nav bar shows these on narrow screens only, where the rail (which has both) is hidden.
-  onMount(() =>
-    showNavTools([
-      { id: 'find-people', label: 'Find people', icon: 'search', popup: 'dialog', onclick: () => (findingPeople = true) },
-      { id: 'settings', label: 'Settings', icon: 'settings', href: '/settings' },
-    ]),
-  );
   // Conversations with something unread. `/chats` lists chats only; the narrow Inbox lists channels too.
   const unreadChats = $derived(chats.reduce((n, c) => n + (c.unread > 0 ? 1 : 0), 0));
   const unreadInbox = $derived(unreadChats + channels.reduce((n, c) => n + (c.unread > 0 ? 1 : 0), 0));
@@ -85,7 +77,23 @@
 </script>
 
 <div class={['shell', { 'no-sidebar': hideSidebar }]}>
-  <nav class="rail" aria-label="Community">
+  <header class="top">
+    <CommunityMark {site} />
+    <div class="tools">
+      <button type="button" class="tool" aria-haspopup="dialog" aria-label="Find people" title="Find people" onclick={() => (findingPeople = true)}>
+        <Icon name="search" size={22} />
+      </button>
+      {#if runsCommunity}
+        <a class="tool narrow" href="/community" aria-label="Run {site.name}" title="Run {site.name}" aria-current={currentPath.startsWith('/community') ? 'page' : undefined}><Icon name="crown" size={22} /></a>
+      {/if}
+      <a class="tool narrow" href="/settings" aria-label="Settings" title="Settings" aria-current={currentPath.startsWith('/settings') ? 'page' : undefined}><Icon name="settings" size={22} /></a>
+      <a class="tool narrow me-tool" href={profilePath(me.handle)} aria-label="Your profile, {me.displayName}" title="Your profile">
+        <Avatar name={me.displayName} seed={me.did} src={me.avatarUrl} size={32} />
+      </a>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label={site.name}>
     <ul role="list" class="rail-list">
       {#each NAV as item (item.href)}
         {@const badge = badgeFor(item.href)}
@@ -97,10 +105,12 @@
         </li>
       {/each}
     </ul>
-    <button type="button" class="rail-item find" aria-haspopup="dialog" aria-label="Find people" title="Find people" onclick={() => (findingPeople = true)}>
-      <span class="rail-icon"><Icon name="search" size={22} /></span>
-      <span class="rail-label" aria-hidden="true">Find people</span>
-    </button>
+    {#if runsCommunity}
+      <a href="/community" class="rail-item" aria-current={currentPath.startsWith('/community') ? 'page' : undefined} title="Run {site.name}">
+        <span class="rail-icon"><Icon name="crown" size={22} /></span>
+        <span class="rail-label">Run {site.name}</span>
+      </a>
+    {/if}
     {#if groups.length}
       <p class="rail-heading" id="rail-groups">Your groups</p>
       <ul role="list" class="rail-list groups" aria-labelledby="rail-groups">
@@ -119,7 +129,7 @@
       <span class="rail-icon"><Icon name="plus" size={22} /></span>
       <span class="rail-label">Create a group</span>
     </a>
-    <a href={profilePath(me.handle)} class="rail-item me" aria-current={currentPath === profilePath(me.handle) ? 'page' : undefined} aria-label="Your community profile, {me.displayName}" title="How others see you in the community">
+    <a href={profilePath(me.handle)} class="rail-item me" aria-current={currentPath === profilePath(me.handle) ? 'page' : undefined} aria-label="Your profile, {me.displayName}" title="How others see you in {site.name}">
       <Avatar name={me.displayName} seed={me.did} src={me.avatarUrl} size={32} />
       <span class="rail-label" aria-hidden="true"><span class="me-name">{me.displayName}</span><span class="me-handle">@{me.handle}</span></span>
     </a>
@@ -135,7 +145,7 @@
     </aside>
   {/if}
 
-  <nav class="tabbar" aria-label="Community">
+  <nav class="tabbar" aria-label={site.name}>
     {#each TABS as tab (tab.href)}
       {@const badge = badgeFor(tab.href)}
       <a href={tab.href} class="tab" aria-current={isActive(tab.href) ? 'page' : undefined}>
@@ -149,14 +159,56 @@
 <PeopleSearch bind:open={findingPeople} search={searchPeople} />
 
 <style>
-  /* `--site-nav` is the height of the site's nav, fixed over the top of the page (base.css). */
+  /* `--site-nav` is the height of the header (base.css). */
   .shell {
     --rail: 0px;
     --side: 0px;
-    min-height: calc(100dvh - var(--site-nav));
+    min-height: 100dvh;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'main';
+    grid-template-rows: var(--site-nav) 1fr;
+    grid-template-areas: 'top' 'main';
+  }
+  .top {
+    grid-area: top;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    height: var(--site-nav);
+    padding: 0 max(var(--space-md), env(safe-area-inset-right)) 0 max(var(--space-md), env(safe-area-inset-left));
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .tool {
+    display: grid;
+    place-items: center;
+    text-decoration: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--ink-soft);
+    cursor: pointer;
+  }
+  .tool:hover {
+    background: var(--surface-alt);
+    color: var(--ink);
+  }
+  .tool[aria-current='page'] {
+    background: var(--primary);
+    color: var(--primary-ink);
   }
   .main {
     grid-area: main;
@@ -234,8 +286,10 @@
     .shell {
       --rail: 88px;
       grid-template-columns: var(--rail) minmax(0, 1fr);
-      grid-template-areas: 'rail main';
-      grid-template-rows: 1fr;
+      grid-template-areas: 'top top' 'rail main';
+    }
+    .narrow {
+      display: none;
     }
     .tabbar {
       display: none;
@@ -276,13 +330,6 @@
       color: var(--ink-soft);
       text-decoration: none;
       font-weight: var(--weight-bold);
-    }
-    button.rail-item {
-      width: 100%;
-      border: 0;
-      background: none;
-      font: inherit;
-      cursor: pointer;
     }
     .rail-item:hover {
       background: var(--surface-alt);
@@ -326,11 +373,11 @@
       --rail: 264px;
       --side: 320px;
       grid-template-columns: var(--rail) minmax(0, 1fr) var(--side);
-      grid-template-areas: 'rail main side';
+      grid-template-areas: 'top top top' 'rail main side';
     }
     .shell.no-sidebar {
       grid-template-columns: var(--rail) minmax(0, 1fr);
-      grid-template-areas: 'rail main';
+      grid-template-areas: 'top top' 'rail main';
     }
     .rail-item {
       justify-content: flex-start;

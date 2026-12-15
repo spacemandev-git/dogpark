@@ -1,4 +1,4 @@
-<!-- A role's flair: its emoji and name on its pastel colour, shown next to a member's name. -->
+<!-- A role's flair: its emoji and name on its pastel color, shown next to a member's name. -->
 <script lang="ts">
   import type { FlairColor } from '@dogpark/shared';
 

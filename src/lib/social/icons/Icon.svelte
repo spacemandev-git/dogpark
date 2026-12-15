@@ -1,4 +1,4 @@
-<!-- One icon from the Dog Park set. Decorative by default; pass `label` when the icon alone carries meaning. -->
+<!-- One icon from the app's set. Decorative by default; pass `label` when the icon alone carries meaning. -->
 <script lang="ts">
   import { ICONS, type IconName } from './paths.ts';
 

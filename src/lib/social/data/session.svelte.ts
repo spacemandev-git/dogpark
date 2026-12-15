@@ -58,6 +58,27 @@ export function rememberReturn(path: string): void {
   }
 }
 
+let leaving = false;
+
+/**
+ * Signing out: from here the page is on its way out, so the gate must not send it to sign-in when
+ * the session it watches turns signed out. `leaveFor` then loads the page to go to; if signing out
+ * fails, `stayAfterAll` lets the gate work again.
+ */
+export function holdGate(): void {
+  leaving = true;
+}
+export function stayAfterAll(): void {
+  leaving = false;
+}
+export function leaveFor(to: string): void {
+  leaving = true;
+  location.assign(to);
+}
+
+/** Whether the page is on its way out (`leaveFor`), so nothing should move it meanwhile. */
+export const isLeaving = () => leaving;
+
 /** The page remembered by `rememberReturn`, once. Only same-site paths are honoured. */
 export function takeReturn(): string | null {
   try {

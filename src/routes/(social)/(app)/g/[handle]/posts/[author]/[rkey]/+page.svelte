@@ -1,5 +1,6 @@
 <!-- A post with its comment thread. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import PostScreen from '#lib/social/screens/PostScreen.svelte';
   import type { PageProps } from './$types';
   import GroupGate from '../../../GroupGate.svelte';
@@ -8,7 +9,7 @@
   let { params }: PageProps = $props();
 </script>
 
-<svelte:head><title>Post · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('Post')}</title></svelte:head>
 <GroupGate handle={params.handle}>
   {#snippet children({ did, view })}
     {#key `${did}/${params.author}/${params.rkey}`}

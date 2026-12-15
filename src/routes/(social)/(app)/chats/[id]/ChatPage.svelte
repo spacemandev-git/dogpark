@@ -1,5 +1,6 @@
 <!-- One open chat. Built once per chat, so the "New" divider stays where it was when it opened. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import type { ChatSummary } from '@dogpark/client';
   import ChatScreen from '#lib/social/screens/chats/ChatScreen.svelte';
   import { chatData } from '../data.svelte.ts';
@@ -17,5 +18,5 @@
 </script>
 
 <svelte:document onvisibilitychange={() => (visible = document.visibilityState === 'visible')} />
-<svelte:head><title>{data.chat.title} · Dog Park</title></svelte:head>
+<svelte:head><title>{titled(`${data.chat.title}`)}</title></svelte:head>
 <ChatScreen {...data} />

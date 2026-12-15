@@ -7,7 +7,12 @@
 
 export const PRIVATE_PATHS = [
 	'/admin',
-	'/profile',
+	// The platform's signed-in pages and the way in.
+	'/account',
+	'/manage',
+	'/start',
+	'/signup',
+	'/terms/accept',
 	'/auth',
 	'/oauth',
 	'/login',
@@ -31,6 +36,7 @@ export const PRIVATE_PATHS = [
 	'/inbox',
 	'/notifications',
 	'/settings',
+	'/community',
 	'/onboarding',
 	'/u'
 ] as const;

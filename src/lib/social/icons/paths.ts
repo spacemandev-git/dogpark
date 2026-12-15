@@ -1,5 +1,5 @@
 /**
- * The icon set: 24×24 outline glyphs drawn for Dog Park, all with the same round 1.75 stroke so they
+ * The icon set: 24×24 outline glyphs drawn for the app, all with the same round 1.75 stroke so they
  * read as one family. Each entry is the inner SVG markup's shapes as data, never raw HTML.
  */
 

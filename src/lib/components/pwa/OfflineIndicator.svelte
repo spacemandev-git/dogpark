@@ -1,6 +1,7 @@
 <!--
-  A small tag under the nav while the browser has no connection, so a page shown from the
-  service worker's saved copy is not mistaken for a live one.
+  A small tag at the bottom of the screen while the browser has no connection, so a page shown from
+  the service worker's saved copy is not mistaken for a live one. Above the app's tab bar where
+  there is one; at the bottom it covers no heading.
 -->
 <script lang="ts">
 	import { online } from 'svelte/reactivity/window';
@@ -12,40 +13,44 @@
 {#if offline}
 	<p class="offline-tag" role="status">
 		<span class="offline-tag__dot" aria-hidden="true"></span>
-		Offline · showing saved pages
+		Offline: showing saved pages
 	</p>
 {/if}
 
 <style>
 	.offline-tag {
 		position: fixed;
-		top: calc(var(--cf-nav-height) + 0.5rem);
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
 		left: 50%;
 		z-index: 950;
 		transform: translateX(-50%);
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
-		max-width: calc(100vw - 2 * var(--cf-gutter));
+		gap: 8px;
+		max-width: calc(100vw - 32px);
 		margin: 0;
-		padding: 0.35rem 0.8rem;
-		font-family: var(--cf-font-mono);
-		font-size: var(--cf-text-micro);
-		font-weight: 700;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
+		padding: 6px 14px;
+		font-size: 0.875rem;
+		font-weight: 650;
 		white-space: nowrap;
-		color: var(--cf-core-white);
-		background: var(--cf-rift-chamber);
-		border: 1px solid var(--cf-volt-yellow);
-		clip-path: var(--cf-clip-prism-tag);
+		color: var(--ink, #2b2733);
+		background: var(--surface, #fff);
+		border: 1px solid var(--control, #858091);
+		border-radius: 999px;
 		pointer-events: none;
+	}
+
+	/* The app's tab bar (AppShell), shown below 900px. */
+	@media (max-width: 899px) {
+		:global(html:has(nav.tabbar)) .offline-tag {
+			bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+		}
 	}
 
 	.offline-tag__dot {
 		width: 8px;
 		height: 8px;
-		background: var(--cf-volt-yellow);
-		clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+		border-radius: 50%;
+		background: var(--danger, #a33447);
 	}
 </style>

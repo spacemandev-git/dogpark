@@ -9,7 +9,7 @@
 
   interface Props {
     name: string;
-    /** A DID or other stable key that picks the accent colour. */
+    /** A DID or other stable key that picks the accent color. */
     seed: string;
     src?: string;
     size?: number;

@@ -4,6 +4,7 @@
   visible, which clears the channel's unread count for this person everywhere.
 -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { social } from '#lib/social/data/client.ts';
   import ChannelScreen from '#lib/social/screens/ChannelScreen.svelte';
   import type { ChannelRow } from '@dogpark/index';
@@ -22,5 +23,5 @@
 </script>
 
 <svelte:document onvisibilitychange={() => (visible = document.visibilityState === 'visible')} />
-<svelte:head><title>#{data.channel?.name ?? channel.name} · Dog Park</title></svelte:head>
+<svelte:head><title>{titled(`#${data.channel?.name ?? channel.name}`)}</title></svelte:head>
 <ChannelScreen {...data} channel={data.channel ?? channel} />

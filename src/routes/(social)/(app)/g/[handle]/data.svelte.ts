@@ -48,7 +48,7 @@ export function groupFrameData(getDid: () => string) {
         const status = await social.groups.join(getDid(), message);
         toasts.show(status === 'admitted' ? 'You joined the group.' : 'Request sent. An admin will look at it.', 'success');
       }),
-    oncancelrequest: () => run(() => social.groups.leave(getDid()), 'Request cancelled.'),
+    oncancelrequest: () => run(() => social.groups.leave(getDid()), 'Request canceled.'),
     onrespondinvite: (accept: boolean) => run(() => social.groups.respondToInvite(getDid(), accept), accept ? 'You joined the group.' : 'Invite declined.'),
     onleave: () => run(() => social.groups.leave(getDid()), 'You left the group.'),
     get notifySettings() {

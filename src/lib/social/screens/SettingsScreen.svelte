@@ -1,11 +1,14 @@
 <!--
   Settings: a link to the member's profile (one profile for the whole site: name, bio and picture
-  are edited at the site's /profile), the last location groups with an area check (whether it is
+  are edited at the platform's /account), the last location groups with an area check (whether it is
   shared and when it was updated, never the coordinates), installing the app, push notifications
-  on this device, encrypted chat (change passphrase, what's protected), theme, sign out, and sign
-  out of every device.
+  on this device, encrypted chat (change passphrase, what's protected), theme, sign out, sign
+  out of every device, and who provides the service (its terms, privacy notice and help), when
+  anyone does: a self-hosted server has no such part.
 -->
 <script lang="ts">
+  import { accountUrl, communityName } from '../community.svelte.ts';
+  import { PLATFORM_NAME } from '../site.ts';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
@@ -23,10 +26,20 @@
   import type { ChatKeyState, SendResult, Viewer } from '../types.ts';
 
   /**
-   * `unavailable`: this Dog Park server has no web push key configured. `install`: iPhone or iPad
+   * `unavailable`: this server has no web push key configured. `install`: iPhone or iPad
    * Safari, which delivers push only to a site added to the Home Screen.
    */
   type PushState = 'unsupported' | 'unavailable' | 'install' | 'denied' | 'off' | 'on';
+
+  /** Who provides the hosted service, and where its terms, privacy notice and help are. */
+  interface About {
+    operatorName: string;
+    operatorUrl: string;
+    termsUrl: string;
+    privacyUrl: string;
+    /** An email address. */
+    support: string;
+  }
 
   interface Props {
     viewer: Viewer;
@@ -36,7 +49,7 @@
     locationError?: string | null;
     now?: number;
     push: PushState;
-    /** Whether and how this browser installs Dog Park as an app. */
+    /** Whether and how this browser installs the community as an app. */
     install?: InstallState;
     keyState: ChatKeyState;
     theme: ThemeChoice;
@@ -63,6 +76,8 @@
     signingOutEverywhere?: boolean;
     /** Why signing out everywhere failed; the person is still signed in. */
     signOutEverywhereError?: string | null;
+    /** Null on a self-hosted server, which shows no "About" part. */
+    about?: About | null;
   }
 
   let {
@@ -89,7 +104,9 @@
     onsignouteverywhere,
     signingOutEverywhere = false,
     signOutEverywhereError = null,
+    about = null,
   }: Props = $props();
+  const name = $derived(communityName());
 
   // svelte-ignore state_referenced_locally
   const u = viewer.user;
@@ -115,15 +132,15 @@
   <section class="card stack" aria-labelledby="set-profile">
     <h2 id="set-profile" class="section-title">Profile</h2>
     <p class="muted small">Signed in as @{u.handle} · <a href={profilePath(u.handle)}>See how others see you here</a></p>
-    <p class="small">Your name, bio and picture are the same everywhere on Dog Park, and you change them on your profile page.</p>
-    <div><Button variant="primary" href="/profile" icon="edit">Edit your profile</Button></div>
+    <p class="small">Your name, bio and picture are the same in every community you use, and you change them on your profile page.</p>
+    <div><Button variant="primary" href={accountUrl()} icon="edit">Edit your profile</Button></div>
   </section>
 
   <section class="card stack" aria-labelledby="set-location">
     <h2 id="set-location" class="section-title">Location</h2>
     <p class="small muted">
-      Some groups only let people nearby post, comment or chat. Dog Park checks your last location against those groups’ areas and for
-      nothing else. It’s rounded to about 100 metres and never shown to anyone. When this browser allows it, Dog Park updates it by
+      Some groups only let people nearby post, comment or chat. {name} checks your last location against those groups’ areas and for
+      nothing else. It’s rounded to about 100 meters and never shown to anyone. When this browser allows it, {name} updates it by
       itself each time you open the community, unless you choose “Forget my location”, which stops that until you share it again.
     </p>
     <p class="status" role="status">
@@ -146,16 +163,16 @@
 
   {#if install === 'available' || install === 'ios'}
     <section class="card stack" aria-labelledby="set-install">
-      <h2 id="set-install" class="section-title">Install Dog Park</h2>
+      <h2 id="set-install" class="section-title">Install {name}</h2>
       {#if install === 'available'}
-        <p class="small">Add Dog Park to this device. It opens in its own window, with its own icon, and can show notifications.</p>
+        <p class="small">Add {name} to this device. It opens in its own window, with its own icon, and can show notifications.</p>
         <div><Button variant="primary" icon="download" onclick={oninstall}>Install app</Button></div>
       {:else}
-        <p class="small">Add Dog Park to your Home Screen to use it like an app and to get notifications on this iPhone or iPad:</p>
+        <p class="small">Add {name} to your Home Screen to use it like an app and to get notifications on this iPhone or iPad:</p>
         <ol class="small steps">
           <li>Tap the Share button in Safari’s toolbar.</li>
           <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
-          <li>Open Dog Park from your Home Screen and turn on notifications below.</li>
+          <li>Open {name} from your Home Screen and turn on notifications below.</li>
         </ol>
       {/if}
     </section>
@@ -164,11 +181,11 @@
   <section class="card stack" aria-labelledby="set-push">
     <h2 id="set-push" class="section-title">Notifications</h2>
     {#if push === 'install'}
-      <p class="muted">On iPhone and iPad, notifications come only to the installed app. Add Dog Park to your Home Screen (see above), open it from there, and turn them on here.</p>
+      <p class="muted">On iPhone and iPad, notifications come only to the installed app. Add {name} to your Home Screen (see above), open it from there, and turn them on here.</p>
     {:else if push === 'unsupported'}
       <p class="muted">This browser can't receive push notifications. You'll still see them in Notifications.</p>
     {:else if push === 'unavailable'}
-      <p class="muted">Push notifications aren't turned on for Dog Park yet. You'll still see everything in Notifications.</p>
+      <p class="muted">Push notifications aren't turned on for {name} yet. You'll still see everything in Notifications.</p>
     {:else if push === 'denied'}
       <Banner tone="warning" title="Notifications are blocked">Allow notifications for this site in your browser's settings, then come back here.</Banner>
     {:else}
@@ -211,13 +228,25 @@
 
   <section class="card stack" aria-labelledby="set-account">
     <h2 id="set-account" class="section-title">Account</h2>
-    <p class="small muted">Signing out ends your Dog Park session in this browser, for the whole site.</p>
+    <p class="small muted">Signing out ends your session with {name} in this browser.</p>
     <div><Button variant="danger" icon="signOut" loading={signingOut} onclick={() => (keyState === 'ready' ? (signOutOpen = true) : onsignout({ forgetChatKey: false }))}>Sign out</Button></div>
     {#if onsignouteverywhere}
       <p class="small muted">Lost a phone, or signed in somewhere you shouldn't have stayed? You can sign out of every browser and phone at once.</p>
       <div><Button variant="secondary" icon="signOut" onclick={() => (everywhereOpen = true)}>Sign out of all devices</Button></div>
     {/if}
   </section>
+
+  {#if about}
+    <section class="about stack" aria-labelledby="set-about">
+      <h2 id="set-about" class="section-title">About</h2>
+      <p class="small muted">{name} is on {PLATFORM_NAME}, provided by <a href={about.operatorUrl}>{about.operatorName}</a>.</p>
+      <ul class="links">
+        <li><a href={about.termsUrl}>Terms</a></li>
+        <li><a href={about.privacyUrl}>Privacy</a></li>
+        <li><a href="mailto:{about.support}">Help</a></li>
+      </ul>
+    </section>
+  {/if}
 </div>
 
 <Modal bind:open={signOutOpen} title="Sign out?" size="sm">
@@ -313,5 +342,21 @@
   }
   .wrap {
     flex-wrap: wrap;
+  }
+  .about {
+    padding: 0 var(--space-xl);
+  }
+  .links {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-lg);
+  }
+  .links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
 </style>

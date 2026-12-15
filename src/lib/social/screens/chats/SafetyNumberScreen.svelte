@@ -109,7 +109,7 @@
   <Card tone="quiet">
     <h2 class="section-title">Good to know</h2>
     <ul class="notes">
-      <li>Dog Park's servers only store encrypted messages. We can't read them.</li>
+      <li>The servers only store encrypted messages. Nobody who runs them can read them.</li>
       <li>Keys are trusted the first time you chat. The safety number is how you check them.</li>
       <li>Within a chat, one key protects all messages until someone joins or leaves. If a device is stolen and unlocked, its chats can be read.</li>
     </ul>

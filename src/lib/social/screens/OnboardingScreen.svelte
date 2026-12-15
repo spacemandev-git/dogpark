@@ -1,10 +1,11 @@
 <!--
-  First run in the social space: who they appear as (the name on their Dog Park profile, which is
-  changed at /profile, not here) and, if they want, their location for groups that only let nearby
+  First run in the social space: who they appear as (the name on their profile, which is
+  changed at the platform's /account, not here) and, if they want, their location for groups that only let nearby
   people post; then setting up encrypted chat with a recovery passphrase. The passphrase step can
   be put off; chats stay locked until it is done.
 -->
 <script lang="ts">
+  import { accountUrl, communityName } from '../community.svelte.ts';
   import type { LatLng } from '@dogpark/shared';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -17,7 +18,7 @@
 
   interface Props {
     step: 'profile' | 'chat';
-    /** The member's name on their Dog Park profile. */
+    /** The member's name on their profile. */
     name: string;
     /** Their profile picture, if they have one. */
     avatarUrl?: string;
@@ -89,15 +90,15 @@
         <Avatar {name} seed={handle} src={avatarUrl} size={48} />
         <div>
           <h2 id="ob-name" class="section-title">You’ll appear as {name || `@${handle}`}</h2>
-          <p class="small muted">On your posts and in chats. <a href="/profile">Change your name or picture on your profile</a>.</p>
+          <p class="small muted">On your posts and in chats. <a href={accountUrl()}>Change your name or picture on your account</a>.</p>
         </div>
       </section>
       {#if kit}
         <section class="locate stack" aria-labelledby="ob-location" style:--gap="var(--space-sm)">
           <h2 id="ob-location" class="section-title">Your location <span class="optional">Optional</span></h2>
           <p class="small">
-            Some groups only let people nearby post. Sharing your location lets Dog Park check that for you. It’s rounded to about 100
-            metres, never shown to anyone, and you can update or forget it in Settings. You can skip this and share it later, when a
+            Some groups only let people nearby post. Sharing your location lets {communityName()} check that for you. It’s rounded to about 100
+            meters, never shown to anyone, and you can update or forget it in Settings. You can skip this and share it later, when a
             group asks.
           </p>
           {#if location}
@@ -124,7 +125,7 @@
       <span class="lock"><Icon name="lock" size={28} /></span>
       <h1>Set up encrypted chat</h1>
       <p>
-        Your one-to-one and group chats are end-to-end encrypted: only the people in a chat can read it. Not Dog Park, and not the server your account is on.
+        Your one-to-one and group chats are end-to-end encrypted: only the people in a chat can read it. Not the people who run {communityName()}, and not the server your account is on.
       </p>
       <p>
         The key that unlocks your chats lives on this device. A <strong>recovery passphrase</strong> lets you unlock them on a new phone

@@ -86,13 +86,54 @@ export function channelsTabData(did: string) {
   };
 }
 
-export function membersTabData(did: string) {
+/**
+ * A group's member list at any size: the live head, pages after it, and search by name or handle
+ * on the server. `amend` shows this client's own role changes and removals on fetched pages.
+ */
+export function memberListData(did: string) {
+  const list = social.groups.memberList(did);
+  const state = live(list.state);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return {
     get members() {
-      return memberViews(did, groupDetail(did).data.members);
+      return memberViews(did, state.current.members);
+    },
+    /** My own row, wherever it falls in the list. */
+    get me() {
+      const mine = state.current.me;
+      return mine ? memberViews(did, [mine])[0]! : null;
+    },
+    get query() {
+      return state.current.query;
+    },
+    get more() {
+      return state.current.more;
+    },
+    get loading() {
+      return state.current.loading;
+    },
+    get error() {
+      return state.current.error;
     },
     get status() {
       return groupDetail(did).status;
     },
+    /** Searches as the person types, a quarter second after they stop. */
+    onsearch(q: string) {
+      clearTimeout(timer);
+      timer = setTimeout(() => void list.search(q), 250);
+    },
+    onmore() {
+      void list.more();
+    },
+    amend(memberDid: string, roles: string[] | null) {
+      list.amend(memberDid, roles);
+    },
   };
 }
+
+export function membersTabData(did: string) {
+  return memberListData(did);
+}
+
+export type MemberListData = ReturnType<typeof memberListData>;

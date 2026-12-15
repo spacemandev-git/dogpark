@@ -1,11 +1,15 @@
 <!--
   "New version available — reload". A new deploy's service worker installs in the background and
   waits (src/service-worker/index.ts never skips waiting on its own), so an open tab keeps the
-  scripts it started with. This offers the switch; nobody is ever moved over mid-task.
+  scripts it started with. This offers the switch; nobody is ever moved over mid-task. Under
+  `vite dev` every restart and edit makes a new worker, so there it takes over quietly instead.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { dev } from '$app/env';
 	import { updated } from '$app/state';
+
+	let { name }: { name: string } = $props();
 
 	/** The installed worker waiting to take over, when there is one. */
 	let waiting = $state<ServiceWorker | null>(null);
@@ -21,18 +25,24 @@
 		registration.update().catch(() => {});
 	}
 
+	/** A worker ready to take over: offered, or under `vite dev` simply let in (no deploys there). */
+	function offer(worker: ServiceWorker) {
+		if (dev) worker.postMessage({ type: 'SKIP_WAITING' });
+		else {
+			waiting = worker;
+			later = false;
+		}
+	}
+
 	function watch(reg: ServiceWorkerRegistration) {
 		registration = reg;
 		// A worker that is already waiting matters only if this page has one in control now;
 		// on a first visit there is nothing to replace.
-		if (reg.waiting && navigator.serviceWorker.controller) waiting = reg.waiting;
+		if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
 		reg.addEventListener('updatefound', () => {
 			const incoming = reg.installing;
 			incoming?.addEventListener('statechange', () => {
-				if (incoming.state === 'installed' && navigator.serviceWorker.controller) {
-					waiting = incoming;
-					later = false;
-				}
+				if (incoming.state === 'installed' && navigator.serviceWorker.controller) offer(incoming);
 			});
 		});
 	}
@@ -76,10 +86,10 @@
 {#if waiting && !later}
 	<div class="pwa-card" role="status" aria-live="polite">
 		<p class="pwa-card__title">New version available</p>
-		<p class="pwa-card__text">Reload to get the latest Dog Park.</p>
+		<p class="pwa-card__text">Reload to get the latest {name}.</p>
 		<div class="pwa-card__actions">
-			<button type="button" class="cf-btn cf-btn--sm" onclick={reload}>Reload</button>
-			<button type="button" class="cf-link-btn pwa-card__dismiss" onclick={() => (later = true)}>
+			<button type="button" class="pwa-card__button" onclick={reload}>Reload</button>
+			<button type="button" class="pwa-card__dismiss" onclick={() => (later = true)}>
 				Later
 			</button>
 		</div>

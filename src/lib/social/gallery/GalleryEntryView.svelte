@@ -5,7 +5,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { onDestroy } from 'svelte';
-  import { CHATS, MENTIONABLE, MY_GROUPS, NOTIFICATIONS, NOW } from '../fixtures/index.ts';
+  import { CHATS, MENTIONABLE, MY_GROUPS, NOTIFICATIONS, NOW, SITE } from '../fixtures/index.ts';
   import { CHANNEL_PREVIEWS, VIEWER } from '../fixtures/views.ts';
   import { setMediaResolver } from '../media.ts';
   import { fixtureMediaResolver } from '../fixtures/index.ts';
@@ -94,6 +94,7 @@
 
 {#if entry?.shell}
   <AppShell
+    site={SITE}
     me={VIEWER.user}
     groups={sidebarEmpty ? [] : MY_GROUPS}
     chats={sidebarEmpty ? [] : CHATS}

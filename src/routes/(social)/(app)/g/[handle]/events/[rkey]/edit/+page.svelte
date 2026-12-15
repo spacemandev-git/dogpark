@@ -1,5 +1,6 @@
 <!-- Edit or cancel an event. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { goto } from '$app/navigation';
   import EventEditorScreen from '#lib/social/screens/events/EventEditorScreen.svelte';
   import NoPermission from '#lib/social/screens/admin/NoPermission.svelte';
@@ -14,7 +15,7 @@
   let { params }: PageProps = $props();
 </script>
 
-<svelte:head><title>Edit event · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('Edit event')}</title></svelte:head>
 <GroupGate handle={params.handle}>
   {#snippet children({ did, view })}
     {#key `${did}/${params.rkey}`}
@@ -39,8 +40,8 @@
           error={editor.error}
           onsave={editor.onsave}
           oncancelevent={() => {
-            void act(() => social.events.cancel(uri), 'The event is cancelled. Attendees will see it marked as cancelled.').then((done) => {
-              if (done !== undefined) void goto(back);
+            void act(async () => (await social.events.cancel(uri), true), 'The event is canceled. Attendees will see it marked as canceled.').then((done) => {
+              if (done) void goto(back);
             });
           }}
         />

@@ -1,5 +1,6 @@
 <!-- One share link's page: loads the preview once the person is signed in. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import SharedEventScreen from '#lib/social/screens/events/SharedEventScreen.svelte';
   import { sharedEventData } from './data.svelte.ts';
 
@@ -9,5 +10,5 @@
   $effect(() => data.load());
 </script>
 
-<svelte:head><title>{data.preview?.event.name ?? 'Event'} · Dog Park</title></svelte:head>
+<svelte:head><title>{titled(`${data.preview?.event.name ?? 'Event'}`)}</title></svelte:head>
 <SharedEventScreen {...data} />

@@ -127,6 +127,7 @@ const groupSummaryOf = (g: GroupRow): GroupSummary => ({
   description: g.description,
   avatarUrl: g.avatarUrl,
   bannerUrl: g.bannerUrl,
+  community: null,
   visibility: g.visibility as GroupSummary['visibility'],
   joinPolicy: g.joinPolicy as GroupSummary['joinPolicy'],
   listed: g.listed,

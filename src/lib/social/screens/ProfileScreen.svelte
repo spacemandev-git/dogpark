@@ -1,11 +1,12 @@
 <!--
   Someone's profile in the community: who they are, the public groups they are in, the upcoming
   events they are going to, and their newest posts in those groups, with a link to their page in
-  the site's member directory when it lists them (`memberPage`). Events come only from groups the viewer
+  their profile page on the site when it has one (`memberPage`). Events come only from groups the viewer
   shares with them (a group's events are for its members), so the empty state says which it is.
 -->
 <script lang="ts">
   import type { PublicProfile, ViewerGroupStatus } from '@dogpark/shared';
+  import { accountUrl } from '../community.svelte.ts';
   import Avatar from '../ui/Avatar.svelte';
   import Button from '../ui/Button.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
@@ -44,7 +45,7 @@
 </script>
 
 {#if status === 'loading'}
-  <div class="stack page" aria-busy="true" aria-label="Loading profile">
+  <div class="stack profile-page" aria-busy="true" aria-label="Loading profile">
     <div class="card head">
       <Skeleton circle width="96px" />
       <div class="stack titles"><Skeleton width="50%" height="28px" /><Skeleton width="35%" /><Skeleton lines={2} /></div>
@@ -59,7 +60,7 @@
   <InlineError message={error ?? "This profile couldn't be loaded."} {onretry} />
 {:else}
   {@const user = profile.user}
-  <div class="stack page">
+  <div class="stack profile-page">
     <section class="card head" aria-labelledby="profile-name">
       <Avatar name={name} seed={user.did} src={user.avatarUrl} size={96} />
       <div class="titles">
@@ -69,12 +70,12 @@
         {#if isMe || canMessage || profile.memberPage}
           <div class="actions">
             {#if isMe}
-              <Button href="/profile" icon="edit">Edit profile</Button>
+              <Button href={accountUrl()} icon="edit">Edit profile</Button>
             {:else if canMessage}
               <Button variant="primary" icon="chat" loading={messaging} onclick={onmessage}>Message</Button>
             {/if}
             {#if profile.memberPage}
-              <Button href={profile.memberPage} icon="globe">Dog Park profile</Button>
+              <Button href={profile.memberPage} icon="globe">Profile page</Button>
             {/if}
           </div>
         {/if}
@@ -144,7 +145,7 @@
 {/if}
 
 <style>
-  .page {
+  .profile-page {
     gap: var(--space-xl);
   }
   .card {

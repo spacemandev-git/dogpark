@@ -7,6 +7,7 @@
   Either way the rest of the site still works for them, and the page says so.
 -->
 <script lang="ts">
+  import { communityName } from '../community.svelte.ts';
   import Button from '../ui/Button.svelte';
   import { loginPath } from '../paths.ts';
 
@@ -24,27 +25,24 @@
     {#if reason === 'consent'}
       <h1 id="blocked-title">Groups and chat need one more permission</h1>
       <p>
-        Your posts, comments and chats are saved in your own account, so Dog Park needs your permission to write them there. Sign in again and
+        Your posts, comments and chats are saved in your own account, so {communityName()} needs your permission to write them there. Sign in again and
         approve it to carry on.
       </p>
       <div class="actions">
         <Button variant="primary" href={loginPath(returnTo)} icon="lock">Sign in again</Button>
-        <Button variant="ghost" href="/">Back to Dog Park</Button>
       </div>
     {:else}
       <h1 id="blocked-title">Groups aren’t available for your account yet</h1>
       <p>
-        Your account is on a server that doesn’t support groups yet, so Dog Park can’t save posts or chats there. The rest of the site works as
-        usual: your profile, your onions and the member directory.
+        Your account is on a server that doesn’t support groups yet, so {communityName()} can’t save posts or chats there.
       </p>
       <h2>What you can do</h2>
       <ul>
         <li>Keep using this account for everything else. Groups will open for it once its server supports them.</li>
-        <li>If you also have an account on a server that supports groups, such as Dog Park’s own, sign out and sign in with that one.</li>
+        <li>If you also have an account on a server that supports groups, sign out and sign in with that one.</li>
       </ul>
       <div class="actions">
-        <Button variant="primary" href="/profile">Go to your profile</Button>
-        <Button variant="ghost" href="/members">See the members</Button>
+        <form method="POST" action="/logout"><Button type="submit" variant="primary" icon="signOut">Sign out</Button></form>
       </div>
     {/if}
   </section>

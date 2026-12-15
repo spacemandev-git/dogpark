@@ -1,8 +1,9 @@
 // Data for settings: location, installing the app, push on this device, chat passphrase, theme,
 // sign out, and sign out of every device. The profile itself is edited at the site's /profile.
+import { communityName } from '#lib/social/community.svelte.ts';
 import { act } from '#lib/social/data/act.ts';
 import { social } from '#lib/social/data/client.ts';
-import { session } from '#lib/social/data/session.svelte.ts';
+import { holdGate, leaveFor, session, stayAfterAll } from '#lib/social/data/session.svelte.ts';
 import { messageOf } from '#lib/social/errors.ts';
 import { pwa } from '#lib/social/data/pwa.svelte.ts';
 import { locationProblem } from '#lib/social/location.ts';
@@ -54,7 +55,7 @@ export function settingsData() {
       return pwa.install;
     },
     async oninstall() {
-      if (await pwa.promptInstall()) toasts.show('Dog Park is installed. You’ll find it with your other apps.', 'success');
+      if (await pwa.promptInstall()) toasts.show(`${communityName()} is installed. You’ll find it with your other apps.`, 'success');
     },
     get pushBusy() {
       return state.pushBusy;
@@ -146,17 +147,23 @@ export function settingsData() {
       // This device's push registration and (if asked) chat key go first, while the session works.
       // The client posts the site's /logout itself; a full load of the front page then shows the
       // site signed out (its layout data is not reloaded by a client-side navigation).
-      await act(() => social.signOut(options));
-      location.assign('/');
+      holdGate();
+      try {
+        await act(() => social.signOut(options));
+      } finally {
+        leaveFor('/welcome');
+      }
     },
     async onsignouteverywhere(options: { forgetChatKey: boolean }) {
       state.signingOutEverywhere = true;
       state.signOutEverywhereError = null;
+      holdGate();
       try {
         // Stops this browser's pushes, signs every device out, and only then removes the chat
         // key: a failure leaves the person signed in with their key where it was.
         await social.signOutEverywhere(options);
       } catch (error) {
+        stayAfterAll();
         state.signOutEverywhereError = messageOf(error);
         state.signingOutEverywhere = false;
         // The push registration went first, while the session that made it still worked.
@@ -165,7 +172,7 @@ export function settingsData() {
       }
       // Every session has ended, this browser's cookie with them (the client posted the site's
       // /logout/everywhere); land on the site's front page.
-      location.assign('/');
+      leaveFor('/welcome');
     },
   };
 }

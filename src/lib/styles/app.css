@@ -1,5 +1,0 @@
-/* The one stylesheet the root layout imports. Order matters: tokens, then the effect primitives
-   from the design system (both copied unchanged from /new-design), then this app's base and UI. */
-@import './tokens.css';
-@import './collider-fracture.css';
-@import './ui.css';

@@ -36,6 +36,23 @@ export function rememberGroup(handle: string, did: string): void {
   asked.add(handle);
 }
 
+/**
+ * Marks a group being deleted as gone, so the page still open on it does not ask the server for it
+ * (and get a 404) between the group leaving the person's lists and the app navigating away. The
+ * returned function undoes it, for a delete that failed.
+ */
+export function forgetGroup(handle: string): () => void {
+  const before = searched[handle];
+  const wasAsked = asked.has(handle);
+  searched[handle] = { status: 'notFound' };
+  asked.add(handle);
+  return () => {
+    if (before) searched[handle] = before;
+    else delete searched[handle];
+    if (!wasAsked) asked.delete(handle);
+  };
+}
+
 /** The DID behind a `/g/<handle>` segment. Reactive: read it in a template or `$derived`. */
 export function resolveGroup(handle: string): Resolution {
   if (handle.startsWith('did:')) return { status: 'found', did: handle };
@@ -84,7 +101,11 @@ export function groupViewFor(did: string): GroupView | null {
   return detail.group ? groupViewOf({ ...detail, group: detail.group }) : null;
 }
 
-/** The flairs to show next to a member's name in one group. */
+/**
+ * The flairs to show next to a member's name in one group. The live member list is only its head
+ * (docs/scale.md), but holders of any role but the default sort first, so this misses someone's
+ * flair only when more people hold roles than the head has rows.
+ */
 export function flairsIn(did: string): (memberDid: string) => RoleRow[] {
   const detail = groupDetail(did).data;
   const roles = detail.roles.map((r) => roleRow(did, r));

@@ -3,6 +3,7 @@
   person's own media first (the group does not exist yet), then the group is made and opened.
 -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { goto } from '$app/navigation';
   import { social } from '#lib/social/data/client.ts';
   import { rememberGroup } from '#lib/social/data/groups.svelte.ts';
@@ -62,5 +63,5 @@
   }
 </script>
 
-<svelte:head><title>New group · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('New group')}</title></svelte:head>
 <CreateGroupScreen {handleSuffix} {addressStatus} {saving} {error} oncheckaddress={check} onsubmit={create} />

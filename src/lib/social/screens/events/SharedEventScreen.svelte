@@ -66,7 +66,7 @@
         {:else}
           <div class="stack" style:--gap="var(--space-sm)">
             <Button variant="primary" full onclick={onsignin}>Sign in to RSVP</Button>
-            <p class="small muted">Use your Dog Park account or any atproto account, like Bluesky. New here? You can create one in a minute.</p>
+            <p class="small muted">Use any atproto account, like Bluesky. New here? You can create one in a minute.</p>
           </div>
         {/if}
       {/if}

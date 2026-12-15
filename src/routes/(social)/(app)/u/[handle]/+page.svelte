@@ -3,6 +3,7 @@
   button on their member page) opens a chat with them as soon as it can.
 -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { page } from '$app/state';
   import ProfileScreen from '#lib/social/screens/ProfileScreen.svelte';
   import type { PageProps } from './$types';
@@ -22,7 +23,7 @@
   const title = $derived(data.profile ? `${data.profile.user.displayName || data.profile.user.handle} (@${data.profile.user.handle})` : 'Profile');
 </script>
 
-<svelte:head><title>{title} · Dog Park</title></svelte:head>
+<svelte:head><title>{titled(`${title}`)}</title></svelte:head>
 {#key data}
   <ProfileScreen {...data} />
 {/key}

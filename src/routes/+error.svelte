@@ -6,11 +6,13 @@
 	import { page } from '$app/state';
 
 	const notFound = $derived(page.status === 404);
+	const site = $derived(page.data.site?.name as string | undefined);
+	const home = $derived(page.data.site?.kind === 'community' ? '/home' : '/');
 	const returnTo = $derived(encodeURIComponent(page.url.pathname + page.url.search));
 </script>
 
 <svelte:head>
-	<title>{notFound ? 'Page not found' : 'Something went wrong'}</title>
+	<title>{notFound ? 'Page not found' : 'Something went wrong'}{site ? ` · ${site}` : ''}</title>
 	<meta name="robots" content="noindex" />
 </svelte:head>
 
@@ -24,7 +26,7 @@
 		{/if}
 	</p>
 	<div class="row">
-		<a class="btn" href="/">Back to the front page</a>
+		<a class="btn" href={home}>{site ? `Back to ${site}` : 'Back to the front page'}</a>
 		{#if notFound && !page.data.user}
 			<a class="btn ghost" href="/login?returnTo={returnTo}">Sign in</a>
 		{/if}

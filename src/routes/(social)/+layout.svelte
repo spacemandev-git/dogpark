@@ -22,8 +22,8 @@
 	import { provideLocation } from '#lib/social/location.ts';
 	import { pwa } from '#lib/social/data/pwa.svelte.ts';
 	import { reconnector } from '#lib/social/data/reconnect.svelte.ts';
-	import { gateRedirect, rememberReturn, session, takeReturn } from '#lib/social/data/session.svelte.ts';
-	import { isPublicSocialPath } from '#lib/social/paths.ts';
+	import { gateRedirect, isLeaving, rememberReturn, session, takeReturn } from '#lib/social/data/session.svelte.ts';
+	import { isPublicSocialPath, WELCOME_PATH } from '#lib/social/paths.ts';
 	import AccessBlockedScreen from '#lib/social/screens/AccessBlockedScreen.svelte';
 	import UnavailableScreen from '#lib/social/screens/UnavailableScreen.svelte';
 	import { SOCIAL_ROOT } from '#lib/social/theme/tokens.ts';
@@ -41,9 +41,10 @@
 	const reconnect = reconnector();
 
 	onMount(() => {
-		const uninstallTheme = theme.install();
+		// The public front page is the server's alone, and the server already knows nobody is
+		// signed in there: asking the API (and being told 401) would add nothing.
+		if (path === WELCOME_PATH && !page.data.user) return;
 		void pwa.online().then(startClient);
-		return uninstallTheme;
 	});
 
 	// A boolean, so a failed try (a new message) does not start the waiting over.
@@ -54,6 +55,7 @@
 	$effect(() => {
 		const search = page.url.search;
 		const target = gateRedirect(session.state, path, search);
+		if (isLeaving()) return;
 		if (target) {
 			// Back to this page once onboarding is done. Signing in carries its own `returnTo`.
 			if (target === '/onboarding' && path !== '/onboarding') rememberReturn(`${path}${search}`);

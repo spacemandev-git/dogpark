@@ -69,7 +69,7 @@
       onresend={noop}
       ondiscard={noop}
       acceptingKey={sample === 'accepting-key' ? PRIYA.did : null}
-      acceptKeyError={sample === 'accept-key-error' ? "Dog Park couldn't save that on this device. Try again." : null}
+      acceptKeyError={sample === 'accept-key-error' ? "This browser couldn't save that on this device. Try again." : null}
       onacceptkey={noop}
     />
   {/key}
@@ -119,7 +119,7 @@
     back={single || sample === 'group' ? undefined : { href: '#', label: 'Back to everyone in this chat' }}
     onaccept={noop}
     accepting={sample === 'accepting'}
-    acceptError={sample === 'accept-error' ? "Dog Park couldn't save that on this device. Try again." : null}
+    acceptError={sample === 'accept-error' ? "This browser couldn't save that on this device. Try again." : null}
   />
 {:else if id === 'chat-locked'}
   <ChatLockedScreen unlocking={sample === 'unlocking'} error={sample === 'wrong-passphrase' ? "That passphrase didn't open your key. Check it and try again." : null} onunlock={noop} />

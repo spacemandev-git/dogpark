@@ -150,7 +150,7 @@
       {#each FLAIR_COLORS as c (c)}<FlairBadge name={c} color={c} emoji={c === 'green' ? '🐕' : ''} />{/each}
     </div>
     <div class="row wrap">
-      <Tag tone="brand" icon="lock">Private</Tag><Tag tone="success">Going</Tag><Tag tone="warning">Requested</Tag><Tag tone="danger">Cancelled</Tag><Tag>Built in</Tag>
+      <Tag tone="brand" icon="lock">Private</Tag><Tag tone="success">Going</Tag><Tag tone="warning">Requested</Tag><Tag tone="danger">Canceled</Tag><Tag>Built in</Tag>
       <Tag accent={accentFor(ME.did)}>accentFor(me)</Tag>
     </div>
     <PersonName user={PRIYA} flairs={flairs(PRIYA.did)} showHandle />

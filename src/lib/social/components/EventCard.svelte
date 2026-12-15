@@ -34,7 +34,7 @@
       <span class="when"><Icon name="clock" size={16} />{eventWhen(event.startsAt, event.endsAt, event.timezone)}</span>
       {#if location}<span class="where"><Icon name="pin" size={16} />{location.name}</span>{/if}
       <span class="tags">
-        {#if event.cancelled}<Tag tone="danger">Cancelled</Tag>{/if}
+        {#if event.cancelled}<Tag tone="danger">Canceled</Tag>{/if}
         {#if rsvp}<Tag tone={rsvp === 'going' ? 'brand' : rsvp === 'requested' ? 'warning' : 'neutral'}>{RSVP_TAG[rsvp]}</Tag>{/if}
         {#if groupName}<span class="group">{groupName}</span>{/if}
         <span class="going">{plural(event.goingCount, 'going', 'going')}</span>

@@ -1,5 +1,5 @@
 <!--
-  Create or edit a role: its name, flair colour and emoji, the five powers, and which roles its
+  Create or edit a role: its name, flair color and emoji, the five powers, and which roles its
   holders may assign. Built-in roles keep their name.
 -->
 <script lang="ts">
@@ -82,7 +82,7 @@
       <TextField label="Role name" bind:value={name} maxlength={LIMITS.roleNameMax} disabled={builtin} error={nameError} hint={builtin ? 'Built-in roles keep their name.' : undefined} />
       <TextArea label="What this role is for (optional)" bind:value={description} rows={2} maxlength={LIMITS.roleDescriptionMax} />
       <fieldset class="colors">
-        <legend>Flair colour</legend>
+        <legend>Flair color</legend>
         <div class="swatches">
           {#each FLAIR_COLORS as c (c)}
             <label class={['swatch', { selected: color === c }]} style:background="var(--accent-{c}-fill)" style:color="var(--accent-{c}-ink)">

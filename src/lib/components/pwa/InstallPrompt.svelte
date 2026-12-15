@@ -13,6 +13,8 @@
 	import { afterNavigate } from '$app/navigation';
 	import { keepInstallPrompt, pwa } from '#lib/social/data/pwa.svelte.ts';
 
+	let { name }: { name: string } = $props();
+
 	const DISMISSED_KEY = 'dogpark:install-dismissed-at';
 	const QUIET_FOR_MS = 90 * 24 * 60 * 60 * 1000;
 	/** Without a second page view, the offer comes after this long on the site. */
@@ -65,12 +67,12 @@
 
 {#if visible}
 	<div class="pwa-card" role="region" aria-label="Install the app">
-		<p class="pwa-card__title">Dog Park as an app</p>
+		<p class="pwa-card__title">{name} as an app</p>
 		{#if offer === 'available'}
-			<p class="pwa-card__text">Install it for a home-screen icon and pages that open offline.</p>
+			<p class="pwa-card__text">Install it for an icon on your home screen, notifications, and pages that open offline.</p>
 			<div class="pwa-card__actions">
-				<button type="button" class="cf-btn cf-btn--sm" onclick={install}>Install app</button>
-				<button type="button" class="cf-link-btn pwa-card__dismiss" onclick={dismiss}>Not now</button>
+				<button type="button" class="pwa-card__button" onclick={install}>Install app</button>
+				<button type="button" class="pwa-card__dismiss" onclick={dismiss}>Not now</button>
 			</div>
 		{:else}
 			<p class="pwa-card__text">
@@ -82,7 +84,7 @@
 				<strong>Share</strong>, then <strong>Add to Home Screen</strong>.
 			</p>
 			<div class="pwa-card__actions">
-				<button type="button" class="cf-link-btn pwa-card__dismiss" onclick={dismiss}>Got it</button>
+				<button type="button" class="pwa-card__dismiss" onclick={dismiss}>Got it</button>
 			</div>
 		{/if}
 	</div>
@@ -92,6 +94,6 @@
 	.share {
 		display: inline-block;
 		vertical-align: -0.15em;
-		color: var(--cf-cyan);
+		color: var(--accent-strong, currentColor);
 	}
 </style>

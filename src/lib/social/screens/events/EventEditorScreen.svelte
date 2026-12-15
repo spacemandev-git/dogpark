@@ -139,7 +139,7 @@
 </form>
 
 {#if event && oncancelevent}
-  <ConfirmDialog bind:open={confirmCancel} title="Cancel {event.name}?" body="Everyone who RSVP'd is told, and tickets stop working. The event stays visible, marked cancelled." confirmLabel="Cancel event" onconfirm={oncancelevent} />
+  <ConfirmDialog bind:open={confirmCancel} title="Cancel {event.name}?" body="Everyone who RSVP'd is told, and tickets stop working. The event stays visible, marked canceled." confirmLabel="Cancel event" onconfirm={oncancelevent} />
 {/if}
 
 <style>

@@ -103,7 +103,7 @@
       bind:value={visibility}
       columns={2}
       options={[
-        { value: 'public', label: 'Public', description: 'Any signed-in Dog Park member can read posts. Only group members can post.', icon: 'globe' },
+        { value: 'public', label: 'Public', description: 'Anyone signed in can read posts. Only group members can post.', icon: 'globe' },
         { value: 'private', label: 'Private', description: 'Only members can see posts, events and channels.', icon: 'lock' },
       ]}
     />
@@ -118,7 +118,7 @@
     />
     <Toggle label="Show in search" description="People can find this group by searching. Turn off to share it only by link." bind:checked={listed} />
     {#if visibility === 'public' && joinPolicy === 'open'}
-      <p class="note"><Icon name="info" size={16} /> Anyone on Dog Park can join and post. You can limit posting to people in an area, or change this, later in the group's settings.</p>
+      <p class="note"><Icon name="info" size={16} /> Anyone signed in can join and post. You can limit posting to people in an area, or change this, later in the group's settings.</p>
     {/if}
   </section>
 

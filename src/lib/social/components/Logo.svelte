@@ -1,19 +1,23 @@
 <!--
-  The Dog Park mark (the site's own app icon, `static/icons/icon-192.png`) and an optional plain
-  wordmark. Set in the social screens' own type, not the site's display face.
+  The community's mark: the host's own app icon (`/icons/192.png`, the community's picture or its
+  initials) and, optionally, its name. Set in the app's own type.
 -->
 <script lang="ts">
+  import { communityName, currentCommunity } from '../community.svelte.ts';
+  import { iconUrl } from '../site.ts';
+
   interface Props {
     size?: number;
     wordmark?: boolean;
   }
 
   let { size = 36, wordmark = true }: Props = $props();
+  const src = $derived(iconUrl(currentCommunity()?.iconTag ?? '0'));
 </script>
 
 <span class="logo">
-  <img src="/icons/icon-192.png" width={size} height={size} alt="" draggable="false" />
-  {#if wordmark}<span class="word">Dog Park</span>{/if}
+  <img {src} width={size} height={size} alt="" draggable="false" />
+  {#if wordmark}<span class="word">{communityName()}</span>{/if}
 </span>
 
 <style>
@@ -27,7 +31,7 @@
     display: block;
     flex: none;
     object-fit: contain;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
   }
   .word {
     font-weight: var(--weight-bold);

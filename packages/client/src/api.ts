@@ -11,6 +11,7 @@ import {
   splitRouteKey,
   type ApiBody,
   type ApiErrorCode,
+  type ApiErrorDetails,
   type ApiPathParams,
   type ApiQuery,
   type ApiRes,
@@ -32,6 +33,8 @@ export class ApiClientError extends Error {
     message: string,
     /** HTTP status; 0 when no response arrived. */
     readonly status: number,
+    /** Machine-readable detail for a few codes: `LimitReached` names the limit. */
+    readonly details?: ApiErrorDetails,
   ) {
     super(message);
   }
@@ -307,7 +310,8 @@ function errorFromResponse(status: number, body: unknown): ApiClientError {
       ? (rawCode as ApiErrorCode)
       : (STATUS_CODES[status] ?? (status >= 500 ? (status === 502 || status === 503 || status === 504 ? 'UpstreamFailure' : 'InternalError') : 'InvalidRequest'));
   const message = typeof record.message === 'string' && record.message.trim() ? record.message.slice(0, 500) : FALLBACK_MESSAGES[code];
-  return new ApiClientError(code, message, status);
+  const details = record.details && typeof record.details === 'object' ? (record.details as ApiErrorDetails) : undefined;
+  return new ApiClientError(code, message, status, details);
 }
 
 /** Encodes a query object. `undefined` and `null` values are left out; arrays repeat the key. */

@@ -1,5 +1,6 @@
-<!-- Groups: search for groups, browse suggestions, and the groups the person is already in. -->
+<!-- Groups: search the community's groups, browse them, the person's own, and (in `outside`) those they added from other communities. -->
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { ViewerGroupStatus } from '@dogpark/shared';
   import type { GroupRow } from '@dogpark/index';
   import Button from '../ui/Button.svelte';
@@ -23,9 +24,15 @@
     statusOf: (groupDid: string) => ViewerGroupStatus;
     onsearch: (query: string) => void;
     onretry?: () => void;
+    /** The community's name. */
+    communityName: string;
+    /** Whether this person may start a group here. */
+    canCreate?: boolean;
+    /** Groups added from other communities, shown apart. */
+    outside?: Snippet;
   }
 
-  let { query = $bindable(''), results, searchStatus = 'ready', myGroups, suggested, suggestedStatus = 'ready', statusOf, onsearch, onretry }: Props = $props();
+  let { query = $bindable(''), results, searchStatus = 'ready', myGroups, suggested, suggestedStatus = 'ready', statusOf, onsearch, onretry, communityName, canCreate = true, outside }: Props = $props();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function oninput() {
@@ -48,8 +55,8 @@
   </div>
 {/snippet}
 
-<PageHeader title="Groups" subtitle="Find your people, or start something new.">
-  {#snippet actions()}<Button variant="primary" icon="plus" href="/groups/new">Create a group</Button>{/snippet}
+<PageHeader title="Groups" subtitle={`Groups in ${communityName}, and the ones you added from elsewhere.`}>
+  {#snippet actions()}{#if canCreate}<Button variant="primary" icon="plus" href="/groups/new">Create a group</Button>{/if}{/snippet}
 </PageHeader>
 
 <form
@@ -60,7 +67,7 @@
     onsearch(query.trim());
   }}
 >
-  <TextField label="Search groups" hideLabel icon="search" type="search" placeholder="Search by name or topic" bind:value={query} {oninput} />
+  <TextField label="Search groups" hideLabel icon="search" type="search" placeholder={`Search ${communityName}’s groups`} bind:value={query} {oninput} />
 </form>
 
 {#if query.trim() && results !== null}
@@ -71,8 +78,8 @@
     {:else if searchStatus === 'error'}
       <InlineError message="Search isn't working right now." onretry={() => onsearch(query.trim())} />
     {:else if results.length === 0}
-      <EmptyState icon="search" title="No groups match" body="Try a shorter word, or start the group yourself.">
-        {#snippet action()}<Button href="/groups/new" icon="plus">Create “{query.trim()}”</Button>{/snippet}
+      <EmptyState icon="search" title="No groups match" body={canCreate ? 'Try a shorter word, or start the group yourself.' : 'Try a shorter word.'}>
+        {#snippet action()}{#if canCreate}<Button href="/groups/new" icon="plus">Create “{query.trim()}”</Button>{/if}{/snippet}
       </EmptyState>
     {:else}
       {@render grid(results)}
@@ -85,14 +92,15 @@
       {@render grid(myGroups)}
     </section>
   {/if}
+  {@render outside?.()}
   <section aria-labelledby="suggested-title" class="section">
-    <h2 id="suggested-title" class="section-title">Groups to explore</h2>
+    <h2 id="suggested-title" class="section-title">More in {communityName}</h2>
     {#if suggestedStatus === 'loading'}
       {@render skeletons()}
     {:else if suggestedStatus === 'error'}
       <InlineError message="Suggestions could not be loaded." {onretry} />
     {:else if suggested.length === 0}
-      <EmptyState icon="groups" title="No public groups yet" body="Be the first: create a group for your street, club or hobby." />
+      <EmptyState icon="groups" title={myGroups.length ? `You are in every open group of ${communityName}` : `${communityName} has no public groups yet`} body={canCreate ? 'Start one for your street, club or hobby.' : `The people who run ${communityName} start its groups.`} />
     {:else}
       {@render grid(suggested)}
     {/if}

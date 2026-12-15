@@ -1,11 +1,17 @@
 /**
- * The service worker that makes dogpark.space an installable app that opens offline.
- * SvelteKit bundles and registers it (production builds only; `vite dev` has none).
+ * The service worker that makes each host (a community's app, or the platform's site) an
+ * installable app that opens offline. SvelteKit bundles and registers it (under `vite dev` too,
+ * where UpdatePrompt lets each new one take over unasked). One worker per origin, so each
+ * community's app has its own.
  *
  * What it keeps, all in caches named after the build version and deleted when a new version
  * takes over:
- *   - shell: the build's JS and CSS, the Latin font files, the small static files (manifest,
- *     icons) and the prerendered pages, among them /offline. Fetched at install, served first.
+ *   - shell: the build's JS and CSS and the Latin font files. Fetched at install, served first.
+ *   - offline: this host's /offline page with what it needs to look like the host (/theme.css,
+ *     the icon). Rendered per host, so fetched rather than built: at install, and again whenever
+ *     an open page reports a different look (`dogpark:look`: name, color, icon). The page holds
+ *     nothing about the person (the root layout gives /offline no user) and is fetched without
+ *     cookies. If it cannot be fetched the worker still installs; it tries again at the next look.
  *   - pages: copies of public pages people have opened, so a reload without a network shows the
  *     last copy. Network first, always.
  *   - media: images, avatars and the other build files (font subsets, pictures) as they are
@@ -30,18 +36,22 @@
 
 import { self } from '$app/service-worker';
 import { version } from '$app/env';
-import { assets, immutable, prerendered } from '$app/manifest';
+import { immutable } from '$app/manifest';
 import { isPrivatePath } from './private-paths.ts';
 
 const SHELL = `dogpark-shell-${version}`;
 const PAGES = `dogpark-pages-${version}`;
 const MEDIA = `dogpark-media-${version}`;
-const CURRENT = new Set([SHELL, PAGES, MEDIA]);
+const OFFLINE = `dogpark-offline-${version}`;
+const CURRENT = new Set([SHELL, PAGES, MEDIA, OFFLINE]);
 
 const MAX_PAGES = 40;
 const MAX_MEDIA = 120;
 
 const OFFLINE_PATH = '/offline';
+const THEME_PATH = '/theme.css';
+/** Where the offline cache notes the look it was fetched for. */
+const LOOK_KEY = '/__dogpark-look';
 
 const withSlash = (path: string) => (path.startsWith('/') ? path : `/${path}`);
 
@@ -52,29 +62,47 @@ const withSlash = (path: string) => (path.startsWith('/') ? path : `/${path}`);
 const isUpfrontBuildFile = (path: string) =>
 	/\.(js|css)$/.test(path) || (/\.woff2$/.test(path) && /-latin-(?!ext)/.test(path));
 
-/**
- * Static files worth having before the first offline moment: the app's identity and nothing
- * heavier. Photos (images/, og.png) are cached as they are seen.
- */
-const isUpfrontStaticFile = (path: string) =>
-	path === 'manifest.webmanifest' ||
-	path.startsWith('favicon.') ||
-	path.startsWith('icons/') ||
-	path === 'images/emblem-96.webp';
-
-const PRECACHE = [
-	...immutable.map((file) => withSlash(file.path)).filter(isUpfrontBuildFile),
-	...assets.map((file) => withSlash(file.path)).filter((path) => isUpfrontStaticFile(path.slice(1))),
-	...prerendered.map((file) => withSlash(file.path))
-];
-if (!PRECACHE.includes(OFFLINE_PATH)) PRECACHE.push(OFFLINE_PATH);
+const PRECACHE = immutable.map((file) => withSlash(file.path)).filter(isUpfrontBuildFile);
 const PRECACHED = new Set(PRECACHE);
+
+/**
+ * Fetches this host's /offline page, its stylesheet and its icon into the offline cache, and notes
+ * the look they are for. Never throws: an offline page that could not be fetched now is fetched at
+ * the next look an open page reports.
+ */
+async function refreshOffline(look: string): Promise<void> {
+	try {
+		// Without cookies: whoever is signed in, this is the public page.
+		const get = (path: string) => fetch(path, { credentials: 'omit', cache: 'no-cache' });
+		const [page, theme] = await Promise.all([get(OFFLINE_PATH), get(THEME_PATH)]);
+		if (!page.ok || !theme.ok) return;
+		const html = await page.clone().text();
+		// The icon the page shows, with its version, so it draws offline too.
+		const icons = [...new Set(html.match(/\/icons\/[\w-]+\.png\?v=[\w-]+/g) ?? [])];
+		const iconResponses = await Promise.all(icons.map((path) => get(path).catch(() => null)));
+		const cache = await caches.open(OFFLINE);
+		await cache.put(OFFLINE_PATH, page);
+		await cache.put(THEME_PATH, theme);
+		for (const [i, response] of iconResponses.entries()) if (response?.ok) await cache.put(icons[i], response);
+		await cache.put(LOOK_KEY, new Response(look));
+	} catch {
+		// No network, or the host did not answer: keep whatever copy there was.
+	}
+}
+
+/** The look the stored offline page is for, or null when there is none yet. */
+async function storedLook(): Promise<string | null> {
+	const saved = await caches.match(LOOK_KEY, { cacheName: OFFLINE });
+	return saved ? saved.text() : null;
+}
 
 self.addEventListener('install', (event) => {
 	event.waitUntil(
 		(async () => {
 			const cache = await caches.open(SHELL);
 			// Fetched without cookies: whoever installs it, the shell is the public one.
+			// The offline page is fetched beside it, but may fail without failing the install.
+			const offline = refreshOffline('');
 			await Promise.all(
 				PRECACHE.map(async (path) => {
 					const response = await fetch(path, { credentials: 'omit', cache: 'no-cache' });
@@ -82,6 +110,7 @@ self.addEventListener('install', (event) => {
 					await cache.put(path, response);
 				})
 			);
+			await offline;
 		})()
 	);
 	// No skipWaiting() here: a new version waits until the page asks for it (the "New version
@@ -102,7 +131,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-	if ((event.data as { type?: string } | null)?.type === 'SKIP_WAITING') void self.skipWaiting();
+	const data = event.data as { type?: string; look?: unknown } | null;
+	if (data?.type === 'SKIP_WAITING') void self.skipWaiting();
+	// An open page says how the host looks now (name, color, icon): a change, or no stored copy
+	// yet, means the offline page is fetched again.
+	if (data?.type === 'dogpark:look' && typeof data.look === 'string' && data.look.length <= 400) {
+		const look = data.look;
+		event.waitUntil(storedLook().then((stored) => (stored === look ? undefined : refreshOffline(look))));
+	}
 });
 
 /** May this response be stored? Only a plain, public, complete 200 from this origin. */
@@ -149,15 +185,12 @@ async function navigate(event: FetchEvent, url: URL): Promise<Response> {
 		return response;
 	} catch {
 		if (url.pathname === OFFLINE_PATH) {
-			const offline = await caches.match(OFFLINE_PATH, { cacheName: SHELL });
+			const offline = await caches.match(OFFLINE_PATH, { cacheName: OFFLINE });
 			if (offline) return offline;
+			return new Response('You are offline.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 		}
 		if (!privatePath) {
-			const saved =
-				(await caches.match(event.request, { cacheName: PAGES, ignoreVary: true })) ??
-				(PRECACHED.has(url.pathname)
-					? await caches.match(url.pathname, { cacheName: SHELL })
-					: undefined);
+			const saved = await caches.match(event.request, { cacheName: PAGES, ignoreVary: true });
 			if (saved) return saved;
 		}
 		return offlineRedirect(url);
@@ -176,9 +209,22 @@ async function cacheFirst(request: Request, url: URL): Promise<Response> {
 	return response;
 }
 
-/** Images that can change in place (avatars, static photos): the saved one now, a fresh one next time. */
+/** The network, and the offline page's own copy when there is none (its stylesheet). */
+async function networkFirst(request: Request, url: URL): Promise<Response> {
+	try {
+		return await fetch(request);
+	} catch (error) {
+		const saved = await caches.match(url.pathname, { cacheName: OFFLINE });
+		if (saved) return saved;
+		throw error;
+	}
+}
+
+/** Images that can change in place (avatars, icons): the saved one now, a fresh one next time. */
 async function staleWhileRevalidate(event: FetchEvent): Promise<Response> {
-	const saved = await caches.match(event.request, { cacheName: MEDIA });
+	const saved =
+		(await caches.match(event.request, { cacheName: MEDIA })) ??
+		(await caches.match(event.request, { cacheName: OFFLINE }));
 	const fresh = fetch(event.request).then(async (response) => {
 		if (isStorable(response)) await store(MEDIA, MAX_MEDIA, event.request, response.clone());
 		return response;
@@ -205,6 +251,11 @@ self.addEventListener('fetch', (event) => {
 
 	if (PRECACHED.has(url.pathname) || url.pathname.startsWith('/_app/immutable/')) {
 		event.respondWith(cacheFirst(request, url));
+		return;
+	}
+
+	if (url.pathname === THEME_PATH) {
+		event.respondWith(networkFirst(request, url));
 		return;
 	}
 
@@ -250,7 +301,7 @@ function parsePayload(data: PushMessageData | null): PushPayload {
 	}
 	const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 	return {
-		title: text(o.title, MAX_TITLE) ?? 'Dog Park',
+		title: text(o.title, MAX_TITLE) ?? 'Notification',
 		body: text(o.body, MAX_BODY) ?? 'You have something new.',
 		url: safePath(o.url),
 		tag: text(o.tag, 64)
@@ -275,9 +326,10 @@ self.addEventListener('push', (event) => {
 			await self.registration.showNotification(payload.title, {
 				body: payload.body,
 				tag: payload.tag,
-				icon: '/icons/icon-192.png',
-				// Android draws only the badge's shape, in one colour, in the status bar.
-				badge: '/icons/badge-96.png',
+				// This host's own icon: the community's, drawn per host (src/routes/icons).
+				icon: '/icons/192.png',
+				// Android draws only the badge's shape, in one color, in the status bar.
+				badge: '/icons/badge.png',
 				data: { url: payload.url }
 			});
 			await updateBadge();

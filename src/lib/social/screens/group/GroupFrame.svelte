@@ -27,10 +27,12 @@
     onnotifychange?: (change: Partial<GroupNotifySettings>) => Promise<boolean> | boolean;
     /** Opens the notification settings at once (the gallery). */
     notifyOpen?: boolean;
+    /** Where the group stands in this community's app, when it is not one of its own. */
+    standing?: Snippet;
     children: Snippet;
   }
 
-  let { view, tab, invitedBy, busy = false, onjoin, oncancelrequest, onrespondinvite, onleave, notifySettings, onnotifychange, notifyOpen = false, children }: Props = $props();
+  let { view, tab, invitedBy, busy = false, onjoin, oncancelrequest, onrespondinvite, onleave, notifySettings, onnotifychange, notifyOpen = false, standing, children }: Props = $props();
   // svelte-ignore state_referenced_locally
   let notifyShown = $state(notifyOpen);
   const canNotify = $derived(view.status === 'member' && !!notifySettings && !!onnotifychange);
@@ -63,6 +65,7 @@
     {onleave}
     onnotifications={canNotify ? () => (notifyShown = true) : undefined}
   />
+  {@render standing?.()}
   {#if canRead}
     <Tabs label="Group sections" items={tabs} active={tab} />
     <div class="tab-body">{@render children()}</div>

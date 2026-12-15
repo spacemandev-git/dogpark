@@ -57,7 +57,7 @@
       bind:value={access}
       options={[
         { value: 'everyone', label: 'Every member', description: 'Anyone in the group.' },
-        { value: 'roles', label: 'Only some roles', description: 'For organisers, volunteers or other teams.' },
+        { value: 'roles', label: 'Only some roles', description: 'For organizers, volunteers or other teams.' },
       ]}
     />
     {#if access === 'roles'}

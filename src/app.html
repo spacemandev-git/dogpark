@@ -4,21 +4,19 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="text-scale" content="scale" />
-		<meta name="color-scheme" content="dark" />
-		<meta name="theme-color" content="#05020A" />
+		<meta name="color-scheme" content="light dark" />
 
-		<!-- Installable app: icons come from scripts/icons.ts; the service worker is
-		     src/service-worker/index.ts; the install and update prompts are in components/pwa. -->
-		<link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
-		<link rel="icon" href="%sveltekit.assets%/favicon.ico" sizes="16x16 32x32 48x48" />
-		<link rel="icon" type="image/png" href="%sveltekit.assets%/favicon.png" sizes="48x48" />
-		<link rel="apple-touch-icon" href="%sveltekit.assets%/icons/apple-touch-icon.png" />
+		<!-- Each host is its own installable app: the manifest, icons and colours below are drawn
+		     for the community the host names (or the platform) by src/routes/{manifest.webmanifest,
+		     icons,favicon.ico,apple-touch-icon.png,theme.css}. theme.css comes first, so the page has
+		     the community's colours before anything paints. -->
+		<link rel="stylesheet" href="/theme.css" />
+		<link rel="manifest" href="/manifest.webmanifest" />
+		<link rel="icon" href="/favicon.ico" sizes="32x32 48x48" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 		<meta name="mobile-web-app-capable" content="yes" />
 		<meta name="apple-mobile-web-app-capable" content="yes" />
-		<!-- "black", not "black-translucent": the fixed nav starts at the top of the viewport and
-		     would otherwise sit under the iPhone status bar in the installed app. -->
-		<meta name="apple-mobile-web-app-status-bar-style" content="black" />
-		<meta name="apple-mobile-web-app-title" content="Dog Park" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="default" />
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

@@ -1,12 +1,13 @@
 <!-- The gallery's front page: every screen and component sheet, with a link to each of its states. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import Logo from '../components/Logo.svelte';
   import { AREAS, ENTRIES } from './entries.ts';
 
   const total = ENTRIES.reduce((n, e) => n + e.states.length, 0);
 </script>
 
-<svelte:head><title>Gallery · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('Gallery')}</title></svelte:head>
 
 <main id="main" class="index">
   <header>

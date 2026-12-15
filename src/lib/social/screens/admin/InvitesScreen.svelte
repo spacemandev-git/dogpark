@@ -37,7 +37,7 @@
       <TextField label="Search by name or handle" icon="search" type="search" bind:value={query} oninput={() => onsearch(query.trim())} placeholder="Name or @handle" />
       {#if query.trim()}
         {#if searchResults.length === 0}
-          <p class="muted small">No one matches “{query.trim()}”. They need to have signed in to Dog Park once.</p>
+          <p class="muted small">No one matches “{query.trim()}”. They need to have signed in here once.</p>
         {:else}
           <ul class="list" role="list">
             {#each searchResults as user (user.did)}

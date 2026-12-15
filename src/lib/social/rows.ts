@@ -118,7 +118,7 @@ export function memberRoleIds(membership: MembershipRow | undefined): string[] {
   return membership ? parseStringList(membership.roles) : [];
 }
 
-/** The roles worth showing as flair next to a name: coloured, not the plain member role, in display order. */
+/** The roles worth showing as flair next to a name: colored, not the plain member role, in display order. */
 export function flairsFor(roleIds: readonly string[], roles: readonly RoleRow[]): RoleRow[] {
   return roles
     .filter((r) => roleIds.includes(r.roleId) && !r.isBot && r.roleId !== BUILTIN_ROLES.member && isFlairColor(r.color))

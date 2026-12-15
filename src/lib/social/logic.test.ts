@@ -42,7 +42,7 @@ describe('rows', () => {
     const given = { allowed: false, reason: 'outsideArea' as const, message: 'From the social client' };
     expect(postingFor({ ...view(), posting: given }, viewer(near))).toBe(given);
   });
-  test('flairs skip the member role and colourless roles', () => {
+  test('flairs skip the member role and colorless roles', () => {
     const role = (roleId: string, color: string, position: number, powers = '[]') =>
       ({ roleId, color, position, isBot: false, powers }) as RoleRow;
     const roles = [role('member', 'slate', 9), role('admin', 'lavender', 0, '["manageGroup","moderate"]'), role('greeter', '', 2)];

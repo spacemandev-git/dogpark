@@ -1,5 +1,6 @@
 <!-- Create an event in one of the groups where the person can. ?group=<did> preselects one. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { page } from '$app/state';
   import EventEditorScreen from '#lib/social/screens/events/EventEditorScreen.svelte';
   import Button from '#lib/social/ui/Button.svelte';
@@ -10,7 +11,7 @@
   const data = newEventData();
 </script>
 
-<svelte:head><title>New event · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('New event')}</title></svelte:head>
 {#if data.groupsLoading}
   <div aria-busy="true"><Skeleton height="320px" radius="var(--radius-lg)" /></div>
 {:else if data.groups.length === 0}

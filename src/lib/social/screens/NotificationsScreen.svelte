@@ -5,6 +5,7 @@
   import Avatar from '../ui/Avatar.svelte';
   import Button from '../ui/Button.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
+  import { communityName } from '../community.svelte.ts';
   import InlineError from '../ui/InlineError.svelte';
   import LoadMore from '../ui/LoadMore.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
@@ -49,7 +50,15 @@
     eventUpdated: 'refresh',
     eventCancelled: 'xCircle',
     eventRsvp: 'userPlus',
+    groupDeleted: 'trash',
   };
+
+  /** `preview` is the group's name, then `: <reason>` when the community's admins gave one. */
+  function deletedSentence(who: string, preview: string): string {
+    const cut = preview.indexOf(': ');
+    if (cut < 0) return `${preview || 'A group you were in'} was deleted by ${who}`;
+    return `${preview.slice(0, cut)} was deleted by ${who}. Their reason: “${preview.slice(cut + 2)}”`;
+  }
 
   function sentence(n: NotificationRow): string {
     const who = people.get(n.actorDid)?.displayName ?? 'Someone';
@@ -80,13 +89,15 @@
       case 'eventUpdated':
         return `An event in ${group} was changed`;
       case 'eventCancelled':
-        return `An event in ${group} was cancelled`;
+        return `An event in ${group} was canceled`;
       case 'eventRsvp':
         return `New RSVP from ${who} in ${group}`;
       case 'chatMessage':
         return `New message from ${who}`;
       case 'chatAdded':
         return `${who} added you to a chat`;
+      case 'groupDeleted':
+        return deletedSentence(who, n.preview);
       default:
         return 'Something happened';
     }
@@ -110,7 +121,7 @@
       <li>
         <a class={['item', { unread: !n.readAt }]} href={hrefOf(n)}>
           <span class="avatar">
-            <Avatar name={actor?.displayName ?? 'Dog Park'} seed={n.actorDid || n.groupDid} src={actor?.avatarUrl} size={44} />
+            <Avatar name={actor?.displayName ?? communityName()} seed={n.actorDid || n.groupDid} src={actor?.avatarUrl} size={44} />
             <span class="kind"><Icon name={ICON[n.kind as NotificationKind] ?? 'bell'} size={14} /></span>
           </span>
           <span class="text">

@@ -4,6 +4,7 @@
   put off; it is also offered again in Settings and on the Chats screen.
 -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Splash from '#lib/social/components/Splash.svelte';
@@ -38,7 +39,7 @@
   }
 </script>
 
-<svelte:head><title>Welcome · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('Welcome')}</title></svelte:head>
 {#if session.me}
   {#key step}
     <OnboardingScreen

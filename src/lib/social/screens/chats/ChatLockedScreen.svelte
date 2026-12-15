@@ -48,7 +48,7 @@
       <Button type="submit" variant="primary" full loading={unlocking} disabled={!passphrase}>Unlock</Button>
     </form>
     <Banner tone="info" title="Forgot it?">
-      Nobody can recover it, including Dog Park. You can set up chat again with a new passphrase, but earlier messages will stay unreadable.
+      Nobody can recover it, not even the people who run this app. You can set up chat again with a new passphrase, but earlier messages will stay unreadable.
       {#snippet action()}{#if onreset}<Button size="sm" variant="secondary" onclick={() => (resetting = true)}>Set up again</Button>{/if}{/snippet}
     </Banner>
   {:else}

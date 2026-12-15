@@ -1,5 +1,6 @@
 <!-- Create a channel. -->
 <script lang="ts">
+  import { titled } from '#lib/social/community.svelte.ts';
   import { hasPower } from '@dogpark/shared';
   import ChannelEditorScreen from '#lib/social/screens/ChannelEditorScreen.svelte';
   import NoPermission from '#lib/social/screens/admin/NoPermission.svelte';
@@ -10,7 +11,7 @@
   let { params }: PageProps = $props();
 </script>
 
-<svelte:head><title>New channel · Dog Park</title></svelte:head>
+<svelte:head><title>{titled('New channel')}</title></svelte:head>
 <GroupGate handle={params.handle}>
   {#snippet children({ did, view })}
     {#if !hasPower(view.powers, 'manageChannels')}<NoPermission power="manageChannels" />

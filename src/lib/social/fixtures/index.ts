@@ -40,6 +40,7 @@ import type {
   UserRow,
 } from '@dogpark/index';
 import type { MediaResolver } from '../media.ts';
+import type { CommunitySiteView } from '../site.ts';
 import type { ChatMessageView, ChatPreview, MapConfig, PostItem } from '../types.ts';
 import { fx } from './media/index.ts';
 
@@ -73,6 +74,20 @@ function user(slug: string, handle: string, displayName: string, bio = '', opts:
     ...opts,
   };
 }
+
+/** The community the gallery's screens are shown in. */
+export const SITE: CommunitySiteView = {
+  kind: 'community',
+  id: '00000000-0000-4000-8000-000000000001',
+  slug: 'bonfire',
+  name: 'Bonfire',
+  description: 'Neighbors who meet around the fire pit on Fridays.',
+  accent: '#E8875B',
+  iconVersion: 0,
+  iconTag: '0',
+  homeGroupDid: 'did:plc:bonfirehome',
+  platformOrigin: 'http://localhost:5173',
+};
 
 export const ME = user('m4ya0kafor7x2b3c4d5e6f', 'maya.dogpark.space', 'Maya Okafor', 'Dog person, gardener, occasional runner. Laurelhurst since 2019.');
 export const PRIYA = user('pr1yashah9k8j7h6g5f4e', 'priyashah.dogpark.space', 'Priya Shah', 'Walk leader. Two beagles, zero chill.', { avatarUrl: fx('avatar-priya') });
@@ -118,8 +133,9 @@ function group(slug: string, address: string, name: string, description: string,
     createdAt: ago(400 * DAY),
     updatedAt: ago(5 * DAY),
     area: '',
+    createGroups: '',
     ...opts,
-  };
+  } as GroupRow;
 }
 
 export const DOGS = group(
@@ -152,7 +168,7 @@ export const TENANTS = group(
 );
 export const BOARDGAMES = group('gr0upboardgamenight5e', 'pdx-board-games', 'Portland Board Game Night', 'Weekly game nights at rotating cafés. Bring a game or learn a new one.', { joinPolicy: 'open', memberCount: 412 });
 export const SOURDOUGH = group('gr0upsourdoughswap6f7', 'sourdough-swap', 'Sourdough Swap', 'Share starter, trade loaves, troubleshoot flat bakes.', { memberCount: 89 });
-export const TOOLS = group('gr0upselltoollibrary7g', 'sellwood-tools', 'Sellwood Tool Library', 'Borrow ladders, drills and garden tools from your neighbours.', { memberCount: 156 });
+export const TOOLS = group('gr0upselltoollibrary7g', 'sellwood-tools', 'Sellwood Tool Library', 'Borrow ladders, drills and garden tools from your neighbors.', { memberCount: 156 });
 export const BIRDS = group('gr0upwillamettebirds8h', 'willamette-birds', 'Willamette Bird Watchers', 'Sightings, walks and photo sharing along the Willamette.', { joinPolicy: 'open', memberCount: 302, bannerUrl: fx('river') });
 
 export const MY_GROUPS: GroupRow[] = [DOGS, GARDEN, RUNNERS, TENANTS];
@@ -194,7 +210,7 @@ function standardRoles(g: GroupRow): RoleRow[] {
   return [
     role(g, BUILTIN_ROLES.admin, 'Admin', 'lavender', '🛡️', ALL_POWERS, 0, { description: 'Runs the group.' }),
     role(g, BUILTIN_ROLES.member, 'Member', 'slate', '', [], 99),
-    role(g, BUILTIN_ROLES.app, 'Dog Park', '', '', [], 100),
+    role(g, BUILTIN_ROLES.app, 'App', '', '', [], 100),
   ];
 }
 
@@ -575,7 +591,7 @@ export const NOTIFICATIONS: NotificationRow[] = [
 export const JOIN_REQUESTS: JoinRequestInfo[] = [
   { member: summary(DIEGO), message: "Hi! I just moved to NE Glisan with my rescue greyhound, Pepper. She's very gentle and would love some walking buddies.", createdAt: ago(2 * HOUR) },
   { member: summary(HANA), message: '', createdAt: ago(DAY) },
-  { member: summary(FELIX), message: 'Neighbour on 39th. Two corgis.', createdAt: ago(3 * DAY) },
+  { member: summary(FELIX), message: 'Neighbor on 39th. Two corgis.', createdAt: ago(3 * DAY) },
 ];
 
 export const INVITES: GroupInviteRow[] = [

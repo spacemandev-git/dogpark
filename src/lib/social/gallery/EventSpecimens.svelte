@@ -36,7 +36,7 @@
   const scan = $derived.by((): ScanResult | null => {
     if (sample === 'checked-in') return { kind: 'checkedIn', name: ME.displayName, did: ME.did, avatarUrl: ME.avatarUrl, at: NOW };
     if (sample === 'already-checked-in') return { kind: 'already', name: PRIYA.displayName, did: PRIYA.did, avatarUrl: PRIYA.avatarUrl, firstAt: NOW - 22 * 60_000 };
-    if (sample === 'not-valid') return { kind: 'invalid', message: "This code isn't a ticket for this event, or it was cancelled." };
+    if (sample === 'not-valid') return { kind: 'invalid', message: "This code isn't a ticket for this event, or it was canceled." };
     return null;
   });
 

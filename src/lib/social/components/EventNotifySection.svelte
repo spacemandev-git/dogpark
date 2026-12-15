@@ -39,7 +39,7 @@
   <h3 id="ev-notify" class="section-title">Notifications</h3>
   <NotifyLevelRow
     label="Changes to this event"
-    description={isEventAdmin && !attending ? 'If it is changed or cancelled.' : 'If it is changed or cancelled, or a host answers your request to come.'}
+    description={isEventAdmin && !attending ? 'If it is changed or canceled.' : 'If it is changed or canceled, or a host answers your request to come.'}
     value={settings.updates}
     onchange={(updates: NotifyLevel) => onchange({ updates })}
   />

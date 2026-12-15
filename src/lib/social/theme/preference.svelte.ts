@@ -1,54 +1,42 @@
 /**
- * The person's theme choice for the social space on this device: dark (the default, like the rest
- * of the site), light, or whatever the system uses. Adds the generated token stylesheet while the
- * social space is mounted and takes it out again on the way back to the site's own pages (every rule
- * in it is scoped to the social root anyway). The mode itself is the social root's `data-theme`
- * attribute, set by the social layout from `resolved`; nothing is written on `<html>`.
- *
- * The browser chrome colour (`theme-color`) is left as the site set it: the site's nav is at the
- * top of the social pages too, dark in either mode, and the chrome matches the nav.
+ * The person's theme choice on this device: light, dark, or whatever the system uses (the default).
+ * The colors themselves come from the community, in `/theme.css`; this only picks the mode, which
+ * is the app root's `data-theme` attribute, set by the layouts from `resolved`. The choice is kept in
+ * a cookie too, so `/theme.css` paints the right background before any script runs.
  */
 
 import { MediaQuery } from 'svelte/reactivity';
-import { themeCss } from './tokens.ts';
+import { THEME_COOKIE, isThemeChoice, type ThemeChoice } from './tokens.ts';
 
-export type ThemeChoice = 'system' | 'light' | 'dark';
+export type { ThemeChoice };
 const STORAGE_KEY = 'dogpark.theme';
-const STYLE_ID = 'dogpark-social-theme';
 
 function readStored(): ThemeChoice {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    return value === 'light' || value === 'system' ? value : 'dark';
+    return isThemeChoice(value) ? value : 'system';
   } catch {
-    return 'dark';
+    return 'system';
   }
 }
 
-function themeStyle(): HTMLStyleElement {
-  const style = document.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = themeCss();
-  return style;
+function writeCookie(choice: ThemeChoice): void {
+  // Host-only and harmless (it names a color scheme); a year, like the stored choice.
+  const secure = location.protocol === 'https:';
+  const name = secure ? `__Host-${THEME_COOKIE}` : THEME_COOKIE;
+  document.cookie = `${name}=${choice}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
 class ThemePreference {
-  // Read at once (this module only loads in the browser), so the first frame is already right.
-  choice = $state<ThemeChoice>(readStored());
-  readonly #systemDark = new MediaQuery('(prefers-color-scheme: dark)', true);
-
-  /** Call when the social space mounts; the function it returns undoes it. */
-  install(): () => void {
-    const style = document.getElementById(STYLE_ID) ?? document.head.appendChild(themeStyle());
-    this.choice = readStored();
-    return () => style.remove();
-  }
+  choice = $state<ThemeChoice>(typeof localStorage === 'undefined' ? 'system' : readStored());
+  readonly #systemDark = new MediaQuery('(prefers-color-scheme: dark)', false);
 
   set(choice: ThemeChoice): void {
     this.choice = choice;
     try {
-      if (choice === 'dark') localStorage.removeItem(STORAGE_KEY);
+      if (choice === 'system') localStorage.removeItem(STORAGE_KEY);
       else localStorage.setItem(STORAGE_KEY, choice);
+      writeCookie(choice);
     } catch {
       // Private windows may refuse storage; the choice still applies for this visit.
     }
