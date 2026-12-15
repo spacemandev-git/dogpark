@@ -36,6 +36,8 @@ export const API_ERROR_CODES = [
   'UnsupportedMedia',
   'RateLimited',
   'UpstreamFailure',
+  /** 503: this server is not set up for what was asked (a feature switched off by its configuration). */
+  'Unavailable',
   'InternalError',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -82,6 +84,11 @@ export interface MeResponse extends UserSummary {
    * `attribution` must be shown on every map.
    */
   map: { tileUrl: string; attribution: string; maxZoom: number };
+  /**
+   * Whether this person is one of Dog Park's site admins (`SITE_ADMIN_DIDS` on the API), who issue
+   * the invite codes that sign-up on Dog Park's own PDS requires. Not a group role.
+   */
+  siteAdmin: boolean;
 }
 
 export interface OnboardingRequest {
@@ -361,6 +368,47 @@ export interface PushDeviceRequest {
   token: string;
 }
 
+// ----- Site admin: invite codes to Dog Park's PDS ----------------------------------------------
+
+/** `available` can still make an account; `used` has made as many as it may; `disabled` was switched off. */
+export type InviteCodeStatus = 'available' | 'used' | 'disabled';
+
+/** The most accounts one invite code may make. */
+export const INVITE_CODE_MAX_USES = 100;
+/** The longest note a site admin may keep with a code. */
+export const INVITE_NOTE_MAX = 200;
+
+export interface InviteCodeUse {
+  /** The account the code made. Handle and name are empty if it has never opened Dog Park. */
+  user: UserSummary;
+  usedAt: number;
+}
+
+/** An invite code to Dog Park's own PDS, as a site admin sees it. */
+export interface SiteInviteCode {
+  code: string;
+  status: InviteCodeStatus;
+  /** How many accounts the code may make in all. */
+  useCount: number;
+  /** Who it made, newest first. */
+  uses: InviteCodeUse[];
+  createdAt: number;
+  /**
+   * Who it is for, as the site admin who made it wrote it. Empty when nothing was written or the
+   * code was made outside Dog Park (the PDS's admin API, `goat`, the deploy script).
+   */
+  note: string;
+  /** The site admin who made it in Dog Park; null for a code made outside Dog Park. */
+  createdBy: UserSummary | null;
+}
+
+export interface CreateInviteCodeRequest {
+  /** 1 to `INVITE_CODE_MAX_USES`; 1 if left out. */
+  useCount?: number;
+  /** Up to `INVITE_NOTE_MAX` characters: who the code is for. Only site admins see it. */
+  note?: string;
+}
+
 // ----- Route table ------------------------------------------------------------------------------
 
 type Route<Res, Body = never, Query = never> = { res: Res; body: Body; query: Query };
@@ -475,6 +523,14 @@ export interface ApiRoutes {
   'GET /api/push/config': Route<{ vapidPublicKey: string }>;
   'POST /api/push/devices': Route<Ok, PushDeviceRequest>;
   'DELETE /api/push/devices': Route<Ok, never, { token: string }>;
+
+  // Site admins only (`MeResponse.siteAdmin`); anyone else gets 403. Without the PDS's admin
+  // password configured on the API these answer 503 `Unavailable`.
+  /** Invite codes to Dog Park's PDS, newest first. `cursor` is the one the previous page answered. */
+  'GET /api/admin/invite-codes': Route<{ codes: SiteInviteCode[]; cursor: string | null }, never, { cursor?: string; limit?: number }>;
+  'POST /api/admin/invite-codes': Route<{ code: SiteInviteCode }, CreateInviteCodeRequest>;
+  /** Switches a code off for good. Accounts it already made are not touched. */
+  'POST /api/admin/invite-codes/disable': Route<Ok, { code: string }>;
 }
 
 export type ApiRouteKey = keyof ApiRoutes;

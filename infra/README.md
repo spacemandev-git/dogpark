@@ -64,7 +64,8 @@ cannot be regenerated without breaking things.
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRODUCTION` | dogpark-app | Apple developer account | Optional. `APNS_KEY` is the .p8: `APNS_KEY="""` then its lines, then `"""` on a line of its own. |
 | `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | dogpark-app | `fly storage create` sets them on the app directly | Leave empty in the file unless reattaching an existing bucket. |
 | `PDS_JWT_SECRET` | dogpark-pds | generate | Every PDS session ends. |
-| `PDS_ADMIN_PASSWORD` | dogpark-pds | generate | None beyond updating the file. |
+| `PDS_ADMIN_PASSWORD` | dogpark-pds and dogpark-app | generate | Change it in the file, then `bun run deploy --only secrets` and deploy both the PDS and the app: the app issues invite codes with it, and until both match, Settings → Invite codes says the PDS refused the password. Without it on the app those screens say invite codes are not available. |
+| `SITE_ADMIN_DIDS` | dogpark-app | your own DID(s) | Not secret. Comma-separated DIDs of Dog Park's site admins, the only people who may issue invite codes (Settings → Invite codes). Empty means nobody can. |
 | `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` | dogpark-pds | generate | **Never casually.** It signs every account's PLC operations; with a new key the PDS can no longer change existing accounts' DIDs (handles, keys). Back it up apart from everything else. |
 | `PDS_EMAIL_SMTP_URL` | dogpark-pds | your email provider | **Required**: the PDS refuses to start with a from-address and no SMTP URL. e.g. `smtps://resend:<key>@smtp.resend.com:465/` |
 | `PDS_HCAPTCHA_SITE_KEY`, `_SECRET_KEY`, `_TOKEN_SALT` | dogpark-pds | hCaptcha | Optional: all three turn on a captcha at sign-up. |
@@ -78,6 +79,32 @@ deploy script prints only their names. `fly secrets import` treats an unquoted `
 so the script quotes every value and refuses one that flyctl would still cut.
 
 Everything that is not secret is in each app's `fly.toml` `[env]`.
+
+### Who may create an account
+
+The PDS is **invite-only** (`PDS_INVITE_REQUIRED=true` in `infra/pds/fly.toml`). "Create account"
+in Dog Park still opens the PDS's own sign-up page, which now asks for an invite code. People who
+already have an atproto account elsewhere (Bluesky or any other PDS) sign in with it and need no
+code. Accounts never earn codes of their own (`PDS_INVITE_INTERVAL` is unset).
+
+Codes are issued by Dog Park's site admins: the DIDs in `SITE_ADMIN_DIDS`, set on `dogpark-app`.
+A site admin sees **Settings → Site admin → Invite codes**, where they make a code (good for 1 to
+100 accounts, with an optional note of who it is for), copy it, see every code with who used it,
+and switch one off. The app calls the PDS's admin API for this with its copy of
+`PDS_ADMIN_PASSWORD`; the notes are kept, sealed, in SpacetimeDB's `kv_secret`. Codes made
+another way (the deploy script's `accounts` step, which mints its own one-use code, or `goat`)
+show in the same list, marked as made outside Dog Park.
+
+To find your DID for `SITE_ADMIN_DIDS`: `curl https://<your handle>/.well-known/atproto-did`
+for a `*.dogpark.space` handle, or the `did` in `https://dogpark.space/api/me` while signed in.
+
+Without the app, an operator can issue a code straight from the PDS over a tunnel:
+
+```sh
+fly proxy 13000:3000 -a dogpark-pds &
+curl -s -u "admin:$PDS_ADMIN_PASSWORD" -H 'content-type: application/json' \
+  -d '{"useCount":1}' http://127.0.0.1:13000/xrpc/com.atproto.server.createInviteCode
+```
 
 ### Who may start a group
 
@@ -159,7 +186,8 @@ wildcards over DNS-01 (the CNAMEs). Do not put a proxying CDN in front. Check wi
   `curl https://app.dogpark.space/.well-known/atproto-did` (the service account's DID),
   `curl https://dogpark.space/healthz`,
   and that `https://db.dogpark.space/v1/ping` answers **404** (the database's admin API is not public).
-- Sign up a test account through the app and confirm the verification email arrives.
+- Make yourself an invite code (Settings → Invite codes, as a DID in `SITE_ADMIN_DIDS`), sign up
+  a test account through the app with it, and confirm the verification email arrives.
 - When the phone apps are signed, set `ANDROID_CERT_FINGERPRINTS` (the SHA-256 of the Android
   signing certificate; Play App Signing shows it if Google signs the release) and `APPLE_APP_IDS`
   (`<Apple team ID>.space.dogpark.app`) in `infra/app/fly.toml` and deploy the app. Shared event

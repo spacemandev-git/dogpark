@@ -1,4 +1,4 @@
-<!-- The signed-out front door: what Dog Park is, and the two ways in. -->
+<!-- The signed-out front door: what Dog Park is, and the two ways in (a new account needs an invite code). -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { isHandle, normalizeHandle } from '@dogpark/shared';
@@ -12,7 +12,7 @@
   interface Props {
     signingIn?: boolean;
     signInError?: string | null;
-    /** Where "Create account" goes: Dog Park's own sign-up on its PDS. */
+    /** Where "Create account" goes: Dog Park's own sign-up on its PDS, which asks for an invite code. */
     createAccountHref: string;
     onsignin: (handle: string) => void;
     /** Extra ways in, shown under the main ones (development sign-in in a development build). */
@@ -54,7 +54,10 @@
       <Button variant="primary" href={createAccountHref} icon="sparkle">Create account</Button>
       <Button variant="secondary" onclick={() => (open = true)}>Sign in with atproto</Button>
     </div>
-    <p class="fine">Already on Bluesky or another atproto service? Sign in with that account. No new password needed.</p>
+    <p class="fine">
+      Dog Park accounts are invite-only for now: you’ll need an invite code from someone who runs Dog Park to create one. Already on Bluesky
+      or another atproto service? Sign in with that account instead. No invite or new password needed.
+    </p>
     {@render children?.()}
   </section>
 
@@ -90,7 +93,7 @@
       onblur={() => (touched = true)}
     />
     <Button variant="primary" type="submit" full loading={signingIn} disabled={!normalized}>Continue</Button>
-    <p class="small muted">New here? <a href={createAccountHref}>Create a Dog Park account</a> instead.</p>
+    <p class="small muted">New here and have an invite code? <a href={createAccountHref}>Create a Dog Park account</a> instead.</p>
   </form>
 </Modal>
 

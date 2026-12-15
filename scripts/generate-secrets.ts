@@ -114,10 +114,24 @@ function sections(values: Map<string, string>): Array<{ title: string; entries: 
       ],
     },
     {
+      title: 'dogpark-app operator settings (not secret, but deployment-specific; set as Fly secrets)',
+      entries: [
+        {
+          name: 'SITE_ADMIN_DIDS',
+          value: '',
+          comment: "Comma-separated DIDs of Dog Park's site admins, who issue invite codes in Settings. dogpark-app also gets PDS_ADMIN_PASSWORD (below).",
+        },
+      ],
+    },
+    {
       title: 'dogpark-pds secrets',
       entries: [
         { name: 'PDS_JWT_SECRET', value: v('PDS_JWT_SECRET') },
-        { name: 'PDS_ADMIN_PASSWORD', value: v('PDS_ADMIN_PASSWORD'), comment: 'Basic auth for com.atproto.admin.* and goat.' },
+        {
+          name: 'PDS_ADMIN_PASSWORD',
+          value: v('PDS_ADMIN_PASSWORD'),
+          comment: 'Basic auth for com.atproto.admin.* and goat. Also set on dogpark-app, which issues invite codes with it.',
+        },
         {
           name: 'PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX',
           value: v('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX'),

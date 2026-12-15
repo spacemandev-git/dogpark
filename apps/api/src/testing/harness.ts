@@ -8,6 +8,7 @@ import type { LatLng } from '@dogpark/shared';
 import type { ServiceIndex } from '@dogpark/stdb';
 import { createApp } from '../app.ts';
 import { createMemoryGateway, type MemoryGateway } from '../atproto/memory/index.ts';
+import { createMemoryPdsAdmin, type MemoryPdsAdmin } from '../atproto/memory/pds-admin.ts';
 import { loadConfig, type Config } from '../config.ts';
 import type { Deps } from '../context.ts';
 import { createLogger, createMemoryLogger } from '../logger.ts';
@@ -44,6 +45,8 @@ export interface Harness {
   index: MemoryIndex;
   gateway: MemoryGateway;
   media: FakeMedia;
+  /** Invite codes on the stand-in PDS; null when the test asked for none (`pdsAdmin: null`). */
+  pdsAdmin: MemoryPdsAdmin | null;
   oidc: OidcIssuer;
   deps: Deps;
   clock: { now: number };
@@ -58,7 +61,9 @@ export interface Harness {
 
 let addressCounter = 0;
 
-export async function createHarness(options: { index?: ServiceIndex; env?: Record<string, string>; mapTiles?: MapTileOptions } = {}): Promise<Harness> {
+export async function createHarness(
+  options: { index?: ServiceIndex; env?: Record<string, string>; mapTiles?: MapTileOptions; pdsAdmin?: null } = {},
+): Promise<Harness> {
   const config = loadConfig({ NODE_ENV: 'test', DEV_AUTH: '1', PUBLIC_URL: TEST_ORIGIN, CORS_ORIGINS: 'http://localhost:5173', ...options.env });
   const clock = { now: Date.UTC(2026, 5, 1, 12) };
   const now = () => clock.now;
@@ -72,9 +77,11 @@ export async function createHarness(options: { index?: ServiceIndex; env?: Recor
   const deps: Deps = { config, index, gateway, secrets, media, log, now };
   // The tile provider is never called for real: a test that wants tiles passes its own fetch.
   const mapTiles: MapTileOptions = options.mapTiles ?? { fetch: () => Promise.reject(new Error('no network in tests')) };
+  const pdsAdmin = options.pdsAdmin === null ? null : createMemoryPdsAdmin(now);
   const { app } = createApp(deps, {
     oidc,
     mapTiles,
+    pdsAdmin,
     rateLimits: { writes: { limit: 10_000, windowMs: 60_000 }, signIn: { limit: 10_000, windowMs: 60_000 }, location: { limit: 10_000, windowMs: 60_000 } },
   });
 
@@ -104,6 +111,7 @@ export async function createHarness(options: { index?: ServiceIndex; env?: Recor
     index,
     gateway,
     media,
+    pdsAdmin,
     oidc,
     deps,
     clock,

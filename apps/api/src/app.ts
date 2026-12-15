@@ -23,6 +23,8 @@ import { eventRoutes } from './routes/events.ts';
 import { groupRoutes } from './routes/groups.ts';
 import { meRoutes } from './routes/me.ts';
 import { moderationRoutes } from './routes/moderation.ts';
+import { siteAdminRoutes } from './routes/site-admin.ts';
+import type { PdsAdmin } from './atproto/pds-admin.ts';
 
 /** Paths that belong to the server; the web app is never served under them. */
 export const RESERVED_PREFIXES = ['/api', '/auth', '/media', '/map', '/xrpc', '/oauth', '/.well-known'];
@@ -37,6 +39,8 @@ export interface AppOptions {
   mapTiles?: MapTileOptions;
   /** Extra fields for `GET /healthz`. */
   health?: () => Record<string, unknown>;
+  /** Invite codes on Dog Park's PDS. Absent or null: the site admin routes answer 503. */
+  pdsAdmin?: PdsAdmin | null;
 }
 
 export interface BuiltApp {
@@ -163,6 +167,7 @@ export function createApp(deps: Deps, options: AppOptions): BuiltApp {
   app.route('/', contentRoutes(deps, auth));
   app.route('/', eventRoutes(deps, auth));
   app.route('/', moderationRoutes(deps, auth));
+  app.route('/', siteAdminRoutes(deps, auth, options.pdsAdmin ?? null));
   for (const part of options.parts ?? []) app.route('/', part(auth));
   if (deps.config.webDir) app.route('/', webAppRoutes(deps.config.webDir));
   return { app, auth, sessions };

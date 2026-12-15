@@ -1,7 +1,7 @@
 <!-- Gallery specimens for the app-level screens: landing, onboarding, home, groups, posts, profiles, notifications, settings. -->
 <script lang="ts">
   import { BIRDS, COMMENTS, DOGS, EV_PUPPY, EV_WALK, GARDEN, GROUP_STATUS, ME, MY_GROUPS, PRIYA, RUNNERS, NOTIFICATIONS, NOW, OTHER_GROUPS, PEOPLE, POSTS, TENANTS, ALL_GROUPS, CHATS } from '../fixtures/index.ts';
-  import { CHANNEL_PREVIEWS, HOME_EVENTS, HOME_FEED, MY_GROUP_VIEWS, VIEWER, VIEWER_NO_LOCATION, flairsIn, flairsOf, groupView, profileOf } from '../fixtures/views.ts';
+  import { CHANNEL_PREVIEWS, HOME_EVENTS, HOME_FEED, MY_GROUP_VIEWS, SITE_INVITE_CODES, VIEWER, VIEWER_NO_LOCATION, VIEWER_SITE_ADMIN, flairsIn, flairsOf, groupView, profileOf } from '../fixtures/views.ts';
   import { notConnected, previewComposer, previewPostActions } from './preview.svelte.ts';
   import { asMember, asPlainMember, asStatus, composerWithError, composerWithUploads } from './samples.ts';
   import LandingScreen from '../screens/LandingScreen.svelte';
@@ -14,6 +14,7 @@
   import SettingsScreen from '../screens/SettingsScreen.svelte';
   import InboxScreen from '../screens/InboxScreen.svelte';
   import ProfileScreen from '../screens/ProfileScreen.svelte';
+  import SiteInvitesScreen from '../screens/SiteInvitesScreen.svelte';
   import { chatPath, groupPath } from '../paths.ts';
   import type { LoadStatus } from '../types.ts';
 
@@ -161,7 +162,7 @@
 {:else if id === 'settings'}
   {#key sample}
     <SettingsScreen
-      viewer={sample === 'location-off' ? VIEWER_NO_LOCATION : VIEWER}
+      viewer={sample === 'location-off' ? VIEWER_NO_LOCATION : sample === 'site-admin' ? VIEWER_SITE_ADMIN : VIEWER}
       now={NOW}
       savingProfile={sample === 'saving'}
       locationError={sample === 'location-error' ? 'Location is blocked for Dog Park in this browser. Allow it in the site settings, then try again.' : null}
@@ -181,6 +182,26 @@
       onchangepassphrase={noop}
       ontheme={notConnected('Theme (gallery)')}
       onsignout={noop}
+    />
+  {/key}
+{:else if id === 'site-invites'}
+  {#key sample}
+    <SiteInvitesScreen
+      siteAdmin={sample !== 'not-site-admin'}
+      codes={sample === 'empty' ? [] : SITE_INVITE_CODES}
+      status={st(sample)}
+      unavailable={sample === 'unavailable' ? 'Invite codes can’t be managed from here yet: the app has no admin password for its PDS (PDS_ADMIN_PASSWORD).' : null}
+      justMade={sample === 'just-made' ? SITE_INVITE_CODES[0] : null}
+      creating={sample === 'creating'}
+      createError={sample === 'create-error' ? 'We could not reach the PDS to make an invite code. Try again in a moment.' : null}
+      hasMore={sample === 'loading-more' || sample === 'populated'}
+      loadingMore={sample === 'loading-more'}
+      now={NOW}
+      oncreate={noop}
+      oncopy={noop}
+      ondisable={noop}
+      onloadmore={noop}
+      onretry={noop}
     />
   {/key}
 {:else if id === 'inbox'}

@@ -30,7 +30,7 @@ describe('rows', () => {
       roleIds: [],
       powers,
     });
-    const viewer = (location: Viewer['location']): Viewer => ({ user: {} as Viewer['user'], location, map: { tileUrl: '', attribution: '', maxZoom: 18 } });
+    const viewer = (location: Viewer['location']): Viewer => ({ user: {} as Viewer['user'], location, map: { tileUrl: '', attribution: '', maxZoom: 18 }, siteAdmin: false });
     const near = { latitude: 45.521, longitude: -122.641, at: 0 };
     const far = { latitude: 45.6, longitude: -122.64, at: 0 };
     expect(postingFor(view(), viewer(near)).allowed).toBe(true);

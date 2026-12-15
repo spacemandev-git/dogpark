@@ -18,6 +18,12 @@ export interface Config {
   /** `DEV_AUTH=1`: sign in as made-up accounts through the in-memory gateway. Never in production. */
   devAuth: boolean;
 
+  /**
+   * DIDs of Dog Park's site admins, who issue invite codes to its PDS. Not a group role: nobody
+   * else is anything site-wide. Empty means nobody.
+   */
+  siteAdminDids: string[];
+
   atproto: {
     /** Origin of Dog Park's own PDS, where new accounts are made. */
     pdsUrl: string;
@@ -33,6 +39,11 @@ export interface Config {
     /** Handle and app-independent credentials of the Dog Park service account (the indexer's bot). */
     serviceHandle: string;
     servicePassword: string;
+    /**
+     * The PDS's admin password (HTTP basic auth as `admin`), used only to issue, list and disable
+     * invite codes. Empty switches the invite code screens off (503). Unused with DEV_AUTH.
+     */
+    pdsAdminPassword: string;
     /**
      * Origin the group host calls with `notifySpaceUpdate` when a space changes. The public origin
      * unless the host reaches this service some other way (a private network, or a local stack
@@ -170,6 +181,7 @@ export function loadConfig(env: Env = process.env): Config {
       .filter(Boolean),
     appSecret: nodeEnv === 'production' ? required(env, 'APP_SECRET') : optional(env, 'APP_SECRET', 'ZGV2LW9ubHktc2VjcmV0LWRvLW5vdC11c2UtaW4tcHJvZA'),
     devAuth,
+    siteAdminDids: list(env, 'SITE_ADMIN_DIDS', /^did:[a-z]+:[A-Za-z0-9._:%-]+$/, 'did:plc:abc… or did:web:example.com'),
     atproto: {
       pdsUrl: atproto('PDS_URL', 'http://localhost:2583'),
       groupHostUrl: atproto('GROUP_HOST_URL', 'http://localhost:2600'),
@@ -179,6 +191,7 @@ export function loadConfig(env: Env = process.env): Config {
       oauthPrivateJwk: atproto('OAUTH_PRIVATE_JWK'),
       serviceHandle: atproto('SERVICE_ACCOUNT_HANDLE'),
       servicePassword: atproto('SERVICE_ACCOUNT_PASSWORD'),
+      pdsAdminPassword: optional(env, 'PDS_ADMIN_PASSWORD'),
       notifyUrl: origin(optional(env, 'SYNC_NOTIFY_URL', publicUrl), 'SYNC_NOTIFY_URL'),
     },
     stdb: {

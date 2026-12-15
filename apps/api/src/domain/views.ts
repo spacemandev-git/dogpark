@@ -63,6 +63,7 @@ export function meResponse(deps: Pick<Deps, 'index' | 'config' | 'media'>, did: 
     stdb: { uri: deps.config.stdb.publicUri, database: deps.config.stdb.database },
     mediaToken: deps.media.tokenFor(did),
     map: { tileUrl: MAP_TILE_PATH, attribution: deps.config.map.attribution, maxZoom: MAP_MAX_ZOOM },
+    siteAdmin: deps.config.siteAdminDids.includes(did),
   };
 }
 

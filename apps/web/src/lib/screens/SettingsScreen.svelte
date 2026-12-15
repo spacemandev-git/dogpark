@@ -1,7 +1,7 @@
 <!--
   Settings: profile (name, bio, picture), the last location groups with an area check (whether it
   is shared and when it was updated, never the coordinates), installing the app, push notifications on this device, encrypted chat (change passphrase, what's protected), theme, sign out, and sign out of
-  every device.
+  every device. Site admins also get a link to the invite codes that sign-up on Dog Park's PDS requires.
 -->
 <script lang="ts">
   import { LIMITS } from '@dogpark/shared';
@@ -226,6 +226,14 @@
       ]}
     />
   </section>
+
+  {#if viewer.siteAdmin}
+    <section class="card stack" aria-labelledby="set-site-admin">
+      <h2 id="set-site-admin" class="section-title">Site admin</h2>
+      <p class="small muted">New Dog Park accounts need an invite code to sign up. As a site admin you make them and see who used them.</p>
+      <div><Button icon="mail" href="/settings/invite-codes">Invite codes</Button></div>
+    </section>
+  {/if}
 
   <section class="card stack" aria-labelledby="set-account">
     <h2 id="set-account" class="section-title">Account</h2>

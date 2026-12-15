@@ -14,6 +14,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   UnsupportedMedia: 415,
   RateLimited: 429,
   UpstreamFailure: 502,
+  Unavailable: 503,
   InternalError: 500,
 };
 
@@ -34,4 +35,5 @@ export const invalid = (message: string) => new ApiError('InvalidRequest', messa
 export const forbidden = (message = 'You do not have permission to do that.') => new ApiError('Forbidden', message);
 export const notFound = (what = 'That') => new ApiError('NotFound', `${what} could not be found.`);
 export const conflict = (message: string) => new ApiError('Conflict', message);
+export const unavailable = (message: string) => new ApiError('Unavailable', message);
 export const upstream = (message: string, cause?: unknown) => new ApiError('UpstreamFailure', message, { cause });

@@ -68,6 +68,7 @@ export class FakeBackend {
       stdb: { uri: 'ws://stdb.test', database: STDB_DATABASE },
       mediaToken: `media-${did}`,
       map: { tileUrl: '/map/tiles/{z}/{x}/{y}.png', attribution: '© OpenStreetMap contributors', maxZoom: 19 },
+      siteAdmin: false,
     };
   }
 

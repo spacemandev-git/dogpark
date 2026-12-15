@@ -15,8 +15,10 @@ the code, and [infra/README.md](infra/README.md) is the operator runbook.
 
 ## What it does
 
-- **Accounts.** Sign up on `dogpark.space` or sign in with an existing atproto handle. Sign-up asks
-  for a display name, and offers to share the person's **location** from their browser or phone.
+- **Accounts.** Sign up on `dogpark.space` or sign in with an existing atproto handle. Signing up
+  for a Dog Park account needs an invite code, which Dog Park's site admins (`SITE_ADMIN_DIDS`)
+  issue from Settings → Invite codes; signing in with an account from elsewhere needs none.
+  Sign-up asks for a display name, and offers to share the person's **location** from their browser or phone.
   Dog Park keeps only the last location shared, refreshes it when the app opens if the person has
   allowed it, and lets them update or forget it in Settings.
 - **Home.** New posts from every group the person belongs to, upcoming events from those groups,

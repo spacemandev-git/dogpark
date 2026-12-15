@@ -12,6 +12,8 @@ import type { Hono } from 'hono';
 import { createApp, createBootApp, type PartFactory } from './app.ts';
 import { createLiveGateway, oauthRoutes } from './atproto/live/index.ts';
 import { createMemoryGateway } from './atproto/memory/index.ts';
+import { createMemoryPdsAdmin } from './atproto/memory/pds-admin.ts';
+import { createLivePdsAdmin } from './atproto/pds-admin.ts';
 import { loadConfig } from './config.ts';
 import type { AppEnv, Deps, Reconciler, PushService } from './context.ts';
 import { embedRoutes } from './embed/index.ts';
@@ -108,7 +110,16 @@ const parts: PartFactory[] = [
   ...(config.devAuth ? [] : [(auth: Parameters<PartFactory>[0]) => oauthRoutes(deps, auth)]),
   () => sync,
 ];
-current = createApp(deps, { oidc, parts }).app;
+// With DEV_AUTH there is no PDS, so invite codes are kept in memory to try the screens with.
+const pdsAdmin = config.devAuth
+  ? createMemoryPdsAdmin(now)
+  : config.atproto.pdsAdminPassword
+    ? createLivePdsAdmin(config.atproto.pdsUrl, config.atproto.pdsAdminPassword)
+    : null;
+if (!pdsAdmin) log.warn('PDS_ADMIN_PASSWORD is not set: site admins cannot issue invite codes');
+if (!config.siteAdminDids.length) log.warn('SITE_ADMIN_DIDS is empty: nobody can issue invite codes in the app');
+
+current = createApp(deps, { oidc, parts, pdsAdmin }).app;
 
 push.start();
 reminders.start();

@@ -321,6 +321,12 @@ always empty, and cannot be dropped.
   going are for its members, public group or not, so events come only from groups the viewer shares.
   Posts by author come from `ServiceIndex.listPostsBy`, a one-off read on the `post.authorDid` index.
 - `/auth/login` takes `returnTo`, a path in the app to land on after signing in.
+- Sign-up on Dog Park's PDS needs an invite code (`PDS_INVITE_REQUIRED=true`). The only site-wide
+  role is **site admin**: the DIDs in `SITE_ADMIN_DIDS` (`MeResponse.siteAdmin`). They alone may
+  use `/api/admin/invite-codes` (`routes/site-admin.ts`), which lists, makes and switches off codes
+  through `PdsAdmin` (`atproto/pds-admin.ts`: the PDS's admin API with `PDS_ADMIN_PASSWORD`; an
+  in-memory one under DEV_AUTH and in tests). Without the password those routes answer 503
+  `Unavailable`. A code's note and maker are sealed in `kv_secret` under `invite-note:<code>`.
 - Event reminders (`apps/api/src/push/reminders.ts`) are a sweep once a minute, started beside the
   push service, that remembers in memory only the moment it last ran, starting at boot. A
   reminder that fell due while the API was down is never sent.

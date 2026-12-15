@@ -28,6 +28,8 @@ export interface Viewer {
   /** Null until they share it. Never shown to anyone else, and never as coordinates. */
   location: LastLocation | null;
   map: MapConfig;
+  /** One of Dog Park's site admins, who issue invite codes for sign-up. Settings links them to the codes. */
+  siteAdmin: boolean;
 }
 
 /** Why someone may not write in a group: not a member, never shared a location, or outside its area. */

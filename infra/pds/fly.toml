@@ -1,10 +1,11 @@
 # dogpark-pds: Dog Park's own atproto PDS at pds.dogpark.space. People who sign up on Dog Park get
 # an account here with a handle under .dogpark.space (alice.dogpark.space), so the PDS also answers
 # for the wildcard *.dogpark.space; groups., db., www. and the apex have their own DNS records.
-# Deploy from the repo root: fly deploy infra/pds --config infra/pds/fly.toml --ha=false
+# Deploy from the repo root: fly deploy infra/pds --config fly.toml --ha=false (the config path is relative to infra/pds)
 #
 # Secrets (scripts/deploy.ts sets them from infra/.secrets.env):
-#   PDS_JWT_SECRET, PDS_ADMIN_PASSWORD, PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX,
+#   PDS_JWT_SECRET, PDS_ADMIN_PASSWORD (dogpark-app has a copy, to issue invite codes),
+#   PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX,
 #   PDS_EMAIL_SMTP_URL, and optionally PDS_HCAPTCHA_SITE_KEY / _SECRET_KEY / _TOKEN_SALT.
 #
 # One machine: the PDS keeps its accounts and repos in SQLite files on its one volume.
@@ -42,8 +43,13 @@ kill_timeout = 30
   PDS_REPORT_SERVICE_DID = "did:plc:ar7c4by46qjdydhdevvrndac"
   PDS_CRAWLERS = "https://bsky.network"
 
-  # Anyone may sign up: Dog Park sends new people here with prompt=create.
-  PDS_INVITE_REQUIRED = "false"
+  # Invite-only. Dog Park sends new people here with prompt=create, and while sign-up was open spam
+  # accounts arrived daily. Now the sign-up page asks for an invite code (describeServer reports
+  # inviteCodeRequired). Dog Park's site admins (SITE_ADMIN_DIDS on dogpark-app) issue codes in
+  # Settings → Invite codes, which calls this PDS's admin API with PDS_ADMIN_PASSWORD. With
+  # PDS_INVITE_INTERVAL unset, accounts never earn codes of their own. Signing in with an account
+  # from another PDS is unaffected.
+  PDS_INVITE_REQUIRED = "true"
   PDS_RATE_LIMITS_ENABLED = "true"
 
   # Email verification and password reset. The SMTP URL is a secret.

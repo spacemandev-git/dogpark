@@ -44,7 +44,7 @@ export function addPeople(map: Map<string, UserRow>, people: Iterable<Person>): 
 }
 
 export function viewerOf(me: MeResponse): Viewer {
-  return { user: userRow(me), location: me.location, map: me.map };
+  return { user: userRow(me), location: me.location, map: me.map, siteAdmin: me.siteAdmin === true };
 }
 
 export function groupRow(g: CoreGroupView): GroupRow {

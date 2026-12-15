@@ -248,6 +248,9 @@ function validateSecrets(values: Map<string, string>): string[] {
   const warnings: string[] = [];
   if (!values.get('GROUP_HOST_ADMINS')) warnings.push('GROUP_HOST_ADMINS is empty: nobody can read the group host’s logs or add founders by hand.');
   if (!values.get('VAPID_PUBLIC_KEY')) warnings.push('VAPID keys are empty: web push is off.');
+  const siteAdmins = (values.get('SITE_ADMIN_DIDS') ?? '').split(',').map((d) => d.trim()).filter(Boolean);
+  for (const did of siteAdmins) if (!/^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(did)) fail(`SITE_ADMIN_DIDS has an item that is not a DID: "${did}".`);
+  if (!siteAdmins.length) warnings.push('SITE_ADMIN_DIDS is empty: sign-up needs an invite code and nobody can issue one in the app.');
   return warnings;
 }
 
@@ -255,7 +258,12 @@ function validateSecrets(values: Map<string, string>): string[] {
 export function secretsFor(app: keyof typeof APPS, values: Map<string, string>): Map<string, string> {
   const out = new Map<string, string>();
   const take = (names: string[]) => names.forEach((n) => values.get(n) && out.set(n, values.get(n)!));
-  if (app === 'app') take([...APP_SECRETS.required, ...APP_SECRETS.optional]);
+  if (app === 'app') {
+    take([...APP_SECRETS.required, ...APP_SECRETS.optional]);
+    // The PDS's own admin password, which the app uses only to issue invite codes (sign-up on the
+    // PDS requires one). SITE_ADMIN_DIDS is not secret but per deployment, like GROUP_HOST_ADMINS.
+    take(['PDS_ADMIN_PASSWORD', 'SITE_ADMIN_DIDS']);
+  }
   if (app === 'pds') take([...PDS_SECRETS.required, ...PDS_SECRETS.optional]);
   if (app === 'groups') {
     // Not secret, but per deployment; secrets outlive deploys and win over fly.toml [env].
@@ -734,7 +742,7 @@ export async function ensureAccount(
     if (did) {
       log(`${account.createAs} exists from an earlier run: ${did}`);
     } else {
-      // Invites are off on this PDS; a one-use code keeps this working if that ever changes.
+      // The PDS requires an invite code to sign up (infra/pds/fly.toml); the admin mints a one-use one.
       const invite = await xrpc(base, 'POST', 'com.atproto.server.createInviteCode', { auth: admin, body: { useCount: 1 } });
       if (invite.status !== 200) throw new Error(`createInviteCode: ${invite.status} ${String(invite.body.message ?? invite.body.error ?? '')}`);
       const created = await xrpc(base, 'POST', 'com.atproto.server.createAccount', {
@@ -922,6 +930,7 @@ function placeholderValues(): Map<string, string> {
     ['PDS_EMAIL_SMTP_URL', 'smtps://user:pass@smtp.example.com:465/'],
     ['LEXICON_ACCOUNT_PASSWORD', 'placeholder'],
     ['GROUP_HOST_ADMINS', 'did:plc:placeholder'],
+    ['SITE_ADMIN_DIDS', 'did:plc:placeholder'],
     ['GROUP_HOST_MODE', 'open'],
     ['FLY_ORG', 'personal'],
     ['FLY_REGION', 'iad'],

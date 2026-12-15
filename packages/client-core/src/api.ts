@@ -97,6 +97,7 @@ const FALLBACK_MESSAGES: Record<ClientErrorCode, string> = {
   UnsupportedMedia: 'That kind of file is not supported.',
   RateLimited: 'You are doing that too often. Wait a moment and try again.',
   UpstreamFailure: 'A server Dog Park depends on did not answer. Please try again.',
+  Unavailable: 'That isn’t switched on for this Dog Park server.',
   InternalError: 'Something went wrong on our side. Please try again.',
   NetworkError: 'Could not reach Dog Park. Check your connection.',
   Cancelled: 'Cancelled.',

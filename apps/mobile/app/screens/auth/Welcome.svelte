@@ -1,6 +1,7 @@
 <!--
-  Signed out. New people create an account on Dog Park's own server; people who already have an
-  atproto account (Bluesky or any other) sign in with their handle. Both continue in the browser.
+  Signed out. New people create an account on Dog Park's own server, which asks for an invite code;
+  people who already have an atproto account (Bluesky or any other) sign in with their handle and
+  need no code. Both continue in the browser.
 -->
 <script lang="ts">
   import { AccessibilityRole } from '@nativescript/core';
@@ -56,9 +57,10 @@
       <label text="Groups for the people you walk with: posts, events, live chat and private messages." class="soft center t-md" textWrap={true} marginTop={8} />
 
       {#if mode === 'start'}
-        <Button text="Create an account" marginTop={40} busy={busy === 'create'} disabled={!!busy} hint="Opens a browser to make your Dog Park account" ontap={() => run('create')} />
+        <Button text="Create an account" marginTop={40} busy={busy === 'create'} disabled={!!busy} hint="Opens a browser to make your Dog Park account. You need an invite code." ontap={() => run('create')} />
+        <label text="Dog Park accounts are invite-only for now. Ask someone who runs Dog Park for an invite code; you enter it when you create your account." class="caption faint center" textWrap={true} marginTop={8} />
         <Button text="I already have an atproto account" variant="soft" marginTop={12} disabled={!!busy} ontap={() => (mode = 'handle')} />
-        <label text="If you use Bluesky or another atproto app, you can sign in with that account. Your posts stay in your own account." class="caption faint center" textWrap={true} marginTop={16} />
+        <label text="If you use Bluesky or another atproto app, you can sign in with that account instead. No invite code needed, and your posts stay in your own account." class="caption faint center" textWrap={true} marginTop={16} />
       {:else}
         <Field
           label="Your handle"
