@@ -1,6 +1,7 @@
 /**
  * Sequence numbers under concurrent writers: distinct, consecutive, no gap left by a writer that
- * rolled back; and `lockChat` making the second of two epoch changes see the first.
+ * rolled back. Chat sequence numbers and `lockChat` are raced through the real calls in
+ * `hub/calls.test.ts`.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -8,7 +9,7 @@ import type postgres from 'postgres';
 import { createSql } from '../../db/client.ts';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
 import { noopSink, recordingSink, withChanges } from './changes.ts';
-import { lockChat, nextChannelSeq, nextChatSeq, nextPostSeq } from './sequence.ts';
+import { nextChannelSeq, nextPostSeq } from './sequence.ts';
 
 let t: TestDb;
 // More connections than the test database's own client, so the writers really run at once.
@@ -18,7 +19,6 @@ beforeAll(async () => {
 	wide = createSql(t.url, { max: 12 });
 	await t.sql`INSERT INTO social_groups (did) VALUES ('g1'), ('g2')`;
 	await t.sql`INSERT INTO social_channels (id, group_did) VALUES ('ch1', 'g1')`;
-	await t.sql`INSERT INTO social_chats (id) VALUES ('chat-0001')`;
 });
 afterAll(async () => {
 	await wide?.end({ timeout: 2 });
@@ -74,36 +74,5 @@ describe('nextChannelSeq', () => {
 		const [ch] = await t.sql`SELECT message_seq, last_message_at FROM social_channels WHERE id = 'ch1'`;
 		expect(ch).toEqual({ messageSeq: 16, lastMessageAt: 5_000 });
 		expect(await withChanges(t.sql, noopSink, (tx, changes) => nextChannelSeq(tx, changes, 'nope', 1))).toBeNull();
-	}, 15_000);
-});
-
-describe('nextChatSeq and lockChat', () => {
-	test('concurrent senders get distinct consecutive numbers', async () => {
-		const got = await Promise.all(
-			range(16).map((i) =>
-				withChanges(wide, noopSink, async (tx, changes) => {
-					const seq = (await nextChatSeq(tx, changes, 'chat-0001', 2_000 + i))!;
-					await tx`INSERT INTO social_chat_messages (chat_id, seq) VALUES ('chat-0001', ${seq})`;
-					return seq;
-				})
-			)
-		);
-		expect([...got].sort((a, b) => a - b)).toEqual(range(16));
-	}, 15_000);
-
-	test('two concurrent epoch changes: the second sees the first and is refused', async () => {
-		await t.sql`UPDATE social_chats SET key_epoch = 1, keyed_epoch = 1 WHERE id = 'chat-0001'`;
-		const change = (newEpoch: number) =>
-			withChanges(wide, noopSink, async (tx) => {
-				const chat = await lockChat(tx, 'chat-0001');
-				await tx`SELECT pg_sleep(0.02)`;
-				if (!chat || newEpoch !== chat.keyEpoch + 1) throw new Error('StaleEpoch');
-				await tx`UPDATE social_chats SET key_epoch = ${newEpoch}, keyed_epoch = ${newEpoch} WHERE id = 'chat-0001'`;
-				return 'ok';
-			}).catch((e: Error) => e.message);
-		const results = await Promise.all([change(2), change(2)]);
-		expect(results.sort()).toEqual(['StaleEpoch', 'ok']);
-		expect((await lockChat(t.sql, 'chat-0001'))?.keyEpoch).toBe(2);
-		expect(await lockChat(t.sql, 'nope')).toBeUndefined();
 	}, 15_000);
 });

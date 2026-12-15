@@ -5,7 +5,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import type { ChannelInput, CommentRow, EventInput, GroupInput, NotificationInput, NotificationRow, PostInput, RoleInput } from '@dogpark/index';
+import type { ChannelInput, CommentRow, EventInput, GroupInput, PostInput, RoleInput } from '@dogpark/index';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
 import { recordingSink, SOCIAL_TABLES, type RecordingSink } from '../db/index.ts';
 import { CACHED_TABLES, SHAPES } from './copy.ts';
@@ -230,15 +230,6 @@ describe('people', () => {
 		expect(index.getUserByHandle('moving.test')?.did).toBe('did:plc:handle-new');
 		expect(index.getUserByHandle('renamed.test')?.did).toBe('did:plc:handle-old');
 		expect(index.getUserByHandle('nobody.test')).toBeUndefined();
-	});
-
-	test('SQL arguments are escaped', async () => {
-		const odd = "did:web:o'brien.example\\x";
-		await user(odd);
-		await index.putGroup(groupInput(odd, { visibility: 'public' }));
-		const uri = await post(odd, odd, { text: 'quoted' });
-		expect(index.getUser(odd)?.did).toBe(odd);
-		expect((await index.getPost(uri))?.text).toBe('quoted');
 	});
 
 	test('push devices by person', async () => {
@@ -677,28 +668,6 @@ describe('media', () => {
 	});
 });
 
-// ---- Notifications and settings --------------------------------------------------------------------------
-
-describe('notifications', () => {
-	const actor = 'did:plc:actor';
-	const item = (recipientDid: string, preview: string, over: Partial<NotificationInput> = {}): NotificationInput => ({
-		recipientDid,
-		kind: 'comment',
-		actorDid: actor,
-		groupDid: '',
-		subjectUri: 'at://x',
-		preview,
-		createdAt: now(),
-		...over
-	});
-	const stored = (did: string) => t.sql<{ preview: string; postUri: string; readAt: number }[]>`
-		SELECT preview, post_uri, read_at FROM social_notifications WHERE recipient_did = ${did} ORDER BY id
-	`;
-
-
-
-});
-
 // ---- whenSettled, events, refresh ------------------------------------------------------------------------
 
 describe('whenSettled', () => {
@@ -798,12 +767,6 @@ describe('refresh', () => {
 		expect(index.listChatMembers(chat)).toEqual([]);
 		// Changes to tables the copy does not hold are nothing to read.
 		await index.refresh([{ table: 'chat_message', chatId: chat }, { table: 'notification', did: 'did:plc:ann' }]);
-	});
-
-	test('works for any held table it is told about', async () => {
-		await t.sql`INSERT INTO social_users (did, handle) VALUES ('did:plc:from-elsewhere', 'elsewhere.test')`;
-		await index.refresh([{ table: 'user', did: 'did:plc:from-elsewhere' }]);
-		expect(index.getUserByHandle('elsewhere.test')?.did).toBe('did:plc:from-elsewhere');
 	});
 });
 

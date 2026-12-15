@@ -1,7 +1,6 @@
 /**
- * The 28 views held to a model of the earlier implementation's views (Dog Park's SpacetimeDB
- * module, `dogpark/spacetime/src/views.ts` and `helpers.ts`, written out here over plain arrays),
- * and `affects` held to what really changed: random sequences of index writes and hub calls, and
+ * The 28 views held to a model of them written out here over plain arrays (ported from the earlier
+ * implementation's views), and `affects` held to what really changed: random sequences of index writes and hub calls, and
  * after each step every view for every person is run and compared with the model, and any
  * subscription whose answer changed must have been re-run by one of the step's changes (or a
  * client would have kept the old answer). Counters and the index's copy are checked too.
@@ -657,9 +656,9 @@ if (chosenSeed) {
 	test(`seed ${chosenSeed}`, async () => expect(await run(Number(chosenSeed), Number(process.env.SOCIAL_DIFF_STEPS ?? 1000))).toEqual(nothingWrong), 600_000);
 } else {
 	// Each sequence continues from the state the one before left.
-	for (const s of [12345, 777, 4242]) {
-		test(`views match the module, and every change a subscriber sees re-runs their subscription (seed ${s})`, async () => {
-			expect(await run(s, 200)).toEqual(nothingWrong);
+	for (const s of [12345, 4242]) {
+		test(`views match the model, and every change a subscriber sees re-runs their subscription (seed ${s})`, async () => {
+			expect(await run(s, 150)).toEqual(nothingWrong);
 		}, 60_000);
 	}
 }

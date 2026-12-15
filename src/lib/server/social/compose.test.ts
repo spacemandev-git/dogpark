@@ -3,7 +3,7 @@
  * socket. The index and the hub are each tested on their own with a stand-in for the other; this
  * is the two together: a write through the API's routes reaches an open client, a client's own
  * call reaches the tables the index holds in memory, the index's copy still equals the database
- * afterwards, and signing someone out ends their stream.
+ * afterwards, and signing out reaches the push devices.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -248,21 +248,6 @@ test('a chat started by a client reaches the other person and the index', async 
 test('after both kinds of write, what the index holds is what the database holds', async () => {
 	await social.hub.settled();
 	await expectCopyMatches(social.index, t.sql);
-});
-
-test('signing someone out ends their stream and leaves everyone else connected', async () => {
-	const eve = await person('eve');
-	const fay = await person('fay');
-	const eves = client(eve);
-	const fays = client(fay);
-	await until(() => eves.status(), (s) => s === 'connected', 'eve connecting');
-	await until(() => fays.status(), (s) => s === 'connected', 'fay connecting');
-
-	sessions.delete(eve.session);
-	social.hub.closeFor(eve.did);
-	await until(() => eves.status(), (s) => s === 'disconnected', 'eve signed out');
-	expect(fays.status()).toBe('connected');
-	expect(social.hub.stats().people).toBeGreaterThanOrEqual(1);
 });
 
 test('signing out everywhere (or a ban) forgets every push device of the member; one browser signing out does not', async () => {

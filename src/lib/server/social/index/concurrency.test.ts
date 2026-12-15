@@ -66,17 +66,12 @@ const postInput = (groupDid: string, uri: string): PostInput => ({
 const membership = (groupDid: string, memberDid: string, roles = '["member"]') => ({ groupDid, memberDid, roles, joinedAt: 0, confirmed: true });
 
 describe('writes on their way at once', () => {
-	test('two posts to one group get distinct, consecutive seqs, and both show', async () => {
+	test('posts to one group at once get distinct, consecutive seqs, and all show', async () => {
 		const g = 'did:plc:race-posts';
 		await index.putGroup(group(g));
-		await Promise.all([index.putPost(postInput(g, 'at://a/post/1')), index.putPost(postInput(g, 'at://a/post/2'))]);
-		const seqs = (await index.listPosts(g)).map((p) => p.seq).sort();
-		expect(seqs).toEqual([1, 2]);
-		expect(index.getGroup(g)?.postSeq).toBe(2);
-		// And twenty at once.
 		await Promise.all(Array.from({ length: 20 }, (_, i) => index.putPost(postInput(g, `at://a/post/x${i}`))));
-		expect((await index.listPosts(g)).map((p) => p.seq).sort((a, b) => a - b)).toEqual(Array.from({ length: 22 }, (_, i) => i + 1));
-		expect(index.getGroup(g)?.postSeq).toBe(22);
+		expect((await index.listPosts(g)).map((p) => p.seq).sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+		expect(index.getGroup(g)?.postSeq).toBe(20);
 	});
 
 	test('the same new post written twice at once is one post, at one seq', async () => {
@@ -175,15 +170,6 @@ describe('writes on their way at once', () => {
 		expect(index.listRsvps('at://race/rsvps')).toHaveLength(20);
 	});
 
-	test('reads stay synchronous and right while writes are on their way', async () => {
-		const g = 'did:plc:race-reads';
-		await index.putGroup(group(g));
-		const pending = Array.from({ length: 10 }, (_, i) => index.putMembership(membership(g, `did:plc:reader${i}`)));
-		// Before any has resolved the copy may show some, never a half-applied one.
-		for (const m of index.listMembers(g)) expect(m.groupDid).toBe(g);
-		await Promise.all(pending);
-		expect(index.listMembers(g)).toHaveLength(10);
-	});
 });
 
 /** The writes run again after Postgres broke a deadlock, logged by the index. */

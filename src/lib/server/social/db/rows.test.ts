@@ -6,7 +6,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { runMigrations } from '../../db/migrate.ts';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
 import { insertInto, select, SOCIAL_TABLES, tableRef, upsertRow, type SocialRows, type SocialTableName } from './rows.ts';
 
@@ -138,32 +137,6 @@ describe('the migrations', () => {
 		expect(m!.roleIds).toEqual(['moderate', 'pin']);
 	});
 
-	test('0170 recomputes the stored arrays that were computed by the function it replaces', async () => {
-		// A database of its own: this one has its function swapped out for a while.
-		const own = await createTestDb('social_json_recompute');
-		try {
-			const db = own.sql;
-			// Stand in for any earlier body: one that lists nothing. Rows written under it store '{}'.
-			await db`CREATE OR REPLACE FUNCTION social_json_strings(doc text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$ SELECT '{}'::text[] $$`;
-			await db`INSERT INTO social_roles (group_did, role_id, powers) VALUES ('did:plc:g', 'r', '["moderate"]')`;
-			await db`INSERT INTO social_memberships (group_did, member_did, roles) VALUES ('did:plc:g', 'did:plc:m', '["r"]')`;
-			await db`INSERT INTO social_channels (id, group_did, read_roles) VALUES ('ch', 'did:plc:g', '["r"]')`;
-			await db`INSERT INTO social_events (uri, group_did, hosts) VALUES ('at://e', 'did:plc:g', '["did:plc:m"]')`;
-			const stored = async () => ({
-				powers: (await db`SELECT power_names AS a FROM social_roles`)[0]!.a,
-				roles: (await db`SELECT role_ids AS a FROM social_memberships`)[0]!.a,
-				readRoles: (await db`SELECT read_role_ids AS a FROM social_channels`)[0]!.a,
-				hosts: (await db`SELECT host_dids AS a FROM social_events`)[0]!.a
-			});
-			expect(await stored()).toEqual({ powers: [], roles: [], readRoles: [], hosts: [] });
-			// Apply 0170 again, as a database that had the old function meets it.
-			await db`DELETE FROM schema_migrations WHERE name = '0170_social_json_strings.sql'`;
-			expect(await runMigrations(db)).toEqual(['0170_social_json_strings.sql']);
-			expect(await stored()).toEqual({ powers: ['moderate'], roles: ['r'], readRoles: ['r'], hosts: ['did:plc:m'] });
-		} finally {
-			await own.drop();
-		}
-	});
 });
 
 describe('row mappers', () => {

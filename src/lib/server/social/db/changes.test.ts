@@ -99,6 +99,8 @@ describe('withChanges', () => {
 	});
 });
 
+// That every change a view's answer depends on does re-run it is checked end to end by
+// `hub/differential.test.ts`; these check the other side: what must not re-run a view.
 describe('mightAffect', () => {
 	const me = 'did:plc:me';
 	const other = 'did:plc:other';
@@ -122,21 +124,6 @@ describe('mightAffect', () => {
 		expect(mightAffect({ table: 'rsvp', eventUri: 'e', did: other }, 'my_rsvps', [], me)).toBe(false);
 	});
 
-	test('access changes reach the views they gate', () => {
-		// Gaining a role can show hidden posts and open a channel.
-		expect(mightAffect({ table: 'role', groupDid: 'g1' }, 'group_posts', ['g1', 20], me)).toBe(true);
-		expect(mightAffect({ table: 'membership', groupDid: 'g1', did: me }, 'channel_messages', ['ch', 50], me)).toBe(true);
-		expect(mightAffect({ table: 'membership', groupDid: 'g1', did: other }, 'channel_messages', ['ch', 50], me)).toBe(false);
-		// A group going private changes who may read its posts.
-		expect(mightAffect({ table: 'group', groupDid: 'g1' }, 'post_by_uri', ['p'], me)).toBe(true);
-		// Someone else joining changes a group's member list for everyone reading it.
-		expect(mightAffect({ table: 'membership', groupDid: 'g1', did: other }, 'group_members', ['g1', 50], me)).toBe(true);
-		// A role's powers decide where its holders sort, so a role change re-runs the list.
-		expect(mightAffect({ table: 'role', groupDid: 'g1' }, 'group_members', ['g1', 50], me)).toBe(true);
-		// A chat member being added or removed changes my chat members list.
-		expect(mightAffect({ table: 'chat_member', chatId: 'c', did: other }, 'my_chat_members', [], me)).toBe(true);
-	});
-
 	test('tables a view does not read never affect it', () => {
 		expect(mightAffect({ table: 'notification', did: me }, 'my_groups', [], me)).toBe(false);
 		expect(mightAffect({ table: 'user', did: me }, 'my_profile', [], me)).toBe(false);
@@ -157,6 +144,5 @@ describe('mightAffect', () => {
 		];
 		// `user` is read by subscribeUsers rather than a view.
 		for (const table of named) expect(tables.has(table)).toBe(true);
-		expect(Object.keys(VIEW_DEPENDENCIES)).toHaveLength(28);
 	});
 });

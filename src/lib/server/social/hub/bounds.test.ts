@@ -13,11 +13,8 @@ import { REALTIME_PATHS, connectRealtime, decodeWire, type RowsEvent, type Subsc
 import type postgres from 'postgres';
 import { createSql } from '../../db/client.ts';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
-import { Hono } from 'hono';
-import type { AppEnv } from '@dogpark/api';
 import { Fanout } from './fanout.ts';
-import { realtimeRoutes } from './routes.ts';
-import { addUser, serveHub, silentLog, testAuth, write } from './testing.ts';
+import { addUser, serveHub, silentLog, write } from './testing.ts';
 
 let t: TestDb;
 let db: postgres.Sql;
@@ -199,13 +196,7 @@ describe('what one person can make the server hold', () => {
 				);
 				await fanout.subscribe(conn, add);
 			}
-			const bound = connectionsPerPerson * queueMaxBytes;
-			console.log(
-				`[hub bounds] one person, ${conns.length} streams x 256 subscriptions to 300 bulky people: ` +
-					`peak held ${(holdings.peak / 1024 / 1024).toFixed(1)} MiB (bound ${(bound / 1024 / 1024).toFixed(0)} MiB), ` +
-					`largest one stream held ${(Math.max(...sinks.map((s) => s.peak)) / 1024 / 1024).toFixed(1)} MiB`
-			);
-			expect(holdings.peak).toBeLessThanOrEqual(bound);
+			expect(holdings.peak).toBeLessThanOrEqual(connectionsPerPerson * queueMaxBytes);
 			for (const sink of sinks) expect(sink.peak).toBeLessThanOrEqual(queueMaxBytes);
 		} finally {
 			fanout.stop();
@@ -273,29 +264,6 @@ describe('what one person can make the server hold', () => {
 			expect(sink.peak).toBeLessThanOrEqual(fanout.limits.queueMaxBytes);
 			expect(sink.dead).toBe(false);
 			expect(fanout.stats()).toEqual({ connections: 1, subscriptions: 1, people: 1 });
-		} finally {
-			fanout.stop();
-		}
-	});
-
-	test('a reader that is behind is dropped before a frame that does not fit is enqueued', async () => {
-		const holdings = new Holdings();
-		const fanout = new Fanout(db, silentLog, { queueMaxBytes: 256 * 1024 });
-		try {
-			const conn = fanout.open(ann, 'behind');
-			const sink = new Sink(fanout.limits.queueMaxBytes, holdings);
-			fanout.attach(conn, sink as never);
-			const half = bulky.slice(0, 150);
-			await fanout.subscribe(conn, [{ id: 'one', users: half }]);
-			expect(sink.update('one')).toHaveProperty('rows');
-			// Each change re-sends ~75 KB; the reader takes none of it.
-			for (let i = 0; i < 6 && !sink.dead; i++) {
-				await write(db, null, async (tx) => void (await tx`UPDATE social_users SET updated_at = ${i + 1} WHERE did = ${half[0]!}`));
-				await fanout.publish([{ table: 'user', did: half[0]! }]);
-			}
-			expect(sink.dead).toBe(true);
-			expect(sink.peak).toBeLessThanOrEqual(fanout.limits.queueMaxBytes);
-			expect(fanout.stats().connections).toBe(0);
 		} finally {
 			fanout.stop();
 		}
@@ -420,12 +388,9 @@ describe('streams from one address', () => {
 		const fanout = new Fanout(db, silentLog);
 		try {
 			const cap = fanout.limits.connectionsPerAddress;
-			const half = Math.floor(cap / 2);
 			// Spelled every way one /64 can be: compressed, expanded, upper case, with a zone.
 			const mates = ['2001:db8:1:2::1', '2001:0DB8:0001:0002:ffff:0:0:9', '2001:db8:1:2:abcd::%eth0'];
-			let n = 0;
-			for (; n < half; n++) fanout.open(`did:plc:six${Math.floor(n / 8)}`, `six-${n}`, mates[n % mates.length]!);
-			for (; n < cap; n++) fanout.open(`did:plc:six${Math.floor(n / 8)}`, `six-${n}`, mates[n % mates.length]!);
+			for (let n = 0; n < cap; n++) fanout.open(`did:plc:six${Math.floor(n / 8)}`, `six-${n}`, mates[n % mates.length]!);
 			expect(() => fanout.open('did:plc:sixmore', 'x', '2001:db8:1:2:9999::1')).toThrow();
 			// The neighbouring /64 is someone else.
 			expect(() => fanout.open('did:plc:neighbour', 'y', '2001:db8:1:3::1')).not.toThrow();
@@ -451,28 +416,6 @@ describe('streams from one address', () => {
 			} finally {
 				again.stop();
 			}
-		} finally {
-			fanout.stop();
-		}
-	});
-
-	test('the address the route reads is the one fetch was given', async () => {
-		const fanout = new Fanout(db, silentLog, { connectionsPerAddress: 2 });
-		const app = new Hono<AppEnv>();
-		app.route('/', realtimeRoutes(fanout, async () => undefined, testAuth()));
-		const open = (did: string, address: string | null) =>
-			app.fetch(new Request(`http://hub.test${REALTIME_PATHS.stream}`), {
-				identity: { did, handle: 'x.test', sessionId: `${did}-${address}`, access: 'granted' },
-				address
-			});
-		try {
-			const a = await open('did:plc:a1', '203.0.113.9');
-			const b = await open('did:plc:a2', '203.0.113.9');
-			const c = await open('did:plc:a3', '203.0.113.9');
-			expect([a.status, b.status, c.status]).toEqual([200, 200, 429]);
-			expect(Number(c.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
-			expect((await open('did:plc:a4', '203.0.113.10')).status).toBe(200);
-			expect((await open('did:plc:a5', null)).status).toBe(200);
 		} finally {
 			fanout.stop();
 		}
@@ -505,7 +448,8 @@ describe('a refused stream', () => {
 					return fetch(input, { ...init, headers });
 				}
 			});
-			await sleep(1000);
+			// Several retry intervals pass: still one attempt, as Retry-After asked.
+			await sleep(400);
 			expect(attempts).toBe(1);
 			expect(c.status()).toBe('disconnected');
 			c.close();

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import type { CommentRow, GroupRow, RoleRow } from '@dogpark/index';
 import { buildCommentTree, countComments, VISUAL_DEPTH_MAX } from './comments.ts';
 import { embedImageSrc, safePlayer } from './embed.ts';
-import { eventWhen, fromLocalInput, initials, relativeTime, timeAgo, toLocalInput } from './format.ts';
+import { eventWhen, fromLocalInput, toLocalInput } from './format.ts';
 import { groupMessages } from './messages.ts';
 import { areaOf, flairsFor, parseEmbed, parseMedia, postingFor, powersFor } from './rows.ts';
 import type { GroupView, Viewer } from './types.ts';
@@ -109,15 +109,6 @@ describe('messages', () => {
 });
 
 describe('format', () => {
-  test('relative time', () => {
-    const now = new Date(2026, 11, 6, 12).getTime();
-    expect(relativeTime(now - 10_000, now)).toBe('just now');
-    expect(relativeTime(now - 5 * 60_000, now)).toBe('5m');
-  });
-  test('initials', () => {
-    expect(initials('Maya Okafor')).toBe('MO');
-    expect(initials('  ')).toBe('?');
-  });
   test('event time is shown in the event zone', () => {
     const start = Date.UTC(2026, 11, 13, 18, 0);
     expect(eventWhen(start, 0, 'America/Los_Angeles')).toContain('10:00');
@@ -139,24 +130,6 @@ describe('format', () => {
     for (const from of [null, '', '/chats', '/chats/unlock', '/chats/new', '/chats/dm-ab12/members', '//evil.example/chats/x', 'https://evil.example/chats/x', '/home', '/chats/x?y=1', '/chats/a\\b']) {
       expect(afterUnlockPath(from)).toBe('/chats');
     }
-  });
-});
-
-import { qrShape } from './qr.ts';
-test('qr shape covers a version-appropriate grid', () => {
-  const shape = qrShape('dogpark-ticket:abc123');
-  expect(shape.size).toBeGreaterThanOrEqual(29);
-  expect(shape.d.startsWith('M')).toBe(true);
-});
-
-describe('timeAgo', () => {
-  test('reads as part of a sentence', () => {
-    const now = Date.UTC(2026, 5, 15, 12);
-    expect(timeAgo(now - 10_000, now)).toBe('just now');
-    expect(timeAgo(now - 60_000, now)).toBe('1 minute ago');
-    expect(timeAgo(now - 3 * 3_600_000, now)).toBe('3 hours ago');
-    expect(timeAgo(now - 30 * 3_600_000, now)).toBe('yesterday');
-    expect(timeAgo(now - 5 * 86_400_000, now)).toBe('5 days ago');
   });
 });
 

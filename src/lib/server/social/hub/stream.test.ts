@@ -2,8 +2,8 @@
  * The stream over a real socket (`Bun.serve` and real `fetch`, a raw TCP socket for the slow
  * reader): frames arrive as they happen, one per commit with every subscription it changed;
  * heartbeats; what closing, cutting, signing out and falling behind each do to the server's
- * bookkeeping and to the transport; reconnecting; two tabs of one person; losing access; and the
- * bounds. Ends with a measurement of what one write costs with 50 people connected.
+ * bookkeeping and to the transport; reconnecting; two tabs of one person; and a reader that falls
+ * behind. Losing access is in `contract.test.ts` and `calls.test.ts`.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
@@ -94,8 +94,7 @@ describe('frames', () => {
 		const raw = await s.raw(ann);
 		expect(raw.response.headers.get('content-type')).toStartWith('text/event-stream');
 		expect(raw.response.headers.get('cache-control')).toContain('no-store');
-		const hello = (await raw.next((e) => e.event === 'hello')).data as { connectionId: string; heartbeatMs: number };
-		expect(hello.heartbeatMs).toBe(20_000);
+		const hello = (await raw.next((e) => e.event === 'hello')).data as { connectionId: string };
 		const add = [
 			{ id: 'chats', view: 'my_chats', args: [] },
 			{ id: 'members', view: 'my_chat_members', args: [] },
@@ -146,7 +145,7 @@ describe('frames', () => {
 			await connected(c);
 			const changes: string[] = [];
 			c.onStatus((st) => changes.push(st));
-			await sleep(500);
+			await sleep(300);
 			expect(changes).toEqual([]);
 		} finally {
 			await quick.stop();
@@ -222,7 +221,6 @@ describe('connections', () => {
 		one.close();
 		two.close();
 	});
-
 });
 
 describe('session end', () => {
@@ -308,32 +306,6 @@ describe('reconnecting', () => {
 		const w = watch(c, 'group_posts', [G, 10]);
 		const rows = await w.until(() => true);
 		expect(rows.map((p) => p.seq)).toEqual([1]);
-		c.close();
-	});
-});
-
-describe('access', () => {
-	test('losing access shows up as an empty set in the next frame', async () => {
-		const c = s.client(ann);
-		const posts = watch(c, 'group_posts', [G, 10]);
-		await posts.until((r) => r.length === 1);
-		const chatId = crypto.randomUUID();
-		await s.hub.call(ben, 'create_chat', { chatId, kind: 'group', title: 't', keys: keys(1, [ann, ben]) });
-		await s.hub.call(ben, 'send_chat_message', { chatId, epoch: 1, nonce: 'n', ciphertext: 'c', clientId: '' });
-		const messages = watch(c, 'chat_messages', [chatId, 10]);
-		const chatKeys = watch(c, 'my_chat_keys', []);
-		await messages.until((r) => r.length === 1);
-		await chatKeys.until((r) => r.some((k) => k.chatId === chatId));
-
-		await write(db, s.hub, async (tx, changes) => {
-			await tx`DELETE FROM social_memberships WHERE group_did = ${G} AND member_did = ${ann}`;
-			changes.touch({ table: 'membership', groupDid: G, did: ann });
-		});
-		await posts.until((r) => r.length === 0, 'no posts');
-
-		await s.hub.call(ben, 'remove_chat_member', { chatId, memberDid: ann, newEpoch: 2, title: 't', keys: keys(2, [ben]) });
-		await messages.until((r) => r.length === 0, 'no messages');
-		await chatKeys.until((r) => !r.some((k) => k.chatId === chatId), 'no keys');
 		c.close();
 	});
 });

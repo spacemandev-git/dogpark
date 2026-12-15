@@ -52,9 +52,11 @@ describe('manifest per host', () => {
 describe('icons per community', () => {
   const sizes: [IconKind, number][] = [['any-192', 192], ['any-512', 512], ['maskable-512', 512], ['apple', 180], ['favicon', 48], ['badge', 96]];
 
-  test.each(sizes)('%s is a %d px PNG', async (kind, size) => {
-    const meta = await sharp(await iconPng(community(), kind)).metadata();
-    expect([meta.format, meta.width, meta.height]).toEqual(['png', size, size]);
+  test('each kind is a PNG of its size', async () => {
+    for (const [kind, size] of sizes) {
+      const meta = await sharp(await iconPng(community(), kind)).metadata();
+      expect({ kind, got: [meta.format, meta.width, meta.height] }).toEqual({ kind, got: ['png', size, size] });
+    }
   });
 
   test('two communities get different icons, and a new look a new one', async () => {

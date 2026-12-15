@@ -1,7 +1,6 @@
 /**
  * Who may read what in a group, written once as SQL the views and the routes compose into their
- * queries, with an awaitable form of each for code that checks one fact. These are the access
- * rules of `@dogpark/index` contract.ts:
+ * queries. These are the access rules of `@dogpark/index` contract.ts:
  *
  * - A **member** of a group has a `social_memberships` row for (group, person).
  * - A group is **readable** by a person who is a member, or by anyone when its `visibility` is
@@ -78,51 +77,4 @@ export function visibleToSql(db: Db, row: string, me: string): postgres.Fragment
 /** `me` is an admin of the event aliased `event`: one of its hosts, or holds `manageEvents` in its group. */
 export function isEventAdminSql(db: Db, event: string, me: string): postgres.Fragment {
 	return db`(${me}::text = ANY (${col(db, event, 'host_dids')}) OR ${hasPowerSql(db, col(db, event, 'group_did'), me, 'manageEvents')})`;
-}
-
-// ---- One fact at a time ------------------------------------------------------------------------
-
-async function holds(db: Db, predicate: postgres.Fragment): Promise<boolean> {
-	const [row] = await db<{ ok: boolean }[]>`SELECT ${predicate} AS ok`;
-	return row?.ok === true;
-}
-
-export function isMember(db: Db, groupDid: string, me: string): Promise<boolean> {
-	return holds(db, isMemberSql(db, groupDid, me));
-}
-
-export function canReadGroup(db: Db, groupDid: string, me: string): Promise<boolean> {
-	return holds(db, canReadGroupSql(db, groupDid, me));
-}
-
-export function hasPower(db: Db, groupDid: string, me: string, power: Power): Promise<boolean> {
-	return holds(db, hasPowerSql(db, groupDid, me, power));
-}
-
-/** Whether `me` may read (and write in) a channel. False for a channel the index does not hold. */
-export async function canReadChannel(db: Db, channelId: string, me: string): Promise<boolean> {
-	const [row] = await db<{ ok: boolean }[]>`SELECT ${canReadChannelSql(db, 'c', me)} AS ok FROM social_channels c WHERE c.id = ${channelId}`;
-	return row?.ok === true;
-}
-
-/** The role IDs `me` holds in a group, as their membership lists them. Empty for a non-member. */
-export async function rolesOf(db: Db, groupDid: string, me: string): Promise<string[]> {
-	const [row] = await db<{ roleIds: string[] }[]>`
-		SELECT role_ids FROM social_memberships WHERE group_did = ${groupDid} AND member_did = ${me}
-	`;
-	return row?.roleIds ?? [];
-}
-
-/**
- * Every power `me` holds in a group, from all their roles. Names not in `POWERS` are kept as they
- * are listed; check with `.has(power)`.
- */
-export async function powersOf(db: Db, groupDid: string, me: string): Promise<Set<string>> {
-	const rows = await db<{ power: string }[]>`
-		SELECT DISTINCT unnest(r.power_names) AS power
-		  FROM social_memberships m
-		  JOIN social_roles r ON r.group_did = m.group_did AND r.role_id = ANY (m.role_ids)
-		 WHERE m.group_did = ${groupDid} AND m.member_did = ${me}
-	`;
-	return new Set(rows.map((r) => r.power));
 }

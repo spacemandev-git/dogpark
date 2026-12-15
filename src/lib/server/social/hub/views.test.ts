@@ -1,14 +1,15 @@
 /**
- * The 28 views against a real Postgres: for each, what a member, a non-member, a moderator, an
- * invited or waiting person, a guest and an event host get, as the contract's rules say; hidden
- * rows; role-limited channels; paging that walks past hidden rows to the limit; argument checks;
- * and the narrowing of which changes re-run a view.
+ * The views against a real Postgres, by audience: what a member, a non-member, a moderator, an
+ * invited or waiting person, a guest, an event host and a person in another community's app get;
+ * hidden rows; role-limited channels; paging that walks past hidden rows to the limit; argument
+ * checks; and the narrowing of which changes re-run a view. Views that only hand a person their own
+ * rows are left to `differential.test.ts`, which checks every view for every person.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { VIEW_LIMIT_MAX, type ViewArgs, type ViewName } from '@dogpark/index';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
-import { BadArgs, VIEW_ARGS, userDids, viewArgs } from './args.ts';
+import { BadArgs, userDids, viewArgs } from './args.ts';
 import { affects, runUsers, runView } from './views.ts';
 
 let t: TestDb;
@@ -266,10 +267,6 @@ describe('channels', () => {
 		// A public group's channels are for its members too.
 		expect(await rows('channel_messages', ['ch-pub', 10], OUT)).toEqual([]);
 	});
-
-	test('my_channel_reads: my own markers', async () => {
-		expect(await rows('my_channel_reads', [], MEM)).toEqual([{ id: `ch-all#${MEM}`, memberDid: MEM, channelId: 'ch-all', lastReadSeq: 2 }]);
-	});
 });
 
 describe('events', () => {
@@ -297,11 +294,6 @@ describe('events', () => {
 		expect(await who(MEM, 'at:space/none')).toEqual([]);
 	});
 
-	test('my_rsvps and my_tickets are my own', async () => {
-		expect(pick(await rows('my_rsvps', [], GUEST), 'eventUri')).toEqual([E1, E2]);
-		expect(pick(await rows('my_tickets', [], GUEST), 'code')).toEqual(['qr-guest']);
-		expect(await rows('my_tickets', [], OUT)).toEqual([]);
-	});
 });
 
 describe('notifications', () => {
@@ -312,10 +304,6 @@ describe('notifications', () => {
 		expect(await rows('my_notifications', [10], OUT)).toHaveLength(1);
 		await t.sql`INSERT INTO social_notifications (recipient_did, kind) SELECT ${'did:plc:busy'}, 'x' FROM generate_series(1, 510)`;
 		expect(await rows('my_notifications', [100_000], 'did:plc:busy')).toHaveLength(VIEW_LIMIT_MAX);
-	});
-
-	test('my_notify_settings: my own', async () => {
-		expect(pick(await rows('my_notify_settings', [], MEM), 'target')).toEqual([PRIV]);
 	});
 });
 
@@ -352,7 +340,6 @@ describe('users', () => {
 
 describe('arguments', () => {
 	test('each view’s arguments are checked for count, kind and size before any query', () => {
-		expect(Object.keys(VIEW_ARGS)).toHaveLength(28);
 		const bad: [ViewName, unknown][] = [
 			['group_posts', [PRIV]],
 			['group_posts', [PRIV, '10']],

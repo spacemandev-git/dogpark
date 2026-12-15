@@ -13,7 +13,6 @@ import { Hono } from 'hono';
 import type postgres from 'postgres';
 import { ApiError, type AppEnv, type AuthMiddleware, type RequestIdentity } from '@dogpark/api';
 import { REALTIME_PATHS, connectRealtime, decodeWire, encodeWire, type ChatMessageRow, type NotificationRow, type RealtimeClient } from '@dogpark/index';
-import { compositeId } from '@dogpark/shared';
 import { recordingSink, withChanges, type Change, type ChangeCollector } from '../db/index.ts';
 import { createHub, type FanoutLimits, type HubIndex, type RunningHub } from './index.ts';
 import type { LensOf } from './fanout.ts';
@@ -25,7 +24,7 @@ export interface StandInIndex extends HubIndex {
 }
 
 /** Records what the hub hands the index. Stands in for `PgServiceIndex` until both are wired. */
-export function standInIndex(): StandInIndex {
+function standInIndex(): StandInIndex {
 	const refreshed: (readonly Change[])[] = [];
 	const notifications: NotificationRow[] = [];
 	const chatMessages: ChatMessageRow[] = [];
@@ -48,7 +47,7 @@ function onError(err: Error, c: { json: (body: unknown, status: number) => Respo
 }
 
 /** `requireViewer` as the API's: 401 without an identity, and every POST counted against a write limit. */
-export function testAuth(writesPerMinute = 10_000): AuthMiddleware {
+function testAuth(writesPerMinute = 10_000): AuthMiddleware {
 	const counts = new Map<string, number>();
 	const viewer: AuthMiddleware['requireViewer'] = async (c, next) => {
 		const identity = c.env?.identity ?? null;
@@ -187,7 +186,7 @@ export interface RawStream {
 }
 
 /** Reads a stream's frames off the socket as they arrive, one entry per SSE event. */
-export function rawStream(response: Response): RawStream {
+function rawStream(response: Response): RawStream {
 	const events: RawEvent[] = [];
 	const listeners = new Set<() => void>();
 	const reader = response.body!.getReader();
@@ -268,8 +267,4 @@ export async function addUser(db: postgres.Sql, hub: RunningHub | null, did: str
 		await tx`INSERT INTO social_user_private (did, onboarded) VALUES (${did}, true) ON CONFLICT DO NOTHING`;
 		changes.touch({ table: 'user', did }, { table: 'user_private', did });
 	});
-}
-
-export function id(...parts: (string | number)[]): string {
-	return compositeId(...parts.map(String));
 }
