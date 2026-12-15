@@ -166,12 +166,20 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 			).map(toRoleRow)
 		),
 
-	group_members: async (db, me, [groupDid]) =>
-		plain(
-			(
-				await db`SELECT ${select(db, 'membership')} FROM social_memberships WHERE group_did = ${groupDid} AND ${canReadGroupSql(db, groupDid, me)} ORDER BY member_did`
-			).map(toMembershipRow)
-		),
+	// The head of the member list, in its order (`0180_social_member_lists.sql` keeps rank and
+	// name, and an index walks them), so a run reads `limit` rows however large the group is.
+	group_members: async (db, me, [groupDid, limit]) => {
+		const n = viewLimit(limit);
+		const rows = await db`
+			SELECT ${select(db, 'membership', 'm')} FROM (
+				(SELECT * FROM social_memberships WHERE group_did = ${groupDid} AND rank < 9 ORDER BY rank, sort_name, member_did COLLATE "C" LIMIT ${n})
+				UNION
+				SELECT * FROM social_memberships WHERE group_did = ${groupDid} AND member_did = ${me}
+			) m
+			 WHERE ${canReadGroupSql(db, groupDid, me)}
+			 ORDER BY m.member_did`;
+		return plain(rows.map(toMembershipRow));
+	},
 
 	group_join_requests: async (db, me, [groupDid]) =>
 		plain(

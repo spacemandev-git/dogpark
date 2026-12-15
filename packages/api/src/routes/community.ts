@@ -4,12 +4,12 @@
  * group's settings record and are changed by those who run it (`manageGroup` there).
  */
 
-import { BUILTIN_ROLES, type CommunityGroupInfo, type CommunityGroupSettings, type GroupDeletionInfo, type Visibility } from '@dogpark/shared';
+import { BUILTIN_ROLES, COMMUNITY_GROUP_ADMINS, type CommunityGroupInfo, type CommunityGroupSettings, type GroupDeletionInfo, type Visibility } from '@dogpark/shared';
 import type { GroupRow } from '@dogpark/index';
 import { Hono } from 'hono';
 import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
 import { conflict, forbidden, notFound } from '../errors.ts';
-import { canReadGroup, isMember, jsonStrings, requireGroup, requirePower } from '../domain/access.ts';
+import { canReadGroup, isMember, requireGroup, requirePower } from '../domain/access.ts';
 import { requestCommunity } from '../domain/community.ts';
 import { settingsRecordOf } from '../domain/groups.ts';
 import { groupSummary, userSummary } from '../domain/views.ts';
@@ -69,7 +69,7 @@ export function communityRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> 
 
   // For those who run the community: every one of its groups, private ones too, with what the
   // group shows to anyone (name, picture, size, admins) and nothing from inside it.
-  app.get('/api/community/groups', auth.requireOnboarded, (c) => {
+  app.get('/api/community/groups', auth.requireOnboarded, async (c) => {
     const community = here(c);
     const home = homeOf(community.id);
     requirePower(index, home.did, c.var.viewer.did, 'manageGroup');
@@ -84,21 +84,20 @@ export function communityRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> 
       .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
       .filter((g) => !after || key(g) > after);
     const page = all.slice(0, limit);
-    const groups: CommunityGroupInfo[] = page.map((g) => ({
-      did: g.did,
-      handle: g.handle,
-      name: g.name,
-      avatarUrl: g.avatarUrl,
-      visibility: (g.visibility === 'public' ? 'public' : 'private') as Visibility,
-      listed: g.listed,
-      memberCount: g.memberCount,
-      createdAt: g.createdAt,
-      admins: index
-        .listMembers(g.did)
-        .filter((m) => jsonStrings(m.roles).includes(BUILTIN_ROLES.admin))
-        .map((m) => userSummary(index, m.memberDid)),
-      home: g.did === home.did,
-    }));
+    const groups: CommunityGroupInfo[] = await Promise.all(
+      page.map(async (g) => ({
+        did: g.did,
+        handle: g.handle,
+        name: g.name,
+        avatarUrl: g.avatarUrl,
+        visibility: (g.visibility === 'public' ? 'public' : 'private') as Visibility,
+        listed: g.listed,
+        memberCount: g.memberCount,
+        createdAt: g.createdAt,
+        admins: (await index.listRoleHolders(g.did, [BUILTIN_ROLES.admin], COMMUNITY_GROUP_ADMINS)).map((m) => userSummary(index, m.memberDid)),
+        home: g.did === home.did,
+      })),
+    );
     return c.json({ groups, next: all.length > limit ? key(page[page.length - 1]!) : null });
   });
 

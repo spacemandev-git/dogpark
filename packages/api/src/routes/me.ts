@@ -35,6 +35,8 @@ import { eventSummary, groupSummary, meResponse, parseKeyBackup, userSummary } f
 import { readJson, readQuery } from '../http/validate.ts';
 
 const B64U_RE = /^[A-Za-z0-9_-]+$/;
+/** People search reads past members the directory keeps out this many times before it answers short. */
+const SEARCH_ROUNDS = 5;
 
 /** An event without an end counts as on for this long after it starts, as `@dogpark/client`'s `upcoming` does. */
 const EVENT_ASSUMED_LENGTH_MS = 6 * 60 * 60 * 1000;
@@ -107,14 +109,13 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
   const { index, directory, now, communities } = deps;
 
   /**
-   * Who people search finds in a community's app: the members of its home group, who are its
+   * Whose members people search finds in a community's app: its home group's, who are its
    * members. A community still being made has no home group yet, so its groups' members stand in.
    */
-  const peopleOf = (communityId: string | null): Set<string> => {
-    if (!communityId) return new Set();
+  const peopleGroupsOf = (communityId: string | null): readonly string[] => {
+    if (!communityId) return [];
     const home = communities.byId(communityId)?.homeGroupDid;
-    const groups = home ? [home] : communities.groupsOf(communityId);
-    return new Set(groups.flatMap((g) => index.listMembers(g).map((m) => m.memberDid)));
+    return home ? [home] : communities.groupsOf(communityId);
   };
   const app = new Hono<AppEnv>();
 
@@ -193,35 +194,31 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     return c.json({ keyBackup: parseKeyBackup(index.getUserPrivate(c.var.viewer.did)?.keyBackup ?? '') });
   });
 
-  app.get('/api/users/search', auth.requireOnboarded, (c) => {
+  app.get('/api/users/search', auth.requireOnboarded, async (c) => {
     const query = readQuery(c);
     const q = query.string('q', { max: 100 }).replace(/^@/, '').toLowerCase();
     const limit = query.optInt('limit', { min: 1, max: 50 }) ?? 10;
     const groupDid = query.optDid('groupDid');
+    // Leaving a group's members out would show who they are, so only for a group the viewer may read.
+    const excluded = query.optDid('notMemberOf');
+    const excludedGroup = excluded ? index.getGroup(excluded) : undefined;
+    const notMemberOf = excludedGroup && canReadGroup(index, excludedGroup, c.var.viewer.did) ? excludedGroup.did : undefined;
     if (groupDid && !canReadGroup(index, requireGroup(index, groupDid), c.var.viewer.did)) {
       return c.json({ users: [] });
     }
-    const scored: { score: number; did: string }[] = [];
+    if (!q) return c.json({ users: [] });
     // Within a group the viewer can read, its members, whichever community it belongs to;
-    // otherwise the community's own members.
-    const pool = groupDid ? new Set(index.listMembers(groupDid).map((m) => m.memberDid)) : peopleOf(requestCommunity(c)?.id ?? null);
-    for (const did of pool) {
-      const user = index.getUser(did);
-      if (!user) continue;
+    // otherwise the community's own members. Matched and ranked by the index, a page at a time.
+    const pool = groupDid ? [groupDid] : peopleGroupsOf(requestCommunity(c)?.id ?? null);
+    const found: string[] = [];
+    const batch = limit + 10;
+    for (let offset = 0, round = 0; found.length < limit && round < SEARCH_ROUNDS; offset += batch, round++) {
+      const dids = await index.searchPeople(pool, { query: q, limit: batch, offset, ...(notMemberOf ? { notMemberOf } : {}) });
       // A member who keeps their profile private is not found; they still show where they take part.
-      if (!directory.findable(user.did)) continue;
-      const handle = user.handle.toLowerCase();
-      const name = user.displayName.toLowerCase();
-      let score = 0;
-      if (handle === q) score = 100;
-      else if (handle.startsWith(q)) score = 60;
-      else if (name.startsWith(q)) score = 50;
-      else if (name.split(/\s+/).some((word) => word.startsWith(q))) score = 40;
-      else if (handle.includes(q) || name.includes(q)) score = 20;
-      if (score > 0) scored.push({ score, did: user.did });
+      for (const did of dids) if (found.length < limit && directory.findable(did)) found.push(did);
+      if (dids.length < batch) break;
     }
-    scored.sort((a, b) => b.score - a.score || a.did.localeCompare(b.did));
-    return c.json({ users: scored.slice(0, limit).map((s) => userSummary(index, s.did)) });
+    return c.json({ users: found.map((did) => userSummary(index, did)) });
   });
 
   app.get('/api/users/:did/profile', auth.requireOnboarded, async (c) => {

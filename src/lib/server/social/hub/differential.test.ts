@@ -135,7 +135,33 @@ function model(s: State) {
 			return ok ? [gr] : [];
 		},
 		group_roles: (me, [g]) => (canReadGroup(g, me) ? s.role!.filter((r) => r.groupDid === g) : []),
-		group_members: (me, [g]) => (canReadGroup(g, me) ? s.membership!.filter((r) => r.groupDid === g) : []),
+		// The head of the member list (rank, then name, then DID; bots never listed) and my own row.
+		group_members: (me, [g, limit]) => {
+			if (!canReadGroup(g, me)) return [];
+			const rank = (m: Row) => {
+				const held = stringArray(m.roles).flatMap((id) => s.role!.filter((r) => r.groupDid === g && r.roleId === id));
+				if (held.some((r) => r.isBot)) return 9;
+				if (held.some((r) => r.roleId === 'admin' || stringArray(r.powers).includes('manageGroup'))) return 0;
+				if (held.some((r) => stringArray(r.powers).length > 0)) return 1;
+				return held.some((r) => !r.isDefault) ? 2 : 3;
+			};
+			const name = (did: string) => {
+				const u = s.user!.find((x) => x.did === did);
+				return u ? (u.displayName || u.handle).toLowerCase() : '';
+			};
+			const key = (m: Row): [number, string, string] => [rank(m), name(m.memberDid), m.memberDid];
+			const head = s.membership!
+				.filter((m) => m.groupDid === g && rank(m) < 9)
+				.sort((a, b) => {
+					const x = key(a);
+					const y = key(b);
+					for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1;
+					return 0;
+				})
+				.slice(0, want(limit));
+			const mine = membershipOf(g, me);
+			return mine && !head.includes(mine) ? [...head, mine] : head;
+		},
 		group_join_requests: (me, [g]) => (hasPower(g, me, 'manageMembers') ? s.join_request!.filter((r) => r.groupDid === g) : []),
 		group_invites: (me, [g]) => (hasPower(g, me, 'manageMembers') ? s.group_invite!.filter((r) => r.groupDid === g) : []),
 		home_posts: (me, [per]) => mine('membership', 'memberDid', me).flatMap((m) => newestPosts(m.groupDid, me, per)),
@@ -235,7 +261,8 @@ const SUBS: [ViewName, unknown[]][] = [
 	...G.flatMap((g) => [
 		['group_by_did', [g]],
 		['group_roles', [g]],
-		['group_members', [g]],
+		['group_members', [g, 1]],
+		['group_members', [g, 50]],
 		['group_join_requests', [g]],
 		['group_invites', [g]],
 		['group_posts', [g, 2]],

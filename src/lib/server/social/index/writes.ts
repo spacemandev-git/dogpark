@@ -98,8 +98,15 @@ export function createWrites({ now }: WriteContext) {
 		// ---- People and devices ----------------------------------------------------------------------
 
 		async putUser(tx: Tx, changes: ChangeCollector, row: UserRow): Promise<void> {
+			const [before] = await tx<{ displayName: string; handle: string }[]>`SELECT display_name, handle FROM social_users WHERE did = ${row.did} FOR UPDATE`;
 			await upsertRow(tx, 'user', row);
 			changes.touch({ table: 'user', did: row.did });
+			// A new name moves them in every member list they are in (the trigger in 0180 moved the
+			// rows), and those lists are live views of memberships.
+			if (before && before.displayName === row.displayName && before.handle === row.handle) return;
+			for (const m of await tx<{ groupDid: string }[]>`SELECT group_did FROM social_memberships WHERE member_did = ${row.did}`) {
+				changes.touch({ table: 'membership', groupDid: m.groupDid, did: row.did });
+			}
 		},
 
 		async putUserPrivate(tx: Tx, changes: ChangeCollector, row: UserPrivateRow): Promise<void> {

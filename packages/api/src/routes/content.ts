@@ -86,12 +86,9 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
    */
   const postFollowers = (groupDid: string): string[] =>
     index
-      .listMembers(groupDid)
-      .map((m) => m.memberDid)
-      .filter((did) => {
-        const setting = index.getNotifySetting(did, 'group', groupDid);
-        return setting !== undefined && readNotifySettings('group', setting.settings).posts !== 'off' && index.getUser(did) !== undefined;
-      });
+      .listNotifySettingsOn('group', groupDid)
+      .filter((setting) => readNotifySettings('group', setting.settings).posts !== 'off' && isMember(index, groupDid, setting.did) && index.getUser(setting.did) !== undefined)
+      .map((setting) => setting.did);
 
   /** Who a mention on a group's board may name: anyone signed in for a public group, members otherwise. */
   const boardReader = (group: GroupRow) => (did: string) =>

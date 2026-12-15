@@ -157,6 +157,16 @@ export interface Deps {
   limits: CommunityLimits;
   /** Milliseconds since the epoch. Injected so tests control time. */
   now: () => number;
+  /** Counts media bytes sent, for the operator's costs. Optional: without it nothing is counted. */
+  traffic?: MediaTraffic;
+}
+
+/**
+ * Told how many bytes of a media file one response sent (all of it, a range, or as far as a
+ * cancelled download got). Called once per response; must be cheap and must not throw.
+ */
+export interface MediaTraffic {
+  sent(row: { scopeKind: string; scopeId: string }, bytes: number): void;
 }
 
 /** Auth middleware, passed to each part so parts do not import one another. */
@@ -211,6 +221,11 @@ export interface Reconciler {
   stop(): void;
   /** Brings the index in line with the group host for one group: about, roles, members, spaces. */
   reconcileGroup(groupDid: string): Promise<void>;
-  /** Brings the index in line with one space's records. */
-  reconcileSpace(space: SpaceRef): Promise<void>;
+  /**
+   * Brings the index in line with one space's records. `rev` is the space's revision a notice
+   * named, kept as read once this finished; without it the revision is asked first.
+   */
+  reconcileSpace(space: SpaceRef, rev?: string): Promise<void>;
+  /** One sweep now, as the timer would run it, finished when it is. For tests and measurement. */
+  sweepOnce(): Promise<void>;
 }

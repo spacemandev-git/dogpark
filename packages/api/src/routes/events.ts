@@ -116,9 +116,8 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     return secrets.issueToken('ticket', { ...claims }, ttl);
   };
 
-  /** Going attendees other than `did`, for the capacity check. */
-  const goingOthers = (event: EventRow, did: string) =>
-    index.listRsvps(event.uri).filter((r) => r.status === 'going' && r.attendeeDid !== did).length;
+  /** Going attendees other than `did`, for the capacity check: the event's own count, less theirs. */
+  const goingOthers = (event: EventRow, did: string) => event.goingCount - (index.getRsvp(event.uri, did)?.status === 'going' ? 1 : 0);
 
   const requireRoom = (event: EventRow, did: string) => {
     if (event.capacity > 0 && goingOthers(event, did) >= event.capacity) throw conflict('This event is full.');

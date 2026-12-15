@@ -22,14 +22,14 @@ const AREA = { center: MISSION, radiusMeters: 5000, unit: 'km' as const };
 
 const EVENT = { name: 'Saturday pack walk', startsAt: '2026-06-06T17:00:00.000Z', timezone: 'America/Los_Angeles', showAttendees: true, shareable: true };
 
-/** Counts the index writes made while `run` runs. */
+/** Counts the index writes made while `run` runs, but for the revisions the reconciler keeps for itself. */
 async function writesDuring(h: Harness, run: () => Promise<void>): Promise<string[]> {
   const made: string[] = [];
   const index = h.index as unknown as Record<string, unknown>;
   const restore: [string, unknown][] = [];
   for (const name of Object.keys(index)) {
     const original = index[name];
-    if (typeof original !== 'function' || !/^(put|delete|set|notify|checkIn|undo)/.test(name)) continue;
+    if (typeof original !== 'function' || !/^(put|delete|set|notify|checkIn|undo)/.test(name) || name.endsWith('SyncMarks')) continue;
     restore.push([name, original]);
     index[name] = (...args: unknown[]) => {
       made.push(name);
@@ -434,5 +434,54 @@ describe('a route writing while a pass reads', () => {
     expect(sent.filter((name) => name === 'putRole')).toHaveLength(1);
     expect(h.index.getRole(groupDid, roleId)).toMatchObject({ color: 'mint', emoji: '👋' });
     expect(reads()).toBe(2);
+  });
+});
+
+describe('the sweep', () => {
+  /** The gateway, counting the reads a sweep makes and the revisions it asks. */
+  function counting(h: Harness) {
+    const calls = { readGroup: 0, readSpace: 0, spaceRevision: 0 };
+    const spacesRead = new Set<string>();
+    const gateway = Object.create(h.gateway) as Gateway;
+    gateway.readGroup = (did) => (calls.readGroup++, h.gateway.readGroup(did));
+    gateway.readSpace = (space) => (calls.readSpace++, spacesRead.add(space.type), h.gateway.readSpace(space));
+    gateway.spaceRevision = (space, since) => (calls.spaceRevision++, h.gateway.spaceRevision(space, since));
+    const reset = () => (Object.assign(calls, { readGroup: 0, readSpace: 0, spaceRevision: 0 }), spacesRead.clear());
+    return { gateway, calls, spacesRead, reset };
+  }
+
+  test('reads only what moved: nothing when nothing did, a write whose notice was lost, and so after a restart too; a full read daily', async () => {
+    const { h, member, groupDid } = await setup();
+    const { gateway, calls, spacesRead, reset } = counting(h);
+    const first = createReconciler({ ...h.deps, gateway });
+    await first.sweepOnce();
+    expect(calls.readGroup).toBeGreaterThan(0);
+
+    reset();
+    await first.sweepOnce();
+    expect(calls).toMatchObject({ readGroup: 0, readSpace: 0 });
+    expect(calls.spaceRevision).toBeGreaterThan(0);
+
+    // Another app posts, and no notice arrives: the next sweep reads the board, and nothing else.
+    const record = { $type: NSID.post, text: 'Nobody told the app', createdAt: new Date(h.clock.now).toISOString() };
+    const written = await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record });
+    reset();
+    await first.sweepOnce();
+    expect(await h.index.getPost(written.uri)).toBeDefined();
+    expect(calls.readGroup).toBe(0);
+    // (Twice: a pass that made a row runs once more, `Pass.created`.)
+    expect([...spacesRead]).toEqual([NSID.boardSpace]);
+
+    // A new process starts from the revisions the index kept.
+    const restarted = createReconciler({ ...h.deps, gateway });
+    reset();
+    await restarted.sweepOnce();
+    expect(calls).toMatchObject({ readGroup: 0, readSpace: 0 });
+
+    // A day on, every group is read in full whatever its revisions say.
+    h.clock.now += 24 * 60 * 60_000;
+    reset();
+    await restarted.sweepOnce();
+    expect(calls.readGroup).toBeGreaterThan(0);
   });
 });

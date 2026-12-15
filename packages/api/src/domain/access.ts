@@ -135,10 +135,17 @@ export function assignableRoles(index: ServiceIndexReads, groupDid: string, did:
   return out;
 }
 
-/** DIDs of members holding a power, for notifications. */
-export function holdersOf(index: ServiceIndexReads, groupDid: string, power: Power): string[] {
-  return index
-    .listMembers(groupDid)
-    .map((m) => m.memberDid)
-    .filter((did) => hasPowerIn(index, groupDid, did, power));
+/** Most holders of one power `holdersOf` names: those told of a join request, say. */
+export const HOLDERS_MAX = 500;
+
+/**
+ * DIDs of members holding a power, for notifications: found through the roles that carry it (a
+ * handful), never by walking the members. At most `HOLDERS_MAX`, those who run the group first.
+ */
+export async function holdersOf(index: ServiceIndexReads, groupDid: string, power: Power): Promise<string[]> {
+  const roleIds = index
+    .listRoles(groupDid)
+    .filter((role) => !role.isBot && (jsonStrings(role.powers).includes(power) || permissionsToPowers(jsonStrings(role.permissions)).includes(power)))
+    .map((role) => role.roleId);
+  return (await index.listRoleHolders(groupDid, roleIds, HOLDERS_MAX)).map((m) => m.memberDid);
 }

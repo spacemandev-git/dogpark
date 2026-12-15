@@ -6,7 +6,8 @@
  * same rules). Lists come back in the same order as there.
  */
 
-import { compositeId, notifyLevelFor, notifySettingId, parsePoll, RSVP_STATUSES } from '@dogpark/shared';
+import { BUILTIN_ROLES, compositeId, notifyLevelFor, notifySettingId, parsePoll, RSVP_STATUSES } from '@dogpark/shared';
+import { viewLimit } from '@dogpark/index';
 import type {
   ChannelMessageRow,
   GroupDeletionRow,
@@ -29,6 +30,7 @@ import type {
   RsvpInput,
   RsvpRow,
   ServiceIndex,
+  SyncMarkRow,
   TicketRow,
   UserPrivateRow,
   UserRow,
@@ -111,7 +113,47 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
   const notifySettings = new Map<string, NotifySettingRow>();
   const notificationListeners = new Set<(row: NotificationRow) => void>();
   const chatListeners = new Set<(row: ChatMessageRow) => void>();
+  const syncMarks = new Map<string, SyncMarkRow>();
   let nextNotificationId = 1n;
+
+  // ----- Member lists: the order and names `0180_social_member_lists.sql` keeps in Postgres ------
+
+  const strings = (json: string): string[] => {
+    try {
+      const value = JSON.parse(json || '[]') as unknown;
+      return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+  /** 0 runs the group, 1 holds another power, 2 another role that is not the default, 3 the rest, 9 a bot. */
+  const rankOf = (m: MembershipRow): number => {
+    const held = strings(m.roles)
+      .map((id) => roles.get(compositeId(m.groupDid, id)))
+      .filter((r): r is RoleRow => r !== undefined);
+    if (held.some((r) => r.isBot)) return 9;
+    const powers = (r: RoleRow) => strings(r.powers);
+    if (held.some((r) => r.roleId === BUILTIN_ROLES.admin || powers(r).includes('manageGroup'))) return 0;
+    if (held.some((r) => powers(r).length > 0)) return 1;
+    if (held.some((r) => !r.isDefault)) return 2;
+    return 3;
+  };
+  const sortNameOf = (did: string) => {
+    const u = users.get(did);
+    return u ? (u.displayName || u.handle).toLowerCase() : '';
+  };
+  const searchTextOf = (did: string) => {
+    const u = users.get(did);
+    return u ? `${u.displayName.toLowerCase()} ${u.handle.toLowerCase()}` : '';
+  };
+  const listKey = (m: MembershipRow): [number, string, string] => [rankOf(m), sortNameOf(m.memberDid), m.memberDid];
+  const listOrder = (a: MembershipRow, b: MembershipRow): number => {
+    const x = listKey(a);
+    const y = listKey(b);
+    for (let i = 0; i < 3; i++) if (x[i]! !== y[i]!) return x[i]! < y[i]! ? -1 : 1;
+    return 0;
+  };
+  const listed = (groupDid: string) => [...memberships.values()].filter((m) => m.groupDid === groupDid && rankOf(m) < 9).sort(listOrder);
 
   const recount = (groupDid: string) => {
     const group = groups.get(groupDid);
@@ -237,6 +279,50 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       const row = notifySettings.get(notifySettingId(did, scope, target));
       return row ? copy(row) : undefined;
     },
+    listNotifySettingsOn: (scope, target) =>
+      [...notifySettings.values()].filter((r) => r.scope === scope && r.target === target).sort(by((r) => r.did)).map(copy),
+
+    async pageMembers(groupDid, { query, after, limit }) {
+      const n = Math.max(1, viewLimit(limit));
+      let rows = listed(groupDid);
+      if (after) {
+        const anchor = memberships.get(compositeId(groupDid, after));
+        if (!anchor || rankOf(anchor) === 9) return null;
+        rows = rows.filter((m) => listOrder(m, anchor) > 0);
+      }
+      const q = (query ?? '').trim().toLowerCase();
+      if (q) rows = rows.filter((m) => searchTextOf(m.memberDid).includes(q));
+      const members = rows.slice(0, n).map(copy);
+      return { members, next: rows.length > n ? members[members.length - 1]!.memberDid : null };
+    },
+    async listRoleHolders(groupDid, roleIds, limit) {
+      return [...memberships.values()]
+        .filter((m) => m.groupDid === groupDid && strings(m.roles).some((id) => roleIds.includes(id)))
+        .sort(listOrder)
+        .slice(0, Math.max(0, Math.floor(limit)))
+        .map(copy);
+    },
+    async searchPeople(groupDids, { query, limit, offset = 0, notMemberOf }) {
+      const q = query.trim().toLowerCase();
+      if (!q || groupDids.length === 0 || limit <= 0) return [];
+      const pool = new Set<string>();
+      for (const m of memberships.values()) {
+        if (groupDids.includes(m.groupDid) && rankOf(m) < 9 && searchTextOf(m.memberDid).includes(q)) pool.add(m.memberDid);
+      }
+      const scored: { did: string; score: number }[] = [];
+      for (const did of pool) {
+        const user = users.get(did);
+        if (!user) continue;
+        if (notMemberOf && memberships.has(compositeId(notMemberOf, did))) continue;
+        const handle = user.handle.toLowerCase();
+        const name = user.displayName.toLowerCase();
+        const score = handle === q ? 100 : handle.startsWith(q) ? 60 : name.startsWith(q) ? 50 : ` ${name}`.includes(` ${q}`) ? 40 : 20;
+        scored.push({ did, score });
+      }
+      scored.sort((a, b) => b.score - a.score || (a.did < b.did ? -1 : a.did > b.did ? 1 : 0));
+      return scored.slice(Math.max(0, offset), Math.max(0, offset) + limit).map((s) => s.did);
+    },
+    listSyncMarks: async () => [...syncMarks.values()].sort(by((r) => r.key)).map(copy),
     listChatMembers: (chatId) => [...chatMembers.values()].filter((m) => m.chatId === chatId).sort(by((m) => m.joinedAt, (m) => m.memberDid)).map(copy),
     getPost: async (uri) => (posts.has(uri) ? copy(posts.get(uri)!) : undefined),
     getComment: async (uri) => (comments.has(uri) ? copy(comments.get(uri)!) : undefined),
@@ -502,6 +588,12 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       const id = notifySettingId(did, scope, target);
       if (!settings) notifySettings.delete(id);
       else notifySettings.set(id, { id, did, scope, target, settings, updatedAt: at });
+    },
+    async putSyncMarks(rows) {
+      for (const row of rows) syncMarks.set(row.key, copy(row));
+    },
+    async deleteSyncMarks(groupDid) {
+      for (const [key, row] of syncMarks) if (row.groupDid === groupDid) syncMarks.delete(key);
     },
 
     onNotification(listener) {

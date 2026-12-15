@@ -36,6 +36,7 @@ export {
   type Logger,
   type MediaScope,
   type MediaService,
+  type MediaTraffic,
   type PushService,
   type Reconciler,
   type RoutesPart,
@@ -51,6 +52,7 @@ export { parseSiteKey, siteDidDocument, siteDidFor } from './atproto/admission.t
 export { createLiveGateway, type LiveGatewayOptions } from './atproto/live/index.ts';
 export type { FetchHandler, PersonSession, PersonSessions } from './atproto/people.ts';
 export { createMemoryGateway, type MemoryGateway } from './atproto/memory/index.ts';
+export { createHomeGroupHost, homeGroupAddress, type HomeGroupHostDeps } from './atproto/home-groups.ts';
 export { createMediaService, mediaRoutes, type MediaOptions } from './media/index.ts';
 export {
   createPushService,

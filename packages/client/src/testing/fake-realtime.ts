@@ -11,7 +11,7 @@
  */
 
 import { dmChatId } from '@dogpark/crypto';
-import { LIMITS } from '@dogpark/shared';
+import { BUILTIN_ROLES, LIMITS } from '@dogpark/shared';
 import type {
   ChannelMessageRow,
   ChannelReadRow,
@@ -118,6 +118,40 @@ function myPowers(t: FakeTables, groupDid: string, me: string): Set<string> {
   return out;
 }
 
+/**
+ * Where a member falls in a member list (the order `0180_social_member_lists.sql` keeps): 0 runs the
+ * group, 1 holds another power, 2 another role that is not the default, 3 the rest, 9 a bot.
+ */
+function memberRank(t: FakeTables, m: MembershipRow): number {
+  const held = parseRoles(m.roles)
+    .map((id) => t.role.find((r) => r.groupDid === m.groupDid && r.roleId === id))
+    .filter((r): r is RoleRow => r !== undefined);
+  if (held.some((r) => r.isBot)) return 9;
+  if (held.some((r) => r.roleId === BUILTIN_ROLES.admin || parseRoles(r.powers).includes('manageGroup'))) return 0;
+  if (held.some((r) => parseRoles(r.powers).length > 0)) return 1;
+  return held.some((r) => !r.isDefault) ? 2 : 3;
+}
+
+/** The first `limit` members in member-list order, and mine. */
+function memberListHead(t: FakeTables, groupDid: string, me: string, limit: number): MembershipRow[] {
+  const nameOf = (did: string) => {
+    const u = t.user.find((x) => x.did === did);
+    return u ? (u.displayName || u.handle).toLowerCase() : '';
+  };
+  const key = (m: MembershipRow): [number, string, string] => [memberRank(t, m), nameOf(m.memberDid), m.memberDid];
+  const ranked = t.membership
+    .filter((m) => m.groupDid === groupDid && memberRank(t, m) < 9)
+    .sort((a, b) => {
+      const x = key(a);
+      const y = key(b);
+      for (let i = 0; i < 3; i++) if (x[i]! !== y[i]!) return x[i]! < y[i]! ? -1 : 1;
+      return 0;
+    })
+    .slice(0, viewLimit(limit));
+  const mine = t.membership.find((m) => m.groupDid === groupDid && m.memberDid === me);
+  return mine && !ranked.includes(mine) ? [...ranked, mine] : ranked;
+}
+
 function visibleContent<R extends { hidden: boolean; authorDid: string; groupDid: string }>(t: FakeTables, rows: R[], me: string): R[] {
   return rows.filter((r) => !r.hidden || r.authorDid === me || myPowers(t, r.groupDid, me).has('moderate'));
 }
@@ -178,7 +212,7 @@ export class FakeServer {
             t.joinRequest.some((r) => r.groupDid === did && r.memberDid === me)),
       ),
     group_roles: (t, me, [did]) => (readable(t, did, me) ? t.role.filter((r) => r.groupDid === did) : []),
-    group_members: (t, me, [did]) => (readable(t, did, me) ? t.membership.filter((m) => m.groupDid === did) : []),
+    group_members: (t, me, [did, limit]) => (readable(t, did, me) ? memberListHead(t, did, me, limit) : []),
     group_join_requests: (t, me, [did]) => (myPowers(t, did, me).has('manageMembers') ? t.joinRequest.filter((r) => r.groupDid === did) : []),
     group_invites: (t, me, [did]) => (myPowers(t, did, me).has('manageMembers') ? t.invite.filter((r) => r.groupDid === did) : []),
     // Paged views walk back from the newest until they have `limit` rows the viewer may see, so

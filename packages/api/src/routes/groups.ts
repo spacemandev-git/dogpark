@@ -18,6 +18,7 @@ import {
   roleIdFromName,
   VISIBILITIES,
   type FlairRecord,
+  type GroupMemberInfo,
   type GroupPreview,
   type MediaRef,
   type Power,
@@ -30,6 +31,7 @@ import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
 import { ApiError, conflict, forbidden, invalid, notFound } from '../errors.ts';
 import {
   assignableRoles,
+  canReadGroup,
   holdersOf,
   isAdmin,
   isMember,
@@ -48,9 +50,11 @@ import { isHomeGroup, listedGroups, requestCommunity, requireRoom } from '../dom
 import { readJson, readQuery, type Fields } from '../http/validate.ts';
 
 const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** The largest page of a member list one request reads. */
+export const MEMBER_PAGE_MAX = 100;
 /**
- * Groups one person may start in a day, across every community. Not a plan limit (a paid plan
- * has none on groups): it stops someone filling the group host with groups by script.
+ * Groups one person may start in a day, across every community. A community's groups have no limit;
+ * this stops someone filling the group host with them by script.
  */
 export const GROUPS_PER_DAY = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -294,6 +298,26 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     return c.json({ group: summary(index.getGroup(state.did)!) });
   });
 
+  // A page of the member list. Someone who cannot read the group gets an empty one, as the live
+  // view answers them, so a hidden group's members cannot be found by name here either.
+  app.get('/api/groups/:did/members', auth.requireOnboarded, async (c) => {
+    const group = groupParam(c.req.param('did'));
+    const query = readQuery(c);
+    const q = (query.optString('q', { max: 100 }) ?? '').replace(/^@/, '');
+    const after = query.optDid('after');
+    const limit = query.optInt('limit', { min: 1, max: MEMBER_PAGE_MAX }) ?? 50;
+    if (!canReadGroup(index, group, c.var.viewer.did)) return c.json({ members: [], next: null });
+    const page = await index.pageMembers(group.did, { query: q, limit, ...(after ? { after } : {}) });
+    if (!page) throw conflict('That member has left the group. Continue after the one before them.');
+    const members: GroupMemberInfo[] = page.members.map((m) => ({
+      user: userSummary(index, m.memberDid),
+      roles: jsonStrings(m.roles),
+      joinedAt: m.joinedAt,
+      confirmed: m.confirmed,
+    }));
+    return c.json({ members, next: page.next });
+  });
+
   app.get('/api/groups/:did', auth.requireOnboarded, (c) => {
     // A link to a group is written with its handle, and search only finds listed groups, so this
     // one route takes either. Who may see the group is decided below, the same for both.
@@ -459,7 +483,7 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     } else {
       await index.putJoinRequest({ groupDid: group.did, memberDid: actor, message, createdAt: now() });
       await notify(
-        holdersOf(index, group.did, 'manageMembers').map((recipientDid) => ({
+        (await holdersOf(index, group.did, 'manageMembers')).map((recipientDid) => ({
           recipientDid,
           kind: 'joinRequest',
           actorDid: actor,
@@ -689,9 +713,9 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     });
     await index.deleteRole(group.did, roleId);
     // The group host drops the role from its holders; mirror that so powers stop at once.
-    for (const membership of index.listMembers(group.did)) {
+    for (const membership of await index.listRoleHolders(group.did, [roleId], Number.MAX_SAFE_INTEGER)) {
       const roles = jsonStrings(membership.roles);
-      if (roles.includes(roleId)) await index.putMembership({ ...membership, roles: JSON.stringify(roles.filter((r) => r !== roleId)) });
+      await index.putMembership({ ...membership, roles: JSON.stringify(roles.filter((r) => r !== roleId)) });
     }
     for (const channel of index.listChannels(group.did)) {
       const readRoles = jsonStrings(channel.readRoles);

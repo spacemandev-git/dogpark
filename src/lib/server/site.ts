@@ -9,7 +9,7 @@
 import { createCommunities, type CommunityService } from '@dogpark/communities';
 import { clientModeFor } from './atproto/metadata.ts';
 import { resolveSite, type Resolved } from './communities.ts';
-import { defaultPlan, platformHost, platformUrl } from './config.ts';
+import { platformHost, platformUrl, selfHosted } from './config.ts';
 import { sql } from './db/index.ts';
 
 let loaded: CommunityService | undefined;
@@ -21,7 +21,7 @@ export function communitiesReady(): Promise<CommunityService> {
 		db: sql,
 		platformHost,
 		platformOrigin: platformUrl.origin,
-		defaultPlan,
+		selfHosted,
 		log: (line, fields) => console.info(line, fields ?? '')
 	}).then(
 		(service) => (loaded = service),

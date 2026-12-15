@@ -63,7 +63,7 @@ export const SHAPES: { readonly [K in CachedName]: Shape<K> } = {
 	ticket: { key: ['eventUri', 'attendeeDid'], indexes: [['eventUri'], ['attendeeDid']] },
 	media: { key: ['id'], indexes: [['scopeKind', 'scopeId']] },
 	chat_member: { key: ['chatId', 'memberDid'], indexes: [['chatId'], ['memberDid']] },
-	notify_setting: { key: ['did', 'scope', 'target'], indexes: [['did']] }
+	notify_setting: { key: ['did', 'scope', 'target'], indexes: [['did'], ['scope', 'target']] }
 };
 
 /** Joins key parts. No DID, URI or ID contains it. */

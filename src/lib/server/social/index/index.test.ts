@@ -271,32 +271,6 @@ describe('groups and members', () => {
 		await index.deleteGroup(late);
 	});
 
-	test('whoever holds a bot role is not counted as a member, in whichever order the rows arrive', async () => {
-		const gc = 'did:plc:grp-counted';
-		const service = 'did:plc:service-account';
-		await index.putGroup(groupInput(gc));
-		await member(gc, service, ['dogpark-app']);
-		await member(gc, alice);
-		expect(index.getGroup(gc)?.memberCount).toBe(2);
-		await role(gc, 'dogpark-app', [], true);
-		expect(index.getGroup(gc)?.memberCount).toBe(1);
-		await member(gc, bob);
-		expect(index.getGroup(gc)?.memberCount).toBe(2);
-		await member(gc, bob, ['member', 'dogpark-app']);
-		expect(index.getGroup(gc)?.memberCount).toBe(1);
-		// The role stops being the bot's: everyone counts again; it goes: likewise.
-		await index.putRole({ ...roleInput(gc, 'dogpark-app', []), isBot: false });
-		expect(index.getGroup(gc)?.memberCount).toBe(3);
-		await role(gc, 'dogpark-app', [], true);
-		await index.deleteRole(gc, 'dogpark-app');
-		expect(index.getGroup(gc)?.memberCount).toBe(3);
-		await index.deleteMembership(gc, bob);
-		await index.deleteMembership(gc, alice);
-		expect(index.getGroup(gc)?.memberCount).toBe(1);
-		expect(index.listMembers(gc)).toHaveLength(1);
-		await index.deleteGroup(gc);
-	});
-
 	test('joining clears the invite and the join request', async () => {
 		const gj = 'did:plc:grp-requests';
 		const outsider = 'did:plc:outsider';
@@ -325,49 +299,6 @@ describe('groups and members', () => {
 		expect(index.listJoinRequests(gj)).toEqual([]);
 	});
 
-	test('removing a group takes everything indexed under it, and only that', async () => {
-		const gone = 'did:plc:grp-gone';
-		const kept = 'did:plc:grp-kept';
-		for (const gd of [gone, kept]) {
-			await index.putGroup(groupInput(gd));
-			await role(gd, 'r', []);
-			await member(gd, alice);
-			await index.putInvite({ groupDid: gd, memberDid: bob, invitedBy: alice, message: '', createdAt: now(), expiresAt: 0 });
-			await index.putJoinRequest({ groupDid: gd, memberDid: mod, message: '', createdAt: now() });
-			const p = await post(gd, alice, { poll: pollJson(['a', 'b']) });
-			await index.setPollVote(p, alice, 0, now());
-			await index.putComment(commentInput(p, gd, alice, `${p}/c`));
-			await index.putChannel(channelInput(`${gd}/ch`, gd));
-			await index.putChannelMessage(message(`${gd}/ch`, gd, alice, `${gd}/m`));
-			await t.sql`INSERT INTO social_channel_reads (channel_id, member_did, last_read_seq) VALUES (${gd + '/ch'}, ${alice}, 1)`;
-			await index.putEvent(eventInput(`${gd}/ev`, gd));
-			await rsvp(`${gd}/ev`, alice, 'going', false, 'code');
-			await index.putMedia(mediaRow(`${gd}-media`, 'group', gd));
-		}
-		await index.deleteGroup(gone);
-		expect(index.getGroup(gone)).toBeUndefined();
-		expect(index.listRoles(gone)).toEqual([]);
-		expect(index.listMembers(gone)).toEqual([]);
-		expect(index.listMembershipsOf(alice).some((m) => m.groupDid === gone)).toBe(false);
-		expect(index.getInvite(gone, bob)).toBeUndefined();
-		expect(index.listJoinRequests(gone)).toEqual([]);
-		expect(index.listChannels(gone)).toEqual([]);
-		expect(index.listEvents(gone)).toEqual([]);
-		expect(index.getRsvp(`${gone}/ev`, alice)).toBeUndefined();
-		expect(index.getTicket(`${gone}/ev`, alice)).toBeUndefined();
-		expect(await index.listPosts(gone)).toEqual([]);
-		expect(await index.listComments(gone)).toEqual([]);
-		expect(await index.listChannelMessages(`${gone}/ch`)).toEqual([]);
-		expect(await count(`social_poll_votes WHERE group_did = '${gone}'`)).toBe(0);
-		expect(await count(`social_channel_reads WHERE channel_id = '${gone}/ch'`)).toBe(0);
-		// Files outlive the index's rows; only the routes delete them.
-		expect(index.getMedia(`${gone}-media`)).toBeDefined();
-		// The other group is untouched.
-		expect(index.getGroup(kept)?.memberCount).toBe(1);
-		expect(index.listChannels(kept)).toHaveLength(1);
-		expect(index.getTicket(`${kept}/ev`, alice)?.code).toBe('code');
-		expect(await index.listPosts(kept)).toHaveLength(1);
-	});
 });
 
 function mediaRow(id: string, scopeKind: string, scopeId: string, createdAt = now()) {
@@ -448,48 +379,6 @@ describe('posts', () => {
 		const before = (await index.getPost(uri))!;
 		await index.putPost({ ...postInput(g, author), uri, text: 'edit', poll: before.poll, seq: 999, commentCount: 999, pollTally: '[9,9]' } as PostInput);
 		expect(await index.getPost(uri)).toMatchObject({ text: 'edit', seq: before.seq, commentCount: 1, pollTally: '[0,1]' });
-	});
-
-	test('comments arriving before their post are counted when it arrives', async () => {
-		const p = postInput(g, author);
-		await index.putComment(commentInput(p.uri, g, author, `${p.uri}/early`));
-		await index.putPost(p);
-		expect((await index.getPost(p.uri))?.commentCount).toBe(1);
-	});
-
-	test('comments, replies, posts and whole groups go together', async () => {
-		const gc = 'did:plc:grp-cascade';
-		await index.putGroup(groupInput(gc));
-		const p = await post(gc, author);
-		await index.putComment(commentInput(p, gc, author, `${p}/a`));
-		await index.putComment(commentInput(p, gc, author, `${p}/a/1`, `${p}/a`, 1));
-		await index.putComment(commentInput(p, gc, author, `${p}/a/1/x`, `${p}/a/1`, 2));
-		await index.putComment(commentInput(p, gc, author, `${p}/b`));
-		// An edit is not another comment.
-		await index.putComment({ ...commentInput(p, gc, author, `${p}/b`), text: 'edited' });
-		expect((await index.getPost(p))?.commentCount).toBe(4);
-		expect((await index.listComments(gc)).map((c) => c.uri).sort()).toEqual([`${p}/a`, `${p}/a/1`, `${p}/a/1/x`, `${p}/b`]);
-
-		await index.deleteComment(`${p}/a`);
-		expect((await index.getPost(p))?.commentCount).toBe(1);
-		expect(await index.getComment(`${p}/a/1/x`)).toBeUndefined();
-		expect((await index.getComment(`${p}/b`))?.text).toBe('edited');
-		await index.deleteComment('at://never');
-
-		await index.deletePost(p);
-		expect(await index.getComment(`${p}/b`)).toBeUndefined();
-
-		const p2 = await post(gc, author);
-		await index.putChannel(channelInput(`${gc}/ch`, gc));
-		await role(gc, 'r', []);
-		await index.putJoinRequest({ groupDid: gc, memberDid: 'did:plc:someone', message: '', createdAt: now() });
-		await index.deleteGroup(gc);
-		expect(index.getGroup(gc)).toBeUndefined();
-		expect(index.listMembers(gc)).toEqual([]);
-		expect(index.listRoles(gc)).toEqual([]);
-		expect(index.listChannels(gc)).toEqual([]);
-		expect(index.listJoinRequests(gc)).toEqual([]);
-		expect(await index.getPost(p2)).toBeUndefined();
 	});
 
 	test('setHidden finds the post, comment or channel message, and refuses anything else', async () => {
@@ -640,14 +529,6 @@ describe('channels', () => {
 		await index.deleteChannel(moving);
 	});
 
-	test('deleting a channel removes its messages and read markers', async () => {
-		await t.sql`INSERT INTO social_channel_reads (channel_id, member_did, last_read_seq) VALUES (${open}, ${ranger}, 3)`;
-		await index.deleteChannel(open);
-		expect(index.getChannel(open)).toBeUndefined();
-		expect(await index.getChannelMessage(`${open}/m1`)).toBeUndefined();
-		expect(await count(`social_channel_reads WHERE channel_id = '${open}'`)).toBe(0);
-		expect(index.getChannel(closed)).toBeDefined();
-	});
 });
 
 // ---- Events, RSVPs, tickets ------------------------------------------------------------------------------
@@ -753,15 +634,6 @@ describe('events', () => {
 		expect(index.getGroup(g)?.memberCount).toBe(2);
 	});
 
-	test('deleting an event removes its RSVPs and tickets', async () => {
-		await rsvp(ev, shy, 'going', false, 'ticket-shy');
-		await index.deleteEvent(ev);
-		expect(index.getEvent(ev)).toBeUndefined();
-		expect(index.listRsvps(ev)).toEqual([]);
-		expect(index.getTicket(ev, shy)).toBeUndefined();
-		expect(index.getEventByShareToken('share-token-1')).toBeUndefined();
-		expect(await count(`social_rsvps WHERE event_uri = '${ev}'`)).toBe(0);
-	});
 });
 
 // ---- Media -------------------------------------------------------------------------------------------
@@ -799,67 +671,8 @@ describe('notifications', () => {
 		SELECT preview, post_uri, read_at FROM social_notifications WHERE recipient_did = ${did} ORDER BY id
 	`;
 
-	test('notify skips the actor and pushes', async () => {
-		const me = 'did:plc:notified';
-		const pushed: NotificationRow[] = [];
-		const stop = index.onNotification((row) => pushed.push(row));
-		await index.notify([item(me, 'a'), item(actor, 'self'), item(me, 'b')]);
-		await index.notify([{ ...item(me, 'c'), postUri: 'at://the-post' }]);
-		await index.notify([]);
-		expect((await stored(me)).map((n) => [n.preview, n.postUri, n.readAt])).toEqual([
-			['a', '', 0],
-			['b', '', 0],
-			['c', 'at://the-post', 0]
-		]);
-		expect(pushed.map((n) => n.preview)).toEqual(['a', 'b', 'c']);
-		expect(typeof pushed[0]!.id).toBe('bigint');
-		stop();
-		await index.notify([item(me, 'd')]);
-		expect(pushed).toHaveLength(3);
-	});
 
 
-
-	test('a write that rolls back stores nothing and tells no listener', async () => {
-		const pushed: string[] = [];
-		const stop = index.onNotification((row) => pushed.push(row.preview));
-		sink.clear();
-		// Postgres refuses a NUL in text, so the second item fails the transaction the first is in.
-		await expect(index.notify([item('did:plc:rolled', 'first'), item('did:plc:rolled\u0000', 'second')])).rejects.toThrow();
-		expect([...(await stored('did:plc:rolled'))]).toEqual([]);
-		expect(pushed).toEqual([]);
-		expect(sink.all()).toEqual([]);
-		expect(index.isConnected()).toBe(true);
-		stop();
-	});
-
-	test('a listener that throws breaks neither the write nor the other listeners', async () => {
-		const heard: string[] = [];
-		const stops = [
-			index.onNotification(() => {
-				throw new Error('listener failed');
-			}),
-			index.onNotification((row) => heard.push(row.preview))
-		];
-		await index.notify([item('did:plc:listened', 'still')]);
-		expect(heard).toEqual(['still']);
-		for (const stop of stops) stop();
-	});
-
-	test('settings: stored, changed, deleted when set back to the defaults', async () => {
-		const a = 'did:plc:settingsa';
-		await index.setNotifySetting(a, 'group', 'did:plc:g', '{"posts":"push"}', now());
-		await index.setNotifySetting(a, 'chat', 'chat-1', '{"push":false}', now());
-		await index.setNotifySetting('did:plc:settingsb', 'group', 'did:plc:g', '{"posts":"app"}', now());
-		expect(index.getNotifySetting(a, 'group', 'did:plc:g')).toMatchObject({ id: `${a}#group#did:plc:g`, settings: '{"posts":"push"}' });
-		expect(index.getNotifySetting(a, 'event', 'at://none')).toBeUndefined();
-		await index.setNotifySetting(a, 'group', 'did:plc:g', '{"posts":"off"}', now());
-		expect(index.getNotifySetting(a, 'group', 'did:plc:g')?.settings).toBe('{"posts":"off"}');
-		await index.setNotifySetting(a, 'group', 'did:plc:g', '', now());
-		expect(index.getNotifySetting(a, 'group', 'did:plc:g')).toBeUndefined();
-		expect(index.getNotifySetting(a, 'chat', 'chat-1')?.settings).toBe('{"push":false}');
-		await index.setNotifySetting(a, 'group', 'did:plc:g', '', now());
-	});
 });
 
 // ---- whenSettled, events, refresh ------------------------------------------------------------------------

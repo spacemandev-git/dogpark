@@ -62,7 +62,7 @@ export const VIEW_ARGS: { readonly [V in ViewName]: readonly ArgKind[] } = {
 	my_join_requests: [],
 	group_by_did: ['key'],
 	group_roles: ['key'],
-	group_members: ['key'],
+	group_members: ['key', 'limit'],
 	group_join_requests: ['key'],
 	group_invites: ['key'],
 	home_posts: ['limit'],

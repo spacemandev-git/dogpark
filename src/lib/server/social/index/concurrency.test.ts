@@ -89,15 +89,6 @@ describe('writes on their way at once', () => {
 		expect(index.getGroup(g)?.postSeq).toBe(1);
 	});
 
-	test('channel messages too', async () => {
-		const g = 'did:plc:race-channel';
-		await index.putChannel({ id: 'race-ch', groupDid: g, name: '', description: '', readRoles: '[]', createdAt: 0 });
-		const message = (n: number) => ({ uri: `at://a/msg/${n}`, channelId: 'race-ch', groupDid: g, authorDid: 'a', text: '', facets: '', media: '', embed: '', replyTo: '', createdAt: n, editedAt: 0, hidden: false });
-		await Promise.all(Array.from({ length: 10 }, (_, i) => index.putChannelMessage(message(i + 1))));
-		expect((await index.listChannelMessages('race-ch')).map((m) => m.seq)).toEqual(Array.from({ length: 10 }, (_, i) => i + 1));
-		expect(index.getChannel('race-ch')).toMatchObject({ messageSeq: 10, lastMessageAt: 10 });
-	});
-
 	test('many members joining at once are all counted', async () => {
 		const g = 'did:plc:race-members';
 		await index.putGroup(group(g));

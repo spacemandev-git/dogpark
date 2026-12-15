@@ -83,6 +83,10 @@ interface MemGroup {
   spaces: Map<string, Map<string, StoredRecord>>;
   takedowns: Set<string>;
   reports: Map<string, Report>;
+  /** The label under the handle domain it was made with, kept whatever handle it takes later. */
+  address?: string;
+  /** Its public repo: `<collection>/<rkey>` → record. */
+  publicRecords?: Map<string, Record<string, unknown>>;
 }
 
 export interface MemoryGateway extends Gateway {
@@ -100,6 +104,8 @@ export interface MemoryGateway extends Gateway {
   addFounder(did: string): void;
   /** The `space.dogpark.profile` record in the account's public repo, if there is one. For tests. */
   profileOf(did: string): ProfileRecord | undefined;
+  /** A record in a group's public repo (`putGroupRecord`), if there is one. For tests. */
+  groupRecordOf(groupDid: string, collection: string, rkey: string): Record<string, unknown> | undefined;
 }
 
 export interface MemoryGatewayOptions {
@@ -281,7 +287,8 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
     return readRoles.length === 0 || isAdmin(group, did) || member.roles.some((r) => readRoles.includes(r));
   };
 
-  const takenHandles = () => new Set([...groups.values()].map((g) => g.state.handle));
+  // A group keeps its address after it takes a handle elsewhere, so no other group gets it.
+  const takenHandles = () => new Set([...groups.values()].flatMap((g) => [g.state.handle, ...(g.address ? [`${g.address}${config.atproto.groupHandleDomain}`] : [])]));
 
   // ----- The closed host and the site's word ------------------------------------------------------
 
@@ -344,6 +351,10 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
       profiles.delete(actor);
     },
 
+    groupRecordOf(groupDid, collection, rkey) {
+      const value = groups.get(groupDid)?.publicRecords?.get(`${collection}/${rkey}`);
+      return value ? clone(value) : undefined;
+    },
     profileOf(did) {
       const record = profiles.get(did);
       return record ? clone(record) : undefined;
@@ -422,6 +433,8 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
         spaces: new Map(),
         takedowns: new Set(),
         reports: new Map(),
+        address: input.address,
+        publicRecords: new Map(),
       };
       groups.set(did, group);
       deletedGroups.delete(did);
@@ -460,6 +473,40 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
       if (!held.includes('include:org.atgrp.authManageAdmin')) throw forbidden('The group host did not let this group be deleted.');
       groups.delete(groupDid);
       deletedGroups.add(groupDid);
+    },
+
+    async findGroupByAddress(address) {
+      if (!isGroupAddress(address)) throw invalid('That is not a group address.');
+      const handle = `${address}${config.atproto.groupHandleDomain}`;
+      // As the host answers resolveHandle: only while the address is still the group's handle.
+      for (const group of groups.values()) if (group.state.handle === handle) return group.state.did;
+      return null;
+    },
+
+    async setGroupHandle({ actor, groupDid, handle }) {
+      const group = groupOf(groupDid);
+      // As the host decides (`updateGroupHandle`): `group.configure`, which the admin role holds;
+      // under the host's domain only the group's own address; never another account's handle. That
+      // the handle names the group is not checked here: nothing in memory can resolve it.
+      if (!isAdmin(group, actor)) throw forbidden('Only an admin can change the group’s handle.');
+      const wanted = normalizeHandle(handle);
+      const domain = config.atproto.groupHandleDomain;
+      const address = `${group.address ?? group.state.handle.slice(0, -domain.length)}${domain}`;
+      if (wanted.endsWith(domain) && wanted !== address) throw invalid('Under the group host’s domain a group may have only its own address.');
+      for (const other of groups.values()) {
+        if (other !== group && other.state.handle === wanted) throw conflict('Another account here has that handle.');
+      }
+      group.state.handle = wanted;
+    },
+
+    async putGroupRecord({ actor, groupDid, collection, rkey, record }) {
+      const group = groupOf(groupDid);
+      if (!isRecordKey(rkey)) throw invalid('That record key is not valid.');
+      // An admin may write any collection as the group (`space:*?collection=*`), so may publish any.
+      if (!isAdmin(group, actor)) throw forbidden('Only an admin can publish the group’s records.');
+      group.publicRecords ??= new Map();
+      if (record === null) group.publicRecords.delete(`${collection}/${rkey}`);
+      else group.publicRecords.set(`${collection}/${rkey}`, clone({ ...record, $type: collection }));
     },
 
     async requestJoin({ actor, groupDid, message }) {
@@ -695,6 +742,17 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
       if (!group) return new Set();
       const prefix = `${spaceUri(space)}/`;
       return new Set([...group.takedowns].filter((uri) => uri.startsWith(prefix)));
+    },
+
+    async spaceRevision(space: SpaceRef) {
+      // A digest of what the space holds stands in for the host's revision: it moves exactly when
+      // something read from the space would differ. The members and meta spaces are the group's state.
+      const group = groups.get(space.authority) ?? adopt(space.authority);
+      if (!group) return null;
+      const hash = createHash('sha256');
+      if (space.type === NSID.atgrpMembers || space.type === NSID.atgrpMeta) hash.update(JSON.stringify(group.state));
+      else for (const r of [...(group.spaces.get(spaceUri(space))?.values() ?? [])].sort((a, b) => (a.uri < b.uri ? -1 : 1))) hash.update(`${r.uri} ${JSON.stringify(r.value)}\n`);
+      return hash.digest('hex');
     },
 
     async watchSpace() {

@@ -271,3 +271,65 @@ describe('roles and members', () => {
     expect(h.index.getMembership(did, outsider.did)).toBeUndefined();
   });
 });
+
+describe('member lists', () => {
+  type Page = { members: { user: { did: string; displayName: string } }[]; next: string | null };
+
+  test('pages in one order, admins first, and skip or repeat no one while people join and leave', async () => {
+    const h = await createHarness();
+    const zoe = await h.user('zoe');
+    const groupDid = await h.group(zoe, { joinPolicy: 'open' });
+    const people = new Map<string, TestUser>();
+    for (const name of ['ann', 'bea', 'cal', 'dee', 'eli', 'fay', 'gus', 'hal']) {
+      const user = await h.user(name);
+      await h.join(user, groupDid);
+      people.set(name, user);
+    }
+    const ann = people.get('ann')!;
+    const page = (after?: string) =>
+      h.request<Page>('GET', `/api/groups/${groupDid}/members`, { token: ann.token, query: { limit: '3', ...(after ? { after } : {}) } });
+    const names = (p: Page) => p.members.map((m) => m.user.displayName);
+
+    const first = await page();
+    // The admin first, whatever their name; then everyone else by name.
+    expect(names(first.body)).toEqual(['zoe', 'ann', 'bea']);
+    const seen = [...names(first.body)];
+    // Before the next page: one joins who sorts before it, one who sorts after, and its anchor leaves.
+    for (const name of ['aaron', 'ivy']) {
+      const user = await h.user(name);
+      await h.join(user, groupDid);
+    }
+    expect((await h.request('POST', `/api/groups/${groupDid}/leave`, { token: people.get('bea')!.token })).status).toBe(200);
+    expect((await page(first.body.next!)).status).toBe(409);
+    // The client then continues after the row before the one that left.
+    let next: string | null = people.get('ann')!.did;
+    while (next) {
+      const res = await page(next);
+      expect(res.status).toBe(200);
+      seen.push(...names(res.body));
+      next = res.body.next;
+    }
+    expect(seen).toEqual(['zoe', 'ann', 'bea', 'cal', 'dee', 'eli', 'fay', 'gus', 'hal', 'ivy']);
+
+    // Search by name or handle, in the same order.
+    const found = await h.request<Page>('GET', `/api/groups/${groupDid}/members`, { token: ann.token, query: { q: '@Ca' } });
+    expect(names(found.body)).toEqual(['cal']);
+  });
+
+  test('a hidden group’s members are found through no search, nor left out of one', async () => {
+    const { h, owner, member, outsider } = await setup();
+    const secret = await h.group(owner, { visibility: 'private', listed: false, joinPolicy: 'invite' });
+    await h.join(member, secret, owner);
+    const asOutsider = (path: string, query: Record<string, string>) => h.request('GET', path, { token: outsider.token, query });
+    expect((await asOutsider(`/api/groups/${secret}/members`, {})).body.members).toEqual([]);
+    expect((await asOutsider(`/api/groups/${secret}/members`, { q: 'member' })).body.members).toEqual([]);
+    expect((await asOutsider('/api/users/search', { q: 'member', groupDid: secret })).body.users).toEqual([]);
+    // Leaving the group's members out of a search would name them by their absence.
+    const plain = (await asOutsider('/api/users/search', { q: 'member' })).body.users;
+    expect(plain.map((u: { did: string }) => u.did)).toContain(member.did);
+    expect((await asOutsider('/api/users/search', { q: 'member', notMemberOf: secret })).body.users).toEqual(plain);
+    // Its own admin, inviting, does get them left out.
+    const inviting = await h.request('GET', '/api/users/search', { token: owner.token, query: { q: 'member', notMemberOf: secret } });
+    expect(inviting.body.users.map((u: { did: string }) => u.did)).not.toContain(member.did);
+  });
+});

@@ -221,8 +221,21 @@ export interface CommunityGroupInfo {
   listed: boolean;
   memberCount: number;
   createdAt: number;
+  /** Its first `COMMUNITY_GROUP_ADMINS` admins, by name. */
   admins: UserSummary[];
   home: boolean;
+}
+
+/** How many admins `CommunityGroupInfo` names per group. */
+export const COMMUNITY_GROUP_ADMINS = 20;
+
+/** One member, as a group's member list shows them. */
+export interface GroupMemberInfo {
+  user: UserSummary;
+  /** The role IDs the membership lists. */
+  roles: string[];
+  joinedAt: number;
+  confirmed: boolean;
 }
 
 /** One group deletion, kept for the community's admins. */
@@ -459,7 +472,11 @@ export interface ApiRoutes {
   'DELETE /api/me/location': Route<MeResponse>;
   'PUT /api/me/e2ee': Route<Ok, SetE2eeKeyRequest>;
   'GET /api/me/e2ee/backup': Route<{ keyBackup: KeyBackup | null }>;
-  'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; limit?: number }>;
+  /**
+   * People in this community (its home group's members), or in one group the caller can read
+   * (`groupDid`), best matches first. `notMemberOf` leaves out a group's members, for inviting.
+   */
+  'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; notMemberOf?: string; limit?: number }>;
   /** Someone's public profile. `:did` may also be their handle, which is how a link to a profile names them. */
   'GET /api/users/:did/profile': Route<PublicProfile>;
   /**
@@ -474,6 +491,13 @@ export interface ApiRoutes {
   'POST /api/groups': Route<{ group: GroupSummary }, CreateGroupRequest>;
   /** `:did` may also be the group's handle, which is how a link to a group names it. */
   'GET /api/groups/:did': Route<GroupPreview>;
+  /**
+   * A page of a readable group's member list, in its order: those who run it, other power
+   * holders, holders of other roles, everyone else, each by name. `q` finds members by name or
+   * handle. Pass the last `next` back as `after`. An unreadable group answers an empty list. 409
+   * `Conflict` when `after` has left the group: continue after the member before it.
+   */
+  'GET /api/groups/:did/members': Route<{ members: GroupMemberInfo[]; next: string | null }, never, { q?: string; after?: string; limit?: number }>;
   /**
    * Finds a group by handle, link (`https://<host>/g/<handle>`) or a community's address, across
    * communities. Listed groups by any of these; unlisted ones by exact handle only.

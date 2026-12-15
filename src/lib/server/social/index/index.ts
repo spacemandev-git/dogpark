@@ -21,7 +21,7 @@
  */
 
 import type postgres from 'postgres';
-import type { ChatMessageRow, NotificationRow, ServiceIndex } from '@dogpark/index';
+import { viewLimit, type ChatMessageRow, type MemberPage, type MembershipRow, type NotificationRow, type ServiceIndex, type SyncMarkRow } from '@dogpark/index';
 import type { Logger } from '@dogpark/api';
 import type { Db } from '../../db/client.ts';
 import {
@@ -30,6 +30,7 @@ import {
 	conflictPause,
 	isConflict,
 	select,
+	toMembershipRow,
 	withChanges,
 	type Change,
 	type ChangeCollector,
@@ -75,6 +76,9 @@ const RETRY_MIN_MS = 100;
 const RETRY_MAX_MS = 10_000;
 /** How long `close` waits for writes on their way. */
 const CLOSE_WAIT_MS = 5_000;
+
+/** `text` for a LIKE pattern that matches it literally. */
+const likeLiteral = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 const copyOf = <T extends object>(row: T | undefined): T | undefined => (row ? { ...row } : undefined);
 const copies = <T extends object>(rows: Iterable<T>): T[] => Array.from(rows, (r) => ({ ...r }));
@@ -391,6 +395,64 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		getChatMember: (chatId, did) => copyOf(t.chat_member.get(chatId, did)),
 		listChatMembers: (chatId) => copies(t.chat_member.find(['chatId'], chatId)).sort(by((m) => m.joinedAt, (m) => m.memberDid)),
 		getNotifySetting: (did, scope, target) => copyOf(t.notify_setting.get(did, scope, target)),
+		listNotifySettingsOn: (scope, target) => copies(t.notify_setting.find(['scope', 'target'], scope, target)).sort(by((s) => s.did)),
+
+		// ---- Member lists: queried, in the order and with the names `0180_social_member_lists.sql` keeps.
+		async pageMembers(groupDid, { query: text, after, limit }): Promise<MemberPage | null> {
+			const n = Math.max(1, viewLimit(limit));
+			let anchor: { rank: number; sortName: string } | undefined;
+			if (after) {
+				[anchor] = await query(
+					() => db<{ rank: number; sortName: string }[]>`
+						SELECT rank, sort_name FROM social_memberships WHERE group_did = ${groupDid} AND member_did = ${after} AND rank < 9`
+				);
+				if (!anchor) return null;
+			}
+			const q = (text ?? '').trim().toLowerCase();
+			const rows = await query(
+				() => db`
+					SELECT ${select(db, 'membership')} FROM social_memberships
+					 WHERE group_did = ${groupDid} AND rank < 9
+					   ${q ? db`AND search_text LIKE ${`%${likeLiteral(q)}%`}` : db``}
+					   ${anchor ? db`AND (rank, sort_name, member_did COLLATE "C") > (${anchor.rank}, ${anchor.sortName}, ${after!} COLLATE "C")` : db``}
+					 ORDER BY rank, sort_name, member_did COLLATE "C" LIMIT ${n + 1}`
+			);
+			const members = rows.slice(0, n).map(toMembershipRow);
+			return { members, next: rows.length > n ? members[members.length - 1]!.memberDid : null };
+		},
+		async listRoleHolders(groupDid, roleIds, limit): Promise<MembershipRow[]> {
+			if (roleIds.length === 0 || limit <= 0) return [];
+			const rows = await query(
+				() => db`
+					SELECT ${select(db, 'membership')} FROM social_memberships
+					 WHERE group_did = ${groupDid} AND role_ids && ${roleIds as string[]}::text[]
+					 ORDER BY rank, sort_name, member_did COLLATE "C" LIMIT ${Math.floor(limit)}`
+			);
+			return rows.map(toMembershipRow);
+		},
+		async searchPeople(groupDids, { query: text, limit, offset = 0, notMemberOf }): Promise<string[]> {
+			const q = text.trim().toLowerCase();
+			if (!q || groupDids.length === 0 || limit <= 0) return [];
+			const contains = `%${likeLiteral(q)}%`;
+			const rows = await query(
+				() => db<{ did: string }[]>`
+					SELECT u.did,
+					       CASE WHEN lower(u.handle) = ${q} THEN 100
+					            WHEN lower(u.handle) LIKE ${`${likeLiteral(q)}%`} THEN 60
+					            WHEN lower(u.display_name) LIKE ${`${likeLiteral(q)}%`} THEN 50
+					            WHEN ' ' || lower(u.display_name) LIKE ${`% ${likeLiteral(q)}%`} THEN 40
+					            ELSE 20 END AS score
+					  FROM (SELECT DISTINCT member_did FROM social_memberships
+					         WHERE group_did = ANY (${groupDids as string[]}::text[]) AND rank < 9 AND search_text LIKE ${contains}) m
+					  JOIN social_users u ON u.did = m.member_did
+					 WHERE ${notMemberOf ? db`NOT EXISTS (SELECT 1 FROM social_memberships x WHERE x.group_did = ${notMemberOf} AND x.member_did = u.did)` : db`TRUE`}
+					 ORDER BY score DESC, u.did COLLATE "C" LIMIT ${Math.floor(limit)} OFFSET ${Math.max(0, Math.floor(offset))}`
+			);
+			return rows.map((r) => r.did);
+		},
+
+		listSyncMarks: async () =>
+			(await query(() => db<SyncMarkRow[]>`SELECT key, group_did, rev, at FROM social_sync_marks ORDER BY key`)).map((r) => ({ ...r })),
 
 		getPost: (uri) => one('post', uri),
 		getComment: (uri) => one('comment', uri),
@@ -449,6 +511,20 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		// Nothing to store is not a transaction.
 		notify: (items) => (items.length === 0 ? Promise.resolve() : write((tx, c) => writes.notify(tx, c, items))),
 		setNotifySetting: (did, scope, target, settings, at) => write((tx, c) => writes.setNotifySetting(tx, c, did, scope, target, settings, at)),
+		// No live view and nothing held in memory: plain statements, counted as writes for `whenSettled`.
+		putSyncMarks: (rows) =>
+			rows.length === 0
+				? Promise.resolve()
+				: write(async (tx) => {
+						await tx`
+							INSERT INTO social_sync_marks (key, group_did, rev, at)
+							SELECT * FROM unnest(${rows.map((r) => r.key)}::text[], ${rows.map((r) => r.groupDid)}::text[], ${rows.map((r) => r.rev)}::text[], ${rows.map((r) => r.at)}::float8[])
+							ON CONFLICT (key) DO UPDATE SET group_did = EXCLUDED.group_did, rev = EXCLUDED.rev, at = EXCLUDED.at`;
+					}),
+		deleteSyncMarks: (groupDid) =>
+			write(async (tx) => {
+				await tx`DELETE FROM social_sync_marks WHERE group_did = ${groupDid}`;
+			}),
 
 		// ---- Events and the hub ------------------------------------------------------------------------
 		onNotification(listener) {

@@ -23,6 +23,17 @@
  * `index.whenSettled` (`writeIfUntouched`). Posts, comments and channel messages are looked up
  * with a query instead, and a route's edit sent while that query is out can still be overwritten
  * by an older edit another app made; the next pass puts it right.
+ *
+ * The sweep is a safety net under the group host's notices, and it asks before it reads. Each
+ * space has a revision on its host (`Gateway.spaceRevision`, one request when nothing moved); the
+ * revision is taken BEFORE a space is read and kept after the read finished (`social_sync_marks`,
+ * so a restart resumes), and a sweep reads only the spaces whose revision moved since. The host
+ * does not move a revision for everything (a policy change, a space made or deleted, a new
+ * handle, a PDS that gave up telling it), so every group still gets a full read once a day, at a
+ * time spread evenly across the day. A group that fails backs off alone.
+ *
+ * Records left out (malformed, or by an author outside the group's area) are counted per group and
+ * kind in the log, never with their content, author or anyone's location.
  */
 
 import {
@@ -34,7 +45,7 @@ import {
   spaceUri,
   type SpaceRef,
 } from '@dogpark/shared';
-import type { ChannelRow, EventRow, GroupInput } from '@dogpark/index';
+import type { ChannelRow, EventRow, GroupInput, SyncMarkRow } from '@dogpark/index';
 import type { SpaceRecord } from '../atproto/gateway.ts';
 import type { Deps, Reconciler } from '../context.ts';
 import { areaRefusal } from '../domain/access.ts';
@@ -55,9 +66,20 @@ export interface ReconcilerOptions {
   sweepIntervalMs?: number;
   /** Groups reconciled at once during a sweep. */
   concurrency?: number;
+  /** How often each group is read in full whatever its revisions say. */
+  fullReadMs?: number;
 }
 
-const SWEEP_MS = 5 * 60_000;
+// A safety net under the notices, which already cover a lapsed registration (`registrationExpired`):
+// each revision asked costs a credential (two requests, it lasts ten minutes) and one listing.
+const SWEEP_MS = 30 * 60_000;
+const FULL_READ_MS = 24 * 60 * 60_000;
+/** How often the service account's group list is fetched; between, the index's groups are swept. */
+const LIST_GROUPS_MS = 60 * 60_000;
+/** The group host forgets a removed writer after 72 hours, so an older revision is not asked after. */
+const MARK_FRESH_MS = 72 * 60 * 60_000 - 60 * 60_000;
+/** The revision kept for a space its host does not have, so its absence also counts as unchanged. */
+const NO_SPACE = '-';
 const BACKOFF_MIN_MS = 60_000;
 const BACKOFF_MAX_MS = 60 * 60_000;
 /**
@@ -78,12 +100,21 @@ interface Pass {
    * a row at once: a route deletes at atproto before it deletes in the index.
    */
   created: boolean;
+  /** Records left out, by kind: malformed, or by an author outside the group's area. */
+  skipped: Map<string, { malformed: number; outsideArea: number }>;
+}
+
+function skip(pass: Pass, kind: string, why: 'malformed' | 'outsideArea'): void {
+  const tally = pass.skipped.get(kind) ?? { malformed: 0, outsideArea: 0 };
+  tally[why]++;
+  pass.skipped.set(kind, tally);
 }
 
 export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): Reconciler {
   const { index, gateway, log, now, secrets, media } = deps;
   const sweepMs = options.sweepIntervalMs ?? SWEEP_MS;
   const concurrency = options.concurrency ?? 4;
+  const fullReadMs = options.fullReadMs ?? FULL_READ_MS;
 
   // ----- One run at a time per key, and one more after it if asked again meanwhile -----------
 
@@ -185,10 +216,14 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     const flairs = new Map<string, { color: string; emoji: string }>();
     for (const rec of records) {
       if (rec.ref.repo !== groupDid) continue;
-      if (rec.ref.collection === NSID.settings && rec.ref.rkey === SELF) settings = settingsOf(deps, rec.value, groupDid);
+      if (rec.ref.collection === NSID.settings && rec.ref.rkey === SELF) {
+        settings = settingsOf(deps, rec.value, groupDid);
+        if (!settings) skip(pass, 'settings', 'malformed');
+      }
       if (rec.ref.collection === NSID.flair) {
         const flair = flairOf(rec.value);
         if (flair) flairs.set(rec.ref.rkey, flair);
+        else skip(pass, 'flair', 'malformed');
       }
     }
     if (settings) {
@@ -223,6 +258,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       // Finishes a deletion whose own clean-up did not: the group leaves its community and every
       // app it was added to, and its room in the plan is free again.
       if (deps.communities.communityOf(groupDid) || noted.group) await deps.communities.forgetGroup(groupDid);
+      await forgetMarks(groupDid);
       return;
     }
     const at = now();
@@ -337,12 +373,17 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     for (const rec of records) {
       if (rec.ref.collection !== NSID.post || rec.ref.repo === groupDid) continue;
       const v = asObj(rec.value);
-      if (!v) continue;
-      const content = contentOf(deps, v, LIMITS.postTextMax, rec.ref.repo, groupDid);
-      const createdAt = recordTime(v.createdAt, at);
-      if (!content || createdAt === null) continue;
+      const content = v && contentOf(deps, v, LIMITS.postTextMax, rec.ref.repo, groupDid);
+      const createdAt = v && recordTime(v.createdAt, at);
+      if (!v || !content || createdAt === null || createdAt === undefined) {
+        skip(pass, 'post', 'malformed');
+        continue;
+      }
       const existing = indexedPosts.get(rec.uri);
-      if (!existing && !mayWrite(rec.ref.repo)) continue;
+      if (!existing && !mayWrite(rec.ref.repo)) {
+        skip(pass, 'post', 'outsideArea');
+        continue;
+      }
       seen.add(rec.uri);
       posts.set(rec.uri, { createdAt });
       const hidden = takedowns.has(rec.uri);
@@ -374,11 +415,8 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         const postUri = v && recordUriIn(v.post, prefix, NSID.post);
         const content = v && contentOf(deps, v, LIMITS.commentTextMax, rec.ref.repo, groupDid);
         const createdAt = v && recordTime(v.createdAt, at);
-        if (!v || !postUri || !content || createdAt === null || createdAt === undefined) {
-          pending.splice(i, 1);
-          continue;
-        }
-        if (!posts.has(postUri) && !indexedPosts.has(postUri)) {
+        if (!v || !postUri || !content || createdAt === null || createdAt === undefined || (!posts.has(postUri) && !indexedPosts.has(postUri))) {
+          skip(pass, 'comment', 'malformed');
           pending.splice(i, 1);
           continue;
         }
@@ -387,12 +425,14 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         if (v.parent !== undefined) {
           const parent = recordUriIn(v.parent, prefix, NSID.comment);
           if (!parent) {
+            skip(pass, 'comment', 'malformed');
             pending.splice(i, 1);
             continue;
           }
           const known = depthOf.get(parent) ?? indexedComments.get(parent);
           if (!known) continue; // its parent may come in a later round
           if (known.postUri !== postUri) {
+            skip(pass, 'comment', 'malformed');
             pending.splice(i, 1);
             continue;
           }
@@ -401,7 +441,10 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         }
         pending.splice(i, 1);
         const existing = indexedComments.get(rec.uri);
-        if (!existing && !mayWrite(rec.ref.repo)) continue;
+        if (!existing && !mayWrite(rec.ref.repo)) {
+          skip(pass, 'comment', 'outsideArea');
+          continue;
+        }
         seen.add(rec.uri);
         depthOf.set(rec.uri, { postUri, depth });
         const hidden = takedowns.has(rec.uri);
@@ -417,6 +460,9 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         }
       }
     }
+
+    // Replies whose parent never came are left out.
+    for (let n = 0; n < pending.length; n++) skip(pass, 'comment', 'malformed');
 
     // What the index held and the space no longer does: records deleted at their author's PDS, or
     // edited by another app into something the app cannot show.
@@ -441,7 +487,10 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     for (const rec of records) {
       if (rec.ref.repo !== groupDid || rec.ref.collection !== NSID.event) continue;
       const columns = eventOf(deps, rec.value, groupDid, at);
-      if (!columns) continue;
+      if (!columns) {
+        skip(pass, 'event', 'malformed');
+        continue;
+      }
       present.add(rec.uri);
       const held = noted.get(rec.uri);
       if (held) {
@@ -492,13 +541,18 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       .map((r) => ({ rec: r, v: asObj(r.value) }))
       .sort((x, y) => (recordTime(x.v?.createdAt, at) ?? 0) - (recordTime(y.v?.createdAt, at) ?? 0));
     for (const { rec, v } of messages) {
-      if (!v) continue;
-      const content = contentOf(deps, v, LIMITS.messageTextMax, rec.ref.repo, groupDid);
-      const createdAt = recordTime(v.createdAt, at);
-      if (!content || createdAt === null) continue;
+      const content = v && contentOf(deps, v, LIMITS.messageTextMax, rec.ref.repo, groupDid);
+      const createdAt = v && recordTime(v.createdAt, at);
+      if (!v || !content || createdAt === null || createdAt === undefined) {
+        skip(pass, 'message', 'malformed');
+        continue;
+      }
       const existing = indexed.get(rec.uri);
       // As on the board: the area is checked only when a message is first indexed.
-      if (!existing && !mayWrite(rec.ref.repo)) continue;
+      if (!existing && !mayWrite(rec.ref.repo)) {
+        skip(pass, 'message', 'outsideArea');
+        continue;
+      }
       seen.add(rec.uri);
       const replyTo = (v.replyTo !== undefined && recordUriIn(v.replyTo, prefix, NSID.message)) || '';
       const hidden = takedowns.has(rec.uri);
@@ -538,13 +592,101 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     }
   };
 
-  /** Runs a pass, and again while it had to leave a row to a route that wrote under it, or made one (`Pass.created`). */
-  const settle = async (run: (pass: Pass) => Promise<void>) => {
+  /**
+   * Runs a pass, and again while it had to leave a row to a route that wrote under it, or made one
+   * (`Pass.created`). What the last pass left out is logged as counts.
+   */
+  const settle = async (groupDid: string, run: (pass: Pass) => Promise<void>) => {
+    let pass: Pass = { raced: false, created: false, skipped: new Map() };
     for (let attempt = 0; attempt < MAX_PASSES; attempt++) {
-      const pass: Pass = { raced: false, created: false };
+      pass = { raced: false, created: false, skipped: new Map() };
       await run(pass);
-      if (!pass.raced && !pass.created) return;
+      if (!pass.raced && !pass.created) break;
     }
+    for (const [kind, tally] of pass.skipped) log.info('records left out', { group: groupDid, kind, ...tally });
+  };
+
+  // ----- What was last seen of each space ----------------------------------------------------
+
+  // Every mark, loaded once. `checked` is when a space's revision was last asked and found the
+  // same, kept in memory only: an unchanged answer needs no write, and the daily full read writes
+  // every mark of a group anyway.
+  let marks: Map<string, SyncMarkRow> | null = null;
+  let marksLoading: Promise<Map<string, SyncMarkRow>> | null = null;
+  const checked = new Map<string, number>();
+  const loadMarks = (): Promise<Map<string, SyncMarkRow>> => {
+    if (marks) return Promise.resolve(marks);
+    marksLoading ??= index
+      .listSyncMarks()
+      .then((rows) => (marks = new Map(rows.map((r) => [r.key, r]))))
+      // A failure is not kept: the next pass asks the database again.
+      .finally(() => (marksLoading = null));
+    return marksLoading;
+  };
+
+  /** A space's revision now, asked after the one last kept while that is fresh enough to ask after. */
+  const revisionOf = async (space: SpaceRef): Promise<string> => {
+    const key = spaceUri(space);
+    const held = (await loadMarks()).get(key);
+    const seenAt = Math.max(held?.at ?? 0, checked.get(key) ?? 0);
+    const since = held && held.rev !== NO_SPACE && now() - seenAt < MARK_FRESH_MS ? held.rev : null;
+    const rev = (await gateway.spaceRevision(space, since)) ?? NO_SPACE;
+    if (held && rev === held.rev) checked.set(key, now());
+    return rev;
+  };
+
+  const unchanged = async (space: SpaceRef, rev: string) => (await loadMarks()).get(spaceUri(space))?.rev === rev;
+
+  /**
+   * Reads `spaces` through `read`, with each one's revision taken first (or given: by a notice, or
+   * asked just before by the sweep), and keeps those revisions once the read finished. A notice
+   * that arrives late can keep an older revision than the one held; the cost is one more read.
+   */
+  const withMarks = async (groupDid: string, spaces: SpaceRef[], given: ReadonlyMap<string, string>, read: () => Promise<void>) => {
+    const revs = new Map<string, string>();
+    for (const space of spaces) {
+      const key = spaceUri(space);
+      revs.set(key, given.get(key) ?? (await revisionOf(space)));
+    }
+    const at = now();
+    await read();
+    const kept = await loadMarks();
+    if (!index.getGroup(groupDid)) return;
+    const rows: SyncMarkRow[] = [];
+    for (const [key, rev] of revs) {
+      const held = kept.get(key);
+      if (held?.rev === rev) continue;
+      rows.push({ key, groupDid, rev, at });
+    }
+    if (rows.length === 0) return;
+    await index.putSyncMarks(rows);
+    for (const row of rows) kept.set(row.key, row);
+  };
+
+  const forgetMarks = async (groupDid: string) => {
+    const kept = await loadMarks();
+    for (const [key, row] of kept) if (row.groupDid === groupDid) kept.delete(key);
+    await index.deleteSyncMarks(groupDid);
+  };
+
+  const membersSpace = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.atgrpMembers, skey: SELF });
+  const metaSpace = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.atgrpMeta, skey: SELF });
+
+  /** The group's state (its members and meta spaces), with their revisions kept. */
+  const runGroup = (groupDid: string, given: ReadonlyMap<string, string> = new Map()) =>
+    serial(`group ${groupDid}`, () =>
+      withMarks(groupDid, [membersSpace(groupDid), metaSpace(groupDid)], given, () => settle(groupDid, (pass) => reconcileGroupPass(pass, groupDid))),
+    );
+
+  /** One space, with its revision kept. The members and meta spaces are the group's state. */
+  const runSpace = (space: SpaceRef, rev?: string): Promise<void> => {
+    if (space.type === NSID.atgrpMembers || space.type === NSID.atgrpMeta) {
+      return runGroup(space.authority, rev === undefined ? new Map() : new Map([[spaceUri(space), rev]]));
+    }
+    const given = rev === undefined ? new Map<string, string>() : new Map([[spaceUri(space), rev]]);
+    return serial(`space ${spaceUri(space)}`, () =>
+      withMarks(space.authority, [space], given, () => settle(space.authority, (pass) => reconcileSpacePass(pass, space))),
+    );
   };
 
   // ----- The sweep -------------------------------------------------------------------------
@@ -552,7 +694,8 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
   const failures = new Map<string, { count: number; nextAt: number }>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = true;
-  let sweeping = false;
+  let sweeping: Promise<void> | null = null;
+  let listedAt = -Infinity;
 
   const spacesOf = (groupDid: string): SpaceRef[] => [
     { authority: groupDid, type: NSID.boardSpace, skey: SELF },
@@ -563,18 +706,50 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     }),
   ];
 
+  /** Everything of the group, its revisions kept, its notice registrations renewed, and when. */
+  const fullRead = async (groupDid: string) => {
+    await runGroup(groupDid);
+    if (!index.getGroup(groupDid)) return;
+    const spaces = spacesOf(groupDid);
+    for (const space of spaces) await runSpace(space);
+    // A registration lapses with its credential; the host then sends `registrationExpired` in place
+    // of the next change, which renews it (`sync/index.ts`). Renewing here as well covers a host
+    // that has given up on that notice.
+    for (const space of [...spaces, membersSpace(groupDid), metaSpace(groupDid)]) {
+      await gateway.watchSpace(space).catch((e: unknown) => log.info('watch failed', { space: spaceUri(space), error: errorText(e) }));
+    }
+    const kept = await loadMarks();
+    if (!index.getGroup(groupDid)) return;
+    // The first full read of a group is placed at a random point in the cycle, so that the next
+    // ones are spread evenly over it rather than all due together.
+    const at = kept.has(groupDid) ? now() : now() - Math.floor(Math.random() * fullReadMs);
+    const row: SyncMarkRow = { key: groupDid, groupDid, rev: '', at };
+    await index.putSyncMarks([row]);
+    kept.set(groupDid, row);
+  };
+
+  /** Only what moved: asks each space's revision and reads those that differ from what was kept. */
+  const changedRead = async (groupDid: string) => {
+    const state = [membersSpace(groupDid), metaSpace(groupDid)];
+    const revs = new Map<string, string>();
+    for (const space of state) revs.set(spaceUri(space), await revisionOf(space));
+    let moved = false;
+    for (const space of state) if (!(await unchanged(space, revs.get(spaceUri(space))!))) moved = true;
+    if (moved) await runGroup(groupDid, revs);
+    if (!index.getGroup(groupDid)) return;
+    for (const space of spacesOf(groupDid)) {
+      const rev = await revisionOf(space);
+      if (!(await unchanged(space, rev))) await runSpace(space, rev);
+    }
+  };
+
   const sweepGroup = async (groupDid: string) => {
     const failure = failures.get(groupDid);
     if (failure && failure.nextAt > now()) return;
     try {
-      await reconciler.reconcileGroup(groupDid);
-      if (!index.getGroup(groupDid)) return;
-      const spaces = spacesOf(groupDid);
-      for (const space of spaces) await reconciler.reconcileSpace(space);
-      // Each credential renews our notification registration; it lapses with the credential.
-      for (const space of [...spaces, { authority: groupDid, type: NSID.atgrpMembers, skey: SELF }, { authority: groupDid, type: NSID.atgrpMeta, skey: SELF }]) {
-        await gateway.watchSpace(space).catch((e: unknown) => log.info('watch failed', { space: spaceUri(space), error: errorText(e) }));
-      }
+      const last = (await loadMarks()).get(groupDid);
+      if (!last || now() - last.at >= fullReadMs || !index.getGroup(groupDid)) await fullRead(groupDid);
+      else await changedRead(groupDid);
       failures.delete(groupDid);
     } catch (e) {
       const count = (failure?.count ?? 0) + 1;
@@ -585,10 +760,14 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
   };
 
   const sweep = async () => {
-    if (sweeping) return;
-    sweeping = true;
     try {
-      const groups = new Set(await gateway.listServiceGroups());
+      const groups = new Set<string>();
+      // The service account's own list finds groups another app added it to; it is a page per 100
+      // groups, so it is fetched hourly, and the index's groups are swept in between.
+      if (now() - listedAt >= LIST_GROUPS_MS) {
+        for (const did of await gateway.listServiceGroups()) groups.add(did);
+        listedAt = now();
+      }
       // Groups the index knows but the service account is no longer in are checked too, and dropped.
       for (const g of index.allGroups()) groups.add(g.did);
       const queue = [...groups];
@@ -598,15 +777,18 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       await Promise.all(workers);
     } catch (e) {
       log.warn('sweep failed', { error: errorText(e) });
-    } finally {
-      sweeping = false;
     }
+  };
+
+  const sweepOnce = (): Promise<void> => {
+    sweeping ??= sweep().finally(() => (sweeping = null));
+    return sweeping;
   };
 
   const schedule = (delay: number) => {
     if (stopped) return;
     timer = setTimeout(async () => {
-      await sweep();
+      await sweepOnce();
       schedule(sweepMs);
     }, delay);
   };
@@ -622,11 +804,18 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       if (timer) clearTimeout(timer);
       timer = undefined;
     },
-    reconcileGroup(groupDid) {
-      return serial(`group ${groupDid}`, () => settle((pass) => reconcileGroupPass(pass, groupDid)));
+    sweepOnce() {
+      const was = stopped;
+      stopped = false;
+      return sweepOnce().finally(() => {
+        if (was && !timer) stopped = true;
+      });
     },
-    reconcileSpace(space) {
-      return serial(`space ${spaceUri(space)}`, () => settle((pass) => reconcileSpacePass(pass, space)));
+    reconcileGroup(groupDid) {
+      return runGroup(groupDid);
+    },
+    reconcileSpace(space, rev) {
+      return runSpace(space, rev);
     },
   };
   return reconciler;

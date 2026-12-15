@@ -130,7 +130,9 @@ describe('mightAffect', () => {
 		// A group going private changes who may read its posts.
 		expect(mightAffect({ table: 'group', groupDid: 'g1' }, 'post_by_uri', ['p'], me)).toBe(true);
 		// Someone else joining changes a group's member list for everyone reading it.
-		expect(mightAffect({ table: 'membership', groupDid: 'g1', did: other }, 'group_members', ['g1'], me)).toBe(true);
+		expect(mightAffect({ table: 'membership', groupDid: 'g1', did: other }, 'group_members', ['g1', 50], me)).toBe(true);
+		// A role's powers decide where its holders sort, so a role change re-runs the list.
+		expect(mightAffect({ table: 'role', groupDid: 'g1' }, 'group_members', ['g1', 50], me)).toBe(true);
 		// A chat member being added or removed changes my chat members list.
 		expect(mightAffect({ table: 'chat_member', chatId: 'c', did: other }, 'my_chat_members', [], me)).toBe(true);
 	});

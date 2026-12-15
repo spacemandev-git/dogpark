@@ -433,3 +433,17 @@ export interface GroupDeletionRow {
   reason: string;
   deletedAt: number;
 }
+
+/**
+ * What the reconciler last saw of a space, or when it last read a whole group. Kept so a restart
+ * does not read every group again. Nothing live watches these.
+ */
+export interface SyncMarkRow {
+  /** A space URI, or a group DID for the group's last full read. */
+  key: string;
+  groupDid: string;
+  /** The space's revision, taken just before the read that finished. Empty for a group. */
+  rev: string;
+  /** When that read began. */
+  at: number;
+}

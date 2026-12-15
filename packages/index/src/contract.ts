@@ -56,8 +56,13 @@ export interface Views {
   group_by_did: { args: [groupDid: string]; row: GroupRow };
   /** Roles of a readable group. */
   group_roles: { args: [groupDid: string]; row: RoleRow };
-  /** Memberships of a readable group. */
-  group_members: { args: [groupDid: string]; row: MembershipRow };
+  /**
+   * The first `limit` memberships of a readable group in member-list order (`MemberPageQuery` in
+   * service-index.ts: those who run it, other power holders, holders of other roles, everyone
+   * else, each by name; bot role holders never), and my own membership wherever it falls. The rest
+   * of a large group is read a page at a time through `GET /api/groups/:did/members`.
+   */
+  group_members: { args: [groupDid: string, limit: number]; row: MembershipRow };
   /** Waiting join requests of a group, for holders of `manageMembers`. */
   group_join_requests: { args: [groupDid: string]; row: JoinRequestRow };
   /** Invites a group has sent, for holders of `manageMembers`. */

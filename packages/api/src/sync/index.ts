@@ -72,11 +72,13 @@ export function syncRoutes(deps: Deps, reconciler: Reconciler): Hono<AppEnv> {
     const update = body.update && typeof body.update === 'object' ? (body.update as Body) : {};
     const kind = typeof update.$type === 'string' ? update.$type : '';
     // Answer at once; the host sends each notice once, and the work can take a while.
+    // A lapsed registration's notice comes in place of a change, so the space is read as well.
+    const rev = typeof update.spaceRev === 'string' && update.spaceRev.length <= 64 ? update.spaceRev : undefined;
     const work = kind.endsWith('#registrationExpired')
-      ? deps.gateway.watchSpace(space)
+      ? Promise.all([deps.gateway.watchSpace(space), reconciler.reconcileSpace(space)])
       : kind.endsWith('#spaceDeleted')
         ? reconciler.reconcileGroup(space.authority)
-        : reconciler.reconcileSpace(space);
+        : reconciler.reconcileSpace(space, rev);
     work.catch((e: unknown) => log.warn('notified reconcile failed', { kind, error: e instanceof Error ? e.message : String(e) }));
     return c.json({});
   });

@@ -7,6 +7,7 @@ import { createChatCrypto } from './chat/crypto-adapter.ts';
 import { computeViewer, groupView, roleView, type GroupDetail } from './groups.ts';
 import { groupChannels, unreadCount, type ChannelGroup } from './channels.ts';
 import type { Loadable } from './live.ts';
+import type { MemberListState } from './member-list.ts';
 import { FakeBackend, API_BASE } from './testing/fake-backend.ts';
 import { fakeFile } from './testing/fake-platform.ts';
 import { tick } from './live.test.ts';
@@ -61,7 +62,7 @@ describe('viewer powers', () => {
     expect(computeViewer({ group: null, roles, membership: null, invited: true, requested: true, location: null }).status).toBe('pending');
   });
 
-  test('the group store joins roles, members (bot hidden) and my powers live', async () => {
+  test('the group store joins roles, members (bot hidden, holders of powers first) and my powers live', async () => {
     const backend = new FakeBackend();
     backend.addUser(ME, 'me.test', 'Me');
     backend.addUser(OTHER, 'other.test', 'Other');
@@ -83,14 +84,64 @@ describe('viewer powers', () => {
     await tick();
     expect(state!.status).toBe('ready');
     expect(state!.data.members.map((m) => [m.person.displayName, m.roles.map((r) => r.roleId)])).toEqual([
-      ['Me', ['member']],
       ['Other', ['member', 'mod']],
+      ['Me', ['member']],
     ]);
+    expect(state!.data.moreMembersAfter).toBeNull();
     expect(state!.data.roles.map((r) => r.roleId)).toEqual(['member', 'mod']);
     expect(state!.data.roles[1]).toMatchObject({ color: 'lavender', emoji: '🛡️' });
     expect(state!.data.viewer.can.moderate).toBe(false);
     backend.server.write((t) => (t.membership.find((m) => m.memberDid === ME)!.roles = '["member","mod"]'));
     expect(state!.data.viewer.powers).toEqual(['manageMembers', 'moderate']);
+    off();
+  });
+});
+
+describe('member list', () => {
+  test('pages follow the live head, and a member who left steps the next page back, skipping and repeating no one', async () => {
+    const backend = new FakeBackend();
+    const did = (n: number) => `did:plc:p${String(n).padStart(2, '0')}`;
+    backend.addUser(ME, 'me.test', 'Zed');
+    for (let n = 0; n < 59; n++) backend.addUser(did(n), `p${n}.test`, `P${String(n).padStart(2, '0')}`);
+    backend.server.write((t) => {
+      t.group.push({ did: G, handle: 'g.groups.test', name: 'Dogs', description: '', avatarUrl: '', bannerUrl: '', visibility: 'private', joinPolicy: 'approval', listed: true, memberCount: 60, postSeq: 0, createdAt: 1, updatedAt: 1, area: '', createGroups: '' });
+      t.role.push(role('member', { isDefault: true }));
+      for (const m of [ME, ...Array.from({ length: 59 }, (_, n) => did(n))]) t.membership.push({ id: `${G}#${m}`, groupDid: G, memberDid: m, roles: '["member"]', joinedAt: 1, confirmed: true });
+    });
+    // The server's pages, five at a time, in name order; an anchor no longer a member is a 409.
+    const route = (_me: string | null, request: { query: Map<string, string> }) => {
+      const order = backend.server.tables.membership
+        .filter((m) => m.groupDid === G)
+        .map((m) => ({ m, u: backend.server.tables.user.find((u) => u.did === m.memberDid)! }))
+        .sort((a, b) => (a.u.displayName.toLowerCase() < b.u.displayName.toLowerCase() ? -1 : 1));
+      const after = request.query.get('after');
+      const at = after ? order.findIndex((x) => x.m.memberDid === after) : -1;
+      if (after && at < 0) return { status: 409, body: { error: 'Conflict', message: 'left' } };
+      const page = order.slice(at + 1, at + 6);
+      const members = page.map(({ m, u }) => ({ user: { did: u.did, handle: u.handle, displayName: u.displayName, avatarUrl: '' }, roles: ['member'], joinedAt: 1, confirmed: true }));
+      return { body: { members, next: at + 6 < order.length ? page.at(-1)!.m.memberDid : null } };
+    };
+    backend.routes.set(`GET /api/groups/${G}/members`, route);
+    backend.routes.set(`GET /api/groups/${encodeURIComponent(G)}/members`, route);
+    const { social } = backend.person(ME, createChatCrypto());
+    await social.init();
+    const list = social.groups.memberList(G);
+    let state: MemberListState | null = null;
+    const off = list.state.subscribe((s) => (state = s));
+    await tick();
+    await tick();
+    // The head is the first 50 by name; my own row sorts last and waits in `me`.
+    expect(state!.members.map((m) => m.did)).toEqual(Array.from({ length: 50 }, (_, n) => did(n)));
+    expect(state!.me?.did).toBe(ME);
+    expect(state!.more).toBe(true);
+    await list.more();
+    expect(state!.members.slice(50).map((m) => m.did)).toEqual([did(50), did(51), did(52), did(53), did(54)]);
+    backend.server.write((t) => (t.membership = t.membership.filter((m) => m.memberDid !== did(54))));
+    await list.more();
+    const dids = state!.members.map((m) => m.did);
+    expect(dids.slice(55)).toEqual([did(55), did(56), did(57), did(58), ME]);
+    expect(new Set(dids).size).toBe(dids.length);
+    expect(state!.more).toBe(false);
     off();
   });
 });

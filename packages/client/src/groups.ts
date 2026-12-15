@@ -5,6 +5,7 @@
 
 import { derived, type Readable } from 'svelte/store';
 import {
+  BUILTIN_ROLES,
   LIMITS,
   POWERS,
   areaDecisionMessage,
@@ -22,14 +23,16 @@ import {
   type Power,
   type RoleInput,
   type UpdateGroupRequest,
+  type UserSummary,
   type ViewerGroupStatus,
   type Visibility,
   type AreaDecision,
   type GroupArea,
   type LatLng,
 } from '@dogpark/shared';
-import type { GroupInviteRow, GroupRow, JoinRequestRow, MembershipRow, RoleRow } from '@dogpark/index';
-import { combine, fanOut, ready, stableKeys, type Loadable, type RealtimeHub } from './live.ts';
+import type { GroupInviteRow, GroupRow, JoinRequestRow, MembershipRow, RoleRow, UserRow } from '@dogpark/index';
+import { combine, fanOut, peek, ready, stableKeys, type Loadable, type RealtimeHub } from './live.ts';
+import { MemberList } from './member-list.ts';
 import { parseFlairColor, parsePowers, parseStringArray } from './parse.ts';
 import { personFrom, type People, type Person } from './people.ts';
 import { invalid, type Session } from './session.ts';
@@ -98,9 +101,19 @@ export interface GroupDetail {
   /** Null when the group does not exist or is not visible to the viewer. */
   group: GroupView | null;
   roles: RoleView[];
+  /**
+   * The head of the member list, live: the first `MEMBER_LIST_HEAD` in list order (admins, then
+   * other powers, then other roles, then everyone else, each by name), plus the viewer's own row
+   * wherever it falls. Never the whole group: `memberList` pages the rest.
+   */
   members: MemberView[];
+  /** The DID the next page of members starts after, or null when `members` is the whole group. */
+  moreMembersAfter: string | null;
   viewer: GroupViewer;
 }
+
+/** How many members a group's live view holds. */
+export const MEMBER_LIST_HEAD = 50;
 
 export interface MyGroup {
   group: GroupView;
@@ -264,7 +277,7 @@ export class Groups {
       [
         this.hub.view('group_by_did', [did]),
         this.hub.view('group_roles', [did]),
-        this.hub.view('group_members', [did]),
+        this.hub.view('group_members', [did, MEMBER_LIST_HEAD]),
         this.memberships,
         this.hub.view('my_invites', []),
         this.myJoinRequests,
@@ -289,17 +302,16 @@ export class Groups {
         const group = groupRow ? groupView(groupRow) : null;
         const roles = sortRoles(d.roleRows.filter((r) => r.groupDid === did).map(roleView));
         const byId = new Map(roles.map((r) => [r.roleId, r]));
-        const members = d.memberRows
-          .filter((m) => m.groupDid === did)
-          .map((m) => ({
-            did: m.memberDid,
-            person: personFrom(m.memberDid, users.get(m.memberDid)),
-            roles: sortRoles(parseStringArray(m.roles).map((id) => byId.get(id)).filter((r): r is RoleView => !!r && !r.isBot)),
-            joinedAt: m.joinedAt,
-            confirmed: m.confirmed,
-          }))
-          .filter((m) => !isBotMember(d.memberRows, m.did, roles))
-          .sort((a, b) => a.person.displayName.localeCompare(b.person.displayName) || a.did.localeCompare(b.did));
+        const botIds = new Set(roles.filter((r) => r.isBot).map((r) => r.roleId));
+        const rowsById = new Map(d.roleRows.filter((r) => r.groupDid === did).map((r) => [r.roleId, r]));
+        const listed = d.memberRows
+          .filter((m) => m.groupDid === did && !parseStringArray(m.roles).some((id) => botIds.has(id)))
+          .map((m) => ({ row: m, key: listKey(m, rowsById, users.get(m.memberDid)) }))
+          .sort((a, b) => compareListKeys(a.key, b.key));
+        const members = listed.map(({ row: m }) => memberView(m, byId, users.get(m.memberDid)));
+        // Fewer listed than asked for: the head is the whole group. Otherwise the head's last row
+        // (my own row, when it is the extra one, sorts after it) is where the next page starts.
+        const moreMembersAfter = listed.length < MEMBER_LIST_HEAD ? null : listed[MEMBER_LIST_HEAD - 1]!.row.memberDid;
         const viewer = computeViewer({
           group,
           roles,
@@ -308,9 +320,21 @@ export class Groups {
           requested: d.requested,
           location: d.location,
         });
-        return { status: s.status, error: s.error, data: { group, roles: roles.filter((r) => !r.isBot), members, viewer } };
+        return { status: s.status, error: s.error, data: { group, roles: roles.filter((r) => !r.isBot), members, moreMembersAfter, viewer } };
       },
     );
+  }
+
+  /** A group's whole member list, paged after its live head, with search. One per screen. */
+  memberList(did: string): MemberList {
+    return new MemberList(this.session, did, this.group(did), () => peek(this.session.me)?.did ?? null);
+  }
+
+  /** People to invite to a group: matches for `q` in this community who are not members of it yet. */
+  async searchToInvite(groupDid: string, q: string, limit = 20): Promise<UserSummary[]> {
+    const query = q.trim().replace(/^@/, '');
+    if (!query) return [];
+    return (await this.session.api.call('GET /api/users/search', { query: { q: query, notMemberOf: groupDid, limit } })).users;
   }
 
   /** Waiting join requests of a group, for holders of `manageMembers`. */
@@ -444,12 +468,39 @@ export class Groups {
   }
 }
 
-/** Holders of the bot role (the Dog Park service account) are not shown as members. */
-function isBotMember(rows: readonly MembershipRow[], did: string, roles: readonly RoleView[]): boolean {
-  const row = rows.find((m) => m.memberDid === did);
-  if (!row) return false;
-  const botIds = new Set(roles.filter((r) => r.isBot).map((r) => r.roleId));
-  return parseStringArray(row.roles).some((id) => botIds.has(id));
+type ListKey = [rank: number, name: string, did: string];
+
+/**
+ * Where a member sorts in a member list, the same order the server pages in (migration 0180's
+ * `social_member_rank` and `social_sort_name`): admins and `manageGroup`, other powers, other
+ * non-default roles, everyone else; then lower-cased name, then DID, compared by code unit.
+ */
+export function listKey(row: { memberDid: string; roles: string }, rowsById: ReadonlyMap<string, RoleRow>, user: UserRow | undefined): ListKey {
+  // The role rows' own `powers`, as the server ranks by, not powers read from permissions.
+  const held = parseStringArray(row.roles).map((id) => rowsById.get(id)).filter((r): r is RoleRow => !!r);
+  const rank = held.some((r) => r.roleId === BUILTIN_ROLES.admin || parseStringArray(r.powers).includes('manageGroup'))
+    ? 0
+    : held.some((r) => parseStringArray(r.powers).length > 0)
+      ? 1
+      : held.some((r) => !r.isDefault)
+        ? 2
+        : 3;
+  return [rank, user ? (user.displayName || user.handle).toLowerCase() : '', row.memberDid];
+}
+
+export function compareListKeys(a: ListKey, b: ListKey): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+  return 0;
+}
+
+export function memberView(row: { memberDid: string; roles: string; joinedAt: number; confirmed: boolean }, byId: ReadonlyMap<string, RoleView>, user: UserRow | undefined): MemberView {
+  return {
+    did: row.memberDid,
+    person: personFrom(row.memberDid, user),
+    roles: sortRoles(parseStringArray(row.roles).map((id) => byId.get(id)).filter((r): r is RoleView => !!r && !r.isBot)),
+    joinedAt: row.joinedAt,
+    confirmed: row.confirmed,
+  };
 }
 
 function inviteView(row: GroupInviteRow, group: GroupView | null, invitedBy: Person): InviteView {

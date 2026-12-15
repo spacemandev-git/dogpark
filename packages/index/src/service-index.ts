@@ -36,6 +36,7 @@ import type {
   PushDeviceRow,
   RoleRow,
   RsvpRow,
+  SyncMarkRow,
   TicketRow,
   UserPrivateRow,
   UserRow,
@@ -70,6 +71,40 @@ export interface RsvpInput {
   ticketCode: string;
 }
 
+/**
+ * A page of a group's member list. Every member list is in one order: those who hold `admin` or a
+ * role with `manageGroup`, then holders of a role with any other power, then holders of another
+ * role that is not the default, then everyone else; within each, by name (the display name, or
+ * the handle without one, lowercased, compared as strings are in JavaScript), then by DID.
+ * Holders of a bot role are never listed. A member whose user row has not arrived sorts by the
+ * empty name.
+ */
+export interface MemberPageQuery {
+  /** Only members whose display name or handle contains this, in any case. Empty: everyone. */
+  query?: string;
+  /** Continues after this member: the `next` of the page before. */
+  after?: string;
+  /** At most this many, from 1 to `VIEW_LIMIT_MAX`. */
+  limit: number;
+}
+
+export interface MemberPage {
+  members: MembershipRow[];
+  /** The member to continue after, or null at the end. */
+  next: string | null;
+}
+
+/** People search over the members of some groups (a community's), best matches first. */
+export interface PeopleQuery {
+  /** Lowercased, without a leading `@`. Must not be empty. */
+  query: string;
+  limit: number;
+  /** Skips this many of the best matches, to read past ones a caller filtered out. */
+  offset?: number;
+  /** Leaves out the members of this group (for inviting people to it). */
+  notMemberOf?: string;
+}
+
 export interface ServiceIndexReads {
   getUser(did: string): UserRow | undefined;
   getUserByHandle(handle: string): UserRow | undefined;
@@ -84,6 +119,10 @@ export interface ServiceIndexReads {
   getRole(groupDid: string, roleId: string): RoleRow | undefined;
   listRoles(groupDid: string): RoleRow[];
   getMembership(groupDid: string, memberDid: string): MembershipRow | undefined;
+  /**
+   * Every member of a group, bot included. Walks the whole group: for what must reach everyone (a
+   * notification to every member, the reconciler's comparison), never for an answer to a request.
+   */
   listMembers(groupDid: string): MembershipRow[];
   listMembershipsOf(memberDid: string): MembershipRow[];
   getInvite(groupDid: string, memberDid: string): GroupInviteRow | undefined;
@@ -108,6 +147,24 @@ export interface ServiceIndexReads {
   listChatMembers(chatId: string): ChatMemberRow[];
   /** A person's notification setting for one group, chat or event, if they changed it from the defaults. */
   getNotifySetting(did: string, scope: NotifyScope, target: string): NotifySettingRow | undefined;
+
+  // Member lists, read a page at a time (see `MemberPageQuery` for the order).
+  /** One page of a group's member list. Null when `after` is not a member of the group (any more). */
+  pageMembers(groupDid: string, page: MemberPageQuery): Promise<MemberPage | null>;
+  /** Members of a group holding any of `roleIds`, in member-list order, at most `limit`. */
+  listRoleHolders(groupDid: string, roleIds: readonly string[], limit: number): Promise<MembershipRow[]>;
+  /**
+   * DIDs of people with a user row who are members (not by a bot role) of any of `groupDids` and
+   * whose handle or display name matches, best first: the handle itself (100), a handle starting
+   * with it (60), a name starting with it (50), a word of the name starting with it (40), either
+   * containing it (20); ties by DID.
+   */
+  searchPeople(groupDids: readonly string[], query: PeopleQuery): Promise<string[]>;
+  /** Everyone's setting for one group, chat or event, of those who changed it from the defaults, by DID. */
+  listNotifySettingsOn(scope: NotifyScope, target: string): NotifySettingRow[];
+
+  /** What the reconciler last saw (`SyncMarkRow`), every row. */
+  listSyncMarks(): Promise<SyncMarkRow[]>;
 
   // Point queries on the tables the API does not cache.
   getPost(uri: string): Promise<PostRow | undefined>;
@@ -214,6 +271,11 @@ export interface ServiceIndexWrites {
   notify(items: NotificationInput[]): Promise<void>;
   /** Stores a person's notification setting (JSON from `notifySettingsJson`), or deletes it when `settings` is empty. */
   setNotifySetting(did: string, scope: NotifyScope, target: string, settings: string, at: number): Promise<void>;
+
+  /** Stores what the reconciler saw, replacing rows with the same keys. */
+  putSyncMarks(rows: readonly SyncMarkRow[]): Promise<void>;
+  /** Forgets every mark of one group. */
+  deleteSyncMarks(groupDid: string): Promise<void>;
 }
 
 export interface ServiceIndexEvents {

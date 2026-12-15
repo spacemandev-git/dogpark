@@ -37,10 +37,11 @@ export async function removeGroup(db: Db, changes: ChangeCollector, groupDid: st
 		{ table: 'poll_vote', groupDid },
 		{ table: 'comment', groupDid }
 	);
-	await db`DELETE FROM social_roles WHERE group_did = ${groupDid}`;
+	// Memberships before roles: removing a role re-ranks the members still holding it (0180).
 	for (const r of await db<{ memberDid: string }[]>`DELETE FROM social_memberships WHERE group_did = ${groupDid} RETURNING member_did`) {
 		changes.touch({ table: 'membership', groupDid, did: r.memberDid });
 	}
+	await db`DELETE FROM social_roles WHERE group_did = ${groupDid}`;
 	for (const r of await db<{ memberDid: string }[]>`DELETE FROM social_group_invites WHERE group_did = ${groupDid} RETURNING member_did`) {
 		changes.touch({ table: 'group_invite', groupDid, did: r.memberDid });
 	}

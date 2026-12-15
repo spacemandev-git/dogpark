@@ -13,6 +13,7 @@ export { Profiles } from './profiles.ts';
 export { NotifySettings, type ChatMute } from './notify-settings.ts';
 export {
   Groups,
+  MEMBER_LIST_HEAD,
   computeViewer,
   groupView,
   roleView,
@@ -25,6 +26,7 @@ export {
   type InviteView,
   type JoinRequestView,
 } from './groups.ts';
+export { MemberList, MEMBER_PAGE, type MemberListState } from './member-list.ts';
 export { Feed, mergeHomeFeed, checkContent, checkPost, pollView, myVotes, upcoming, FEED_PAGE, type ContentView, type PostView, type PostInput, type PollView, type PollOptionView, type MyVotes, type CommentView, type FeedItem, type HomeFeed, type PostThread } from './feed.ts';
 export { buildCommentTree, countComments, MAX_COMMENT_DEPTH, type CommentNode, type CommentLike } from './comments.ts';
 export { Channels, groupChannels, unreadCount, CHANNEL_PAGE, type ChannelView, type ChannelGroup, type ChannelMessageView } from './channels.ts';

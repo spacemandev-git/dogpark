@@ -159,9 +159,27 @@ describe('one group', () => {
 		expect(await rows('group_roles', [PRIV], OUT)).toEqual([]);
 		expect(await rows('group_roles', [PRIV], INV)).toEqual([]);
 		expect(await rows('group_roles', [PUB], OUT)).toHaveLength(1);
-		expect(pick(await rows('group_members', [PRIV], VIP), 'memberDid')).toEqual([ADM, MEM, MOD, VIP]);
-		expect(await rows('group_members', [PRIV], OUT)).toEqual([]);
-		expect(await rows('group_members', [PUB], OUT)).toHaveLength(1);
+		expect(pick(await rows('group_members', [PRIV, 50], VIP), 'memberDid')).toEqual([ADM, MEM, MOD, VIP]);
+		expect(await rows('group_members', [PRIV, 50], OUT)).toEqual([]);
+		expect(await rows('group_members', [PRIV, 50], INV)).toEqual([]);
+		expect(await rows('group_members', [PUB, 50], OUT)).toHaveLength(1);
+	});
+
+	test('group_members is the head of the list (powers, other roles, the rest) plus my own row; bots never listed', async () => {
+		// Order: ADM and MOD hold powers, then VIP and MEM hold a non-default role, by name then DID.
+		expect(pick(await rows('group_members', [PRIV, 2], MEM), 'memberDid')).toEqual([ADM, MEM, MOD]);
+		expect(pick(await rows('group_members', [PRIV, 3], MOD), 'memberDid')).toEqual([ADM, MOD, VIP]);
+		expect(pick(await rows('group_members', [PRIV, 2], OUT), 'memberDid')).toEqual([]);
+		await t.sql`INSERT INTO social_roles (group_did, role_id, is_bot) VALUES (${PUB}, 'app', true)`;
+		await t.sql`INSERT INTO social_memberships (group_did, member_did, roles) VALUES (${PUB}, ${HOST}, '["app"]')`;
+		try {
+			expect(pick(await rows('group_members', [PUB, 50], OUT), 'memberDid')).toEqual([MEM]);
+			// The bot still sees its own membership.
+			expect(pick(await rows('group_members', [PUB, 50], HOST), 'memberDid')).toEqual([HOST, MEM]);
+		} finally {
+			await t.sql`DELETE FROM social_memberships WHERE group_did = ${PUB} AND member_did = ${HOST}`;
+			await t.sql`DELETE FROM social_roles WHERE group_did = ${PUB} AND role_id = 'app'`;
+		}
 	});
 
 	test('group_join_requests and group_invites: holders of manageMembers only', async () => {

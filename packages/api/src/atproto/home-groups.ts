@@ -102,7 +102,7 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
     },
 
     async setHandle(groupDid, handle) {
-      const actor = founderOf(groupDid);
+      const actor = await founderOf(groupDid);
       await gateway.setGroupHandle({ actor, groupDid, handle });
       // The index keeps the handle the group answers to: search and links by handle find it at once.
       const row = index.getGroup(groupDid);
@@ -114,7 +114,7 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
 
     async putCommunityRecord(groupDid, record: CommunityRecord | null) {
       await gateway.putGroupRecord({
-        actor: founderOf(groupDid),
+        actor: await founderOf(groupDid),
         groupDid,
         collection: COMMUNITY_NSID,
         rkey: SELF,
@@ -127,17 +127,8 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
    * Who acts on the group host for the community: an admin of its home group, the founder first.
    * (The service account's admin set is kept for deleting groups, CLAUDE.md.)
    */
-  function founderOf(groupDid: string): string {
-    const admins = index
-      .listMembers(groupDid)
-      .filter((m) => {
-        try {
-          return (JSON.parse(m.roles) as unknown[]).includes(BUILTIN_ROLES.admin);
-        } catch {
-          return false;
-        }
-      })
-      .sort((a, b) => a.joinedAt - b.joinedAt);
+  async function founderOf(groupDid: string): Promise<string> {
+    const admins = (await index.listRoleHolders(groupDid, [BUILTIN_ROLES.admin], 100)).sort((a, b) => a.joinedAt - b.joinedAt);
     const first = admins[0];
     if (!first) throw new Error('Nobody in the social index runs this home group, so nobody can act for it.');
     return first.memberDid;

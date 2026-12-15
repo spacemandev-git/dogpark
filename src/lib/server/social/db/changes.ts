@@ -263,7 +263,7 @@ export const VIEW_DEPENDENCIES: { readonly [V in ViewName]: { readonly [T in Cha
 		join_request: { groupDid: 0, did: 'me' }
 	},
 	group_roles: { role: { groupDid: 0 }, group: { groupDid: 0 }, membership: { groupDid: 0, did: 'me' } },
-	group_members: { membership: { groupDid: 0 }, group: { groupDid: 0 } },
+	group_members: { membership: { groupDid: 0 }, group: { groupDid: 0 }, role: { groupDid: 0 } },
 	group_join_requests: { join_request: { groupDid: 0 }, membership: { groupDid: 0, did: 'me' }, role: { groupDid: 0 } },
 	group_invites: { group_invite: { groupDid: 0 }, membership: { groupDid: 0, did: 'me' }, role: { groupDid: 0 } },
 	home_posts: { post: {}, group: {}, membership: { did: 'me' }, role: {} },
