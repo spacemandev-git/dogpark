@@ -38,6 +38,12 @@
           "resource": "repo",
           "collection": ["space.dogpark.profile"],
           "action": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "rpc",
+          "lxm": ["space.dogpark.federation.createSession"],
+          "aud": "*"
         }
       ]
     }

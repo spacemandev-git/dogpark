@@ -1,0 +1,65 @@
+/**
+ * The steps every way of signing in shares (the OAuth callback, /dev/login, the hand-off and
+ * "continue as" on the platform): starting a session on this host, and handing a person on the
+ * platform to the community host that sent them.
+ */
+
+import { redirect, type Cookies } from '@sveltejs/kit';
+import { bindingToken, hashBinding } from './atproto/binding.ts';
+import { originOfHost, publicUrl } from './config.ts';
+import { clearCookie, readCookie, setCookie } from './cookies.ts';
+import { isBindingHash, issueHandoff } from './core/handoff.ts';
+import { createSession, deleteSession } from './core/sessions.ts';
+import type { Account } from './core/types.ts';
+import { sql } from './db/index.ts';
+import { communities } from './site.ts';
+import { signedOut } from './social/identity/signed-out.ts';
+
+/** Where a community's /login asked to be sent back to, checked: a community host here, and a binding hash. */
+export interface HandoffTarget {
+	host: string;
+	binding: string;
+	name: string;
+}
+
+export function handoffTarget(host: unknown, binding: unknown): HandoffTarget | null {
+	if (typeof host !== 'string' || !isBindingHash(typeof binding === 'string' ? binding : null)) return null;
+	const site = communities().siteFor(host);
+	if (site.kind !== 'community') return null;
+	const exact = host.trim().toLowerCase();
+	// Only a host the community answers on exactly: the code is bound to it, and the browser's
+	// binding cookie lives there.
+	if (!site.community.hosts.includes(exact)) return null;
+	return { host: exact, binding: binding as string, name: site.community.name };
+}
+
+/**
+ * From a community host to the same page on the platform (`/login`, `/signup`): the browser gets
+ * a binding token in this host's cookie, and the platform gets this host and the token's hash.
+ */
+export function sendToPlatform(cookies: Cookies, host: string, path: '/login' | '/signup', returnTo: string): never {
+	const token = bindingToken(readCookie(cookies, 'handoff'));
+	setCookie(cookies, 'handoff', token);
+	redirect(303, `${publicUrl}${path}?${new URLSearchParams({ host, bind: hashBinding(token), returnTo })}`, { external: true });
+}
+
+/** Makes the code and answers where to send the browser with it. */
+export async function handOff(accountId: string, target: Pick<HandoffTarget, 'host' | 'binding'>, returnTo: string): Promise<string> {
+	const code = await issueHandoff(sql, { accountId, host: target.host, bindingHash: target.binding, returnTo });
+	return `${originOfHost(target.host)}/auth/handoff?code=${encodeURIComponent(code)}`;
+}
+
+/**
+ * Starts a session for `account` on this request's host and sets its cookie. A browser that was
+ * signed in here as someone else stops being so. Throws `SuspendedError` for a suspended account.
+ */
+export async function startSession(
+	event: { cookies: Cookies; locals: App.Locals; request: Request },
+	account: Pick<Account, 'id' | 'isSuspended'>
+): Promise<void> {
+	const session = await createSession(sql, account, { host: event.locals.host, userAgent: event.request.headers.get('user-agent') });
+	await deleteSession(sql, readCookie(event.cookies, 'session'));
+	setCookie(event.cookies, 'session', session.token);
+	const previous = event.locals.user;
+	if (previous) await signedOut({ did: previous.did, sessionId: previous.sessionId });
+}

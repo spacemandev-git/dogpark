@@ -21,12 +21,9 @@ import {
   generateKeyPair,
   keyPairFromSecretKey,
   MEDIA_CHUNK_SIZE,
-  newSignInProof,
   restoreKeyBackup,
   restoreKeyBackupAsync,
   safetyNumber,
-  setNormalizer,
-  signInChallenge,
   toBase64url,
   unwrapChatKey,
   membersDigest,
@@ -236,7 +233,7 @@ describe('messages', () => {
   const ctx = { chatKey, chatId: 'chat-a', epoch: 4, senderDid: 'did:plc:alice' };
   const payload: ChatPayload = {
     v: 1,
-    text: 'Meet at the dog park, @bob 🐾',
+    text: 'Meet at the dog yard, @bob 🐾',
     facets: [{ index: { byteStart: 22, byteEnd: 26 }, features: [{ $type: NSID.mention, did: 'did:plc:bob' }] }],
     media: [
       {
@@ -502,29 +499,22 @@ describe('passphrase check', () => {
     expect(checkPassphrase('🐕🐈🐇🐿🦊🐕🐈🐇🐿🦊🐕🐈').length).toBe(12);
   });
 
-  test('a runtime that cannot normalize text is refused, until a normalizer is installed', () => {
+  test('a runtime that cannot normalize text is refused, rather than derive a key no other device would', () => {
     const real = String.prototype.normalize;
     const passphrase = 'cafe\u0301 au lait at noon';
     const pair = generateKeyPair();
     const backup = createKeyBackup(pair.secretKey, passphrase, { params: { n: 2 ** 15, r: 8, p: 1 } });
-    // NativeScript's engine: `normalize` exists and hands its input back unchanged.
+    // A JS engine without Unicode tables: `normalize` exists and hands its input back unchanged.
     String.prototype.normalize = function () {
       return String(this);
     };
     try {
-      setNormalizer(null);
-      expect(codeOf(() => restoreKeyBackup(backup, passphrase))).toBe('Unsupported');
-      // The app installs the operating system's normalizer; a backup made elsewhere then opens.
-      setNormalizer((text) => real.call(text, 'NFKC'));
-      expect(restoreKeyBackup(backup, 'caf\u00e9 au lait at noon').secretKey).toEqual(pair.secretKey);
-      // One that does nothing is refused like the engine's own.
-      setNormalizer((text) => text);
       expect(codeOf(() => restoreKeyBackup(backup, passphrase))).toBe('Unsupported');
     } finally {
       String.prototype.normalize = real;
-      setNormalizer(null);
     }
-    expect(restoreKeyBackup(backup, passphrase).secretKey).toEqual(pair.secretKey);
+    // Composed or not, the same passphrase opens it.
+    expect(restoreKeyBackup(backup, 'caf\u00e9 au lait at noon').secretKey).toEqual(pair.secretKey);
   });
 });
 
@@ -540,16 +530,5 @@ describe('safety number', () => {
     expect(safetyNumber(a, { ...b, publicKey: generateKeyPair().publicKey }).digits).not.toBe(n.digits);
     expect(safetyNumber({ ...a, did: 'did:plc:mallory' }, b).digits).not.toBe(n.digits);
     expect(codeOf(() => safetyNumber(a, { ...b, publicKey: unhex(LOW_ORDER_POINTS[2]!) }))).toBe('LowOrderKey');
-  });
-});
-
-describe('sign-in proof', () => {
-  test('the challenge is the hex SHA-256 the API computes', () => {
-    // FIPS 180-2's "abc" vector, and what node:crypto gives for the same string.
-    expect(signInChallenge('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-    const proof = newSignInProof();
-    expect(proof.verifier.length).toBe(43);
-    expect(proof.challenge).toBe(new Bun.CryptoHasher('sha256').update(proof.verifier).digest('hex'));
-    expect(newSignInProof().verifier).not.toBe(proof.verifier);
   });
 });

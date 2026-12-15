@@ -1,0 +1,44 @@
+# A rehearsal of compose.yaml on a machine with no public name (docs/self-hosting.md, "Trying it
+# locally"): Caddy signs with its own local CA instead of Let's Encrypt, and the services reach
+# each other's https:// names through Caddy on the compose network, trusting that CA. Use a DOMAIN
+# under .test, not .localhost: runtimes resolve *.localhost to their own loopback, never to Caddy.
+#
+#   docker compose --env-file .env.local -f compose.yaml -f compose.local.yaml up -d
+#
+# .env.local must set PLC_URL to a PLC directory of your own (scripts/atproto-dev runs one) and
+# PDS_CRAWLERS to nothing: never register made-up names in plc.directory or announce them to
+# bsky.network.
+services:
+  caddy:
+    environment:
+      CADDY_GLOBAL_EXTRA: local_certs
+    networks:
+      default:
+        aliases:
+          - ${DOMAIN}
+          - pds.${DOMAIN}
+          - groups.${DOMAIN}
+          - ${COMMUNITY_SLUG}.${DOMAIN}
+  web:
+    environment:
+      NODE_EXTRA_CA_CERTS: /caddy/caddy/pki/authorities/local/root.crt
+    volumes:
+      - caddy_data:/caddy:ro
+  pds:
+    environment:
+      PDS_DID_PLC_URL: ${PLC_URL:?a local PLC directory}
+      PDS_CRAWLERS: ""
+      NODE_EXTRA_CA_CERTS: /caddy/caddy/pki/authorities/local/root.crt
+      # Here every name resolves to a private address (Caddy on the compose network), which the
+      # PDS refuses to call otherwise. On a real server the names are public: leave it on.
+      PDS_DISABLE_SSRF_PROTECTION: "true"
+    volumes:
+      - caddy_data:/caddy:ro
+  groups:
+    environment:
+      PLC_URL: ${PLC_URL:?a local PLC directory}
+      PDS_CRAWLERS: ""
+      NODE_EXTRA_CA_CERTS: /caddy/caddy/pki/authorities/local/root.crt
+      SSL_CERT_FILE: /caddy/caddy/pki/authorities/local/root.crt
+    volumes:
+      - caddy_data:/caddy:ro

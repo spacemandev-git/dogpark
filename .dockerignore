@@ -1,29 +1,28 @@
-# Build context of infra/app/Dockerfile (the repository root). The other images build from their
-# own infra/<app> directory and do not read this file.
-#
-# Dependencies are installed inside the image for Linux, so no local node_modules may leak in.
-**/node_modules
-**/.svelte-kit
-**/build
-**/dist
+# The web image's build context is the repository root; only what the Dockerfile COPYs matters.
+# Keep secrets, local data and build output out of it (and so out of Fly's remote builder).
+# packages/ (the social space's workspace) stays in: the build needs it. lexicons/ is only
+# published to a PDS, never read by the app.
 .git
+.github
+.vscode
+.tools
 .data
-.spacetime
-*.log
+.svelte-kit
+build
+**/node_modules
+reports
+docs
+infra
+lexicons
+*.local
 .DS_Store
 
-# Secrets never enter an image.
+# Secrets and local settings: never sent anywhere.
 .env
 .env.*
 !.env.example
-infra/**/.secrets*
-*.pem
-*.p8
+infra/.secrets.env
+**/.secrets.env
 
-# Not part of the app image.
-apps/mobile
-spacetime
-scripts
-infra
-docs
-docker-compose.yml
+# Tests are not part of the image.
+**/*.test.ts

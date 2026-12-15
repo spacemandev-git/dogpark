@@ -8,5 +8,6 @@ if [ -f "$here/.data/network.pid" ]; then
   kill -9 "$pid" 2>/dev/null || true
   rm -f "$here/.data/network.pid"
 fi
+# network.mjs stops it on the way out; this catches a network that was killed instead.
 docker rm -f dogpark-dev-group-host >/dev/null 2>&1 || true
 echo "The network is stopped."

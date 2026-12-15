@@ -94,7 +94,7 @@ export function fromMeters(meters: number, unit: DistanceUnit): number {
   return round(meters / METERS_PER[unit], 1);
 }
 
-/** `5 mi`, `2.5 km`. Written by hand: the mobile runtime has no `toLocaleString`. */
+/** `5 mi`, `2.5 km`. Written by hand so every runtime formats it the same, whatever its locale tables. */
 export function formatDistance(meters: number, unit: DistanceUnit): string {
   const value = fromMeters(meters, unit);
   return `${Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1)} ${unit}`;

@@ -1,0 +1,31 @@
+/**
+ * One plain sentence for an `admin_audit` row, for the audit log and an account's page. The raw
+ * detail is shown beside it, so this only has to be right, not complete.
+ */
+
+const n = (value: unknown) => (typeof value === 'number' ? value.toLocaleString('en-US') : '?');
+const s = (value: unknown) => (typeof value === 'string' && value ? value : null);
+
+export function describeAudit(action: string, detail: Record<string, unknown>): string {
+	const reason = s(detail.reason);
+	const withReason = (text: string) => (reason ? `${text}. Reason: ${reason}` : text);
+	switch (action) {
+		case 'admin.bootstrap':
+			return detail.via === 'did' ? 'Made a site admin at sign-in: their DID is in SITE_ADMIN_DIDS' : 'Made a site admin at sign-in: their confirmed email is in ADMIN_EMAILS';
+		case 'account.suspend':
+			return withReason(`Suspended, ending ${n(detail.sessionsEnded)} session(s)`);
+		case 'account.restore':
+			return withReason('Restored');
+		case 'sessions.revoke':
+			return withReason(`Signed out everywhere (${n(detail.sessionsEnded)} session(s))`);
+		case 'invite.create': {
+			const uses = typeof detail.useCount === 'number' && detail.useCount > 1 ? ` for ${n(detail.useCount)} accounts` : '';
+			const note = s(detail.note);
+			return `Made invite code ${s(detail.code) ?? '?'}${uses}${note ? ` (${note})` : ''}`;
+		}
+		case 'invite.disable':
+			return withReason(`Disabled invite code ${s(detail.code) ?? '?'}`);
+		default:
+			return withReason(action);
+	}
+}

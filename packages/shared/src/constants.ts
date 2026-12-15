@@ -1,8 +1,6 @@
-/** Product-wide constants. Pure data: safe to import from the API, the web app and the mobile app. */
+/** Constants of the social space. Pure data: safe to import from the API, the web app and the tests. */
 
-export const APP_NAME = 'Dog Park';
-
-/** Lexicon NSIDs. All Dog Park lexicons live flat under `space.dogpark.*` so one `_lexicon` TXT record covers them. */
+/** Lexicon NSIDs. All the social space's lexicons live flat under `space.dogpark.*` so one `_lexicon.dogpark.space` TXT record covers them. */
 export const NSID = {
   // Space types (lexicons of `"type": "space"`).
   boardSpace: 'space.dogpark.board',
@@ -107,17 +105,18 @@ export const NOTIFICATION_KINDS = [
   'eventCancelled',
   /** Someone said they are going to or interested in an event; for its host. */
   'eventRsvp',
+  /**
+   * A group someone was in was deleted, by its admins or its community's. `subjectUri` is the
+   * group's DID and `preview` its name, then the reason the community gave, if any. Not tied to
+   * the group (`groupDid` empty), which no longer exists.
+   */
+  'groupDeleted',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
-export const PUSH_PLATFORMS = ['web', 'ios', 'android'] as const;
+/** Web Push is the only kind: the product is the website, installed as a PWA. */
+export const PUSH_PLATFORMS = ['web'] as const;
 export type PushPlatform = (typeof PUSH_PLATFORMS)[number];
 
 export const REPORT_REASONS = ['spam', 'violation', 'misleading', 'nsfw', 'rude', 'other'] as const;
 export type ReportReason = (typeof REPORT_REASONS)[number];
-
-/** `aud` of the JWTs the API mints for SpacetimeDB connections. The module rejects any other audience. */
-export const STDB_AUDIENCE = 'dogpark-stdb';
-/** `sub` of the API's own SpacetimeDB identity, which owns the database. */
-export const STDB_SERVICE_SUBJECT = 'service:dogpark-api';
-export const STDB_DATABASE = 'dogpark';

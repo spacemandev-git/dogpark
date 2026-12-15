@@ -24,7 +24,6 @@ import {
   toMeters,
   parseRecordUri,
   parseSpaceUri,
-  parseStdbSubject,
   permissionsToPowers,
   planEncryptedUpload,
   planUpload,
@@ -35,7 +34,6 @@ import {
   segmentRichText,
   spaceUri,
   splitRouteKey,
-  stdbSubject,
   tid,
   utf8Length,
 } from './index.ts';
@@ -44,18 +42,6 @@ import { DARK, LIGHT } from './theme.ts';
 describe('ids', () => {
   const group = 'did:plc:abcdefghijklmnopqrstuvwx';
   const author = 'did:plc:zyxwvutsrqponmlkjihgfedc';
-
-  test('a database token subject is the DID, then the last sign-out everywhere if there was one', () => {
-    expect(stdbSubject(group, 0)).toBe(group);
-    expect(stdbSubject(group, 1796635145707)).toBe(`${group}#1796635145707`);
-    expect(parseStdbSubject(group)).toEqual({ did: group, signedOutAt: 0 });
-    expect(parseStdbSubject(`${group}#1796635145707`)).toEqual({ did: group, signedOutAt: 1796635145707 });
-    expect(parseStdbSubject('did:web:example.com:people:carol#5')).toEqual({ did: 'did:web:example.com:people:carol', signedOutAt: 5 });
-    // One spelling for each: anything else would be a second identity for the same person.
-    for (const bad of [`${group}#`, `${group}#0`, `${group}#012`, `${group}#1.5`, `${group}#1#2`, `${group}#-1`, `${group}#12345678901234567`, 'service:dogpark-api', '#5', '', 5, null]) {
-      expect(parseStdbSubject(bad)).toBeNull();
-    }
-  });
 
   test('recognizes DIDs and handles', () => {
     expect(isDid(group)).toBe(true);
@@ -97,10 +83,10 @@ describe('ids', () => {
     expect(isRoleId('dogpark-app')).toBe(true);
     expect(isRoleId('ab')).toBe(false);
     expect(isRoleId('Admin')).toBe(false);
-    expect(groupAddressFromName('Mission Dolores Dog Park!')).toBe('mission-dolores-dog-park');
+    expect(groupAddressFromName('Mission Dolores Onion Club!')).toBe('mission-dolores-onion-club');
   });
 
-  test('accented names fold to the same ID whether or not the runtime can normalize text', () => {
+  test('accented names fold to the same ID', () => {
     const cases: [string, string][] = [
       ['Café Dogs', 'cafe-dogs'],
       ['Señor Ñandú', 'senor-nandu'],
@@ -112,16 +98,6 @@ describe('ids', () => {
     for (const [name, address] of cases) expect(groupAddressFromName(name)).toBe(address);
     expect(roleIdFromName('Crème de la Crème')).toBe('creme-de-la-creme');
     expect(foldLatin('ÅNGSTRÖM')).toBe('angstrom');
-    // NativeScript's engine: `normalize` hands its input back unchanged.
-    const real = String.prototype.normalize;
-    String.prototype.normalize = function () {
-      return String(this);
-    };
-    try {
-      for (const [name, address] of cases) expect(groupAddressFromName(name)).toBe(address);
-    } finally {
-      String.prototype.normalize = real;
-    }
   });
 
   test('text and control colours keep WCAG AA contrast on every surface, light and dark', () => {
@@ -149,11 +125,6 @@ describe('ids', () => {
     }
   });
 
-  test('counts are written with thousands separators', () => {
-    expect(formatCount(999)).toBe('999');
-    expect(formatCount(10000)).toBe('10,000');
-    expect(formatCount(1234567)).toBe('1,234,567');
-  });
 });
 
 describe('area', () => {

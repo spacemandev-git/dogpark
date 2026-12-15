@@ -15,7 +15,7 @@ stop() {
 }
 trap stop TERM INT
 
-# The host reads its whole configuration from the environment (docs/reference/config.md).
+# The host reads its whole configuration from the environment (docs/reference/config.md upstream).
 PORT="$host_port" group-host &
 pids+=($!)
 

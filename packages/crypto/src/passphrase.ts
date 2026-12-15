@@ -23,23 +23,6 @@ export interface PassphraseCheck {
   message: string;
 }
 
-/** Puts a string in Unicode normalization form NFKC. */
-export type Nfkc = (text: string) => string;
-
-let installed: Nfkc | null = null;
-let normalizationChecked = false;
-
-/**
- * Replaces the NFKC normalizer, or restores the runtime's own with `null`. For a JS engine built
- * without Unicode tables (NativeScript's), where `String.prototype.normalize` hands its input
- * back unchanged: install the operating system's normalizer there (`java.text.Normalizer` on
- * Android, `precomposedStringWithCompatibilityMapping` on iOS).
- */
-export function setNormalizer(normalizer: Nfkc | null): void {
-  installed = normalizer;
-  normalizationChecked = false;
-}
-
 /**
  * NFKC normalization. If the normalizer is missing or a no-op, the same passphrase would derive a
  * different key on different devices, so this refuses to run rather than silently produce an
@@ -47,21 +30,17 @@ export function setNormalizer(normalizer: Nfkc | null): void {
  */
 export function normalizePassphrase(passphrase: string): string {
   if (typeof passphrase !== 'string') throw new CryptoError('InvalidInput', 'Passphrase must be a string.');
-  const nfkc: Nfkc = installed ?? ((text) => text.normalize('NFKC'));
-  if (!normalizationChecked) {
-    // U+FB01 (ﬁ ligature) → "fi" and U+FF21 (fullwidth A) → "A" only under compatibility normalization.
-    let works = false;
-    try {
-      works = nfkc('ﬁＡ') === 'fiA' && nfkc('e\u0301') === '\u00e9';
-    } catch {
-      works = false;
-    }
-    if (!works) {
-      throw new CryptoError('Unsupported', 'This device cannot normalize text, so it cannot create or open a key backup.');
-    }
-    normalizationChecked = true;
+  // U+FB01 (ﬁ ligature) → "fi" and U+FF21 (fullwidth A) → "A" only under compatibility normalization.
+  let works = false;
+  try {
+    works = 'ﬁＡ'.normalize('NFKC') === 'fiA' && 'e\u0301'.normalize('NFKC') === '\u00e9';
+  } catch {
+    works = false;
   }
-  return nfkc(passphrase);
+  if (!works) {
+    throw new CryptoError('Unsupported', 'This device cannot normalize text, so it cannot create or open a key backup.');
+  }
+  return passphrase.normalize('NFKC');
 }
 
 export function passphraseBytes(passphrase: string): Uint8Array {

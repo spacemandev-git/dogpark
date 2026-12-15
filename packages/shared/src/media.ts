@@ -78,7 +78,7 @@ export function planEncryptedUpload(mime: string, size: number): UploadPlan {
   };
 }
 
-/** A whole number with thousands separators: 10000 becomes "10,000". (`toLocaleString` adds none on a JS engine without Intl data.) */
+/** A whole number with thousands separators: 10000 becomes "10,000", the same on the server and in every browser. */
 export function formatCount(value: number): string {
   return String(Math.trunc(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }

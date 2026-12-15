@@ -1,0 +1,127 @@
+/**
+ * /account, on the platform: a person's name, bio and picture (the same in every community), where
+ * they are signed in, signing out of one place or everywhere, and deleting what Dog Park keeps
+ * about them.
+ */
+
+import { fail, redirect } from '@sveltejs/kit';
+import { signInPolicy } from '#lib/server/config.ts';
+import { clearCookie } from '#lib/server/cookies.ts';
+import { AvatarError, processAvatar, removeAvatar, storeAvatar } from '#lib/server/account/avatar.ts';
+import { deleteAccountData, parseProfile, PROFILE_LIMITS, updateProfile } from '#lib/server/account/profile.ts';
+import { getAccountById } from '#lib/server/core/accounts.ts';
+import { deleteSessionById, listSessions } from '#lib/server/core/sessions.ts';
+import { completeSignIn } from '#lib/server/core/signin.ts';
+import { sql } from '#lib/server/db/index.ts';
+import { requirePlatform, requireUser } from '#lib/server/guards.ts';
+import { endOAuthSession } from '#lib/server/atproto/end.ts';
+import { describeAccount, forgetSession, restoreSession, SignInError } from '#lib/server/atproto/flow.ts';
+import { getOAuth } from '#lib/server/atproto/index.ts';
+import { communities } from '#lib/server/site.ts';
+import { signedOut } from '#lib/server/social/identity/signed-out.ts';
+import type { Actions, PageServerLoad, RequestEvent } from './$types';
+
+function signedIn(event: Pick<RequestEvent, 'locals' | 'url'>) {
+	requirePlatform(event);
+	return requireUser(event);
+}
+
+/** A session's host, as people know it: "Dog Park" or the community's name. */
+function placeName(host: string): string {
+	const site = communities().siteFor(host);
+	return site.kind === 'community' ? site.community.name : 'Dog Park';
+}
+
+export const load: PageServerLoad = async (event) => {
+	const user = signedIn(event);
+	const account = await getAccountById(sql, user.id);
+	if (!account) redirect(303, '/');
+	const sessions = await listSessions(sql, user.id);
+	return {
+		account: {
+			id: account.id,
+			did: account.did,
+			handle: account.handle,
+			email: account.email,
+			emailVerified: account.emailVerified,
+			name: account.name,
+			bio: account.bio ?? '',
+			avatarVersion: account.avatarVersion
+		},
+		limits: PROFILE_LIMITS,
+		sessions: sessions.map((s) => ({
+			id: s.id,
+			place: placeName(s.host),
+			host: s.host,
+			device: s.userAgent,
+			lastSeenAt: s.lastSeenAt,
+			current: s.id === user.sessionId
+		}))
+	};
+};
+
+export const actions: Actions = {
+	profile: async (event) => {
+		const user = signedIn(event);
+		const { values, errors } = parseProfile(await event.request.formData());
+		if (Object.keys(errors).length) return fail(400, { action: 'profile' as const, values, errors });
+		await updateProfile(sql, user.id, values);
+		return { action: 'profile' as const, saved: true };
+	},
+
+	avatar: async (event) => {
+		const user = signedIn(event);
+		const file = (await event.request.formData()).get('avatar');
+		if (!(file instanceof File)) return fail(400, { action: 'avatar' as const, error: 'Choose a picture to upload.' });
+		try {
+			await storeAvatar(sql, user.id, await processAvatar(new Uint8Array(await file.arrayBuffer())));
+		} catch (err) {
+			if (err instanceof AvatarError) return fail(400, { action: 'avatar' as const, error: err.message });
+			throw err;
+		}
+		return { action: 'avatar' as const, saved: true };
+	},
+
+	removeAvatar: async (event) => {
+		const user = signedIn(event);
+		await removeAvatar(sql, user.id);
+		return { action: 'avatar' as const, removed: true };
+	},
+
+	/** Ends one of their own sessions elsewhere: a community's, or another browser's. */
+	endSession: async (event) => {
+		const user = signedIn(event);
+		const id = String((await event.request.formData()).get('session') ?? '');
+		if (!/^[0-9a-f-]{36}$/i.test(id) || id === user.sessionId) return fail(400, { action: 'sessions' as const, error: 'Use Sign out for this browser.' });
+		if (await deleteSessionById(sql, user.id, id)) await signedOut({ did: user.did, sessionId: id });
+		return { action: 'sessions' as const, ended: true };
+	},
+
+	/** Asks their server again about their email: for someone who has just confirmed it there. */
+	recheck: async (event) => {
+		const user = signedIn(event);
+		const oauth = await getOAuth();
+		try {
+			const { identity } = await describeAccount(oauth, await restoreSession(oauth, user.did));
+			await completeSignIn(sql, identity, signInPolicy);
+		} catch (err) {
+			if (!(err instanceof SignInError)) throw err;
+			redirect(303, '/login?error=session-gone&returnTo=%2Faccount');
+		}
+		redirect(303, '/account');
+	},
+
+	/** Deletes what Dog Park keeps about them, and signs them out everywhere. */
+	delete: async (event) => {
+		const user = signedIn(event);
+		const form = await event.request.formData();
+		const typed = String(form.get('confirm') ?? '').trim().toLowerCase();
+		const expected = (user.handle ?? user.did).toLowerCase();
+		if (typed !== expected) return fail(400, { action: 'delete' as const, error: `Type ${expected} to confirm.` });
+		await endOAuthSession(sql, user.did, (did) => getOAuth().then((oauth) => forgetSession(oauth, did)));
+		await deleteAccountData(sql, user);
+		await signedOut({ did: user.did, sessionId: null });
+		clearCookie(event.cookies, 'session');
+		redirect(303, '/');
+	}
+};

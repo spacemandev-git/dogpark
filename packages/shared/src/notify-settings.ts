@@ -1,6 +1,6 @@
 /**
  * Per-group, per-chat and per-event notification settings: their shapes, defaults, parsing, and
- * which setting decides a given notification. Pure, so the module (which applies the settings
+ * which setting decides a given notification. Pure, so the index (which applies the settings
  * where it stores every notification), the API (which applies them to chat pushes and to who is
  * told of a new post) and the clients (which show them) all read them the same way.
  *

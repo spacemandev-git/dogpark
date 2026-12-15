@@ -1,0 +1,82 @@
+# The one public entrance of a self-hosted Dog Park (docs/self-hosting.md): Caddy terminates TLS for
+# every name and passes each to its service on the compose network. Certificates come from Let's
+# Encrypt over HTTP-01/TLS-ALPN, so no DNS credentials are needed: the names it knows ahead of time
+# are listed below, and the two wildcards (people's handles under .pack., groups' under .groups.)
+# get each name's certificate the first time someone asks, after the service that owns the name
+# says it is real (the `ask` router on :9000). Made-up names cannot spend the certificate limits.
+#
+# DOMAIN and COMMUNITY_SLUG come from the environment (compose.yaml). CADDY_GLOBAL_EXTRA adds
+# global options: `local_certs` for a run on a machine with no public name (compose.local.yaml).
+
+{
+	email {$ACME_EMAIL}
+	admin off
+	{$CADDY_GLOBAL_EXTRA}
+	on_demand_tls {
+		ask http://127.0.0.1:9000/ask
+	}
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+(proxy_common) {
+	encode zstd gzip
+	header -Server
+}
+
+# The platform pages (sign-in, sign-up, accounts) and the OAuth client, and the community itself.
+{$DOMAIN}, www.{$DOMAIN}, {$COMMUNITY_SLUG}.{$DOMAIN} {
+	import proxy_common
+	@www host www.{$DOMAIN}
+	redir @www https://{$DOMAIN}{uri} permanent
+	reverse_proxy web:3000 {
+		# Event streams stay open as long as a tab does.
+		flush_interval -1
+	}
+}
+
+# The account server, and every person's handle under .pack. (only /.well-known/atproto-did is
+# asked there).
+pds.{$DOMAIN} {
+	import proxy_common
+	reverse_proxy pds:3000
+}
+*.pack.{$DOMAIN} {
+	tls {
+		on_demand
+	}
+	reverse_proxy pds:3000
+}
+
+# The group host (its image carries its own path split on :8080) and its groups' addresses.
+groups.{$DOMAIN} {
+	reverse_proxy groups:8080 {
+		stream_timeout 0
+	}
+}
+*.groups.{$DOMAIN} {
+	tls {
+		on_demand
+	}
+	reverse_proxy groups:8080 {
+		stream_timeout 0
+	}
+}
+
+# Not public (the port is not published). Caddy asks here before getting an on-demand certificate:
+# a handle's name goes to the PDS (200 when an account has it), a group's name to the group host
+# (200 when the group exists and is on). Anything else is refused.
+http://127.0.0.1:9000 {
+	@pack expression `{query.domain}.endsWith(".pack.{$DOMAIN}")`
+	handle @pack {
+		rewrite * /tls-check?domain={query.domain}
+		reverse_proxy pds:3000
+	}
+	@group expression `{query.domain}.endsWith(".groups.{$DOMAIN}")`
+	handle @group {
+		rewrite * /tls/ask?domain={query.domain}
+		reverse_proxy groups:2600
+	}
+	respond 404
+}

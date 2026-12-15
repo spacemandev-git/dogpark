@@ -1,32 +1,78 @@
 {
-  "name": "dogpark",
-  "private": true,
-  "type": "module",
-  "packageManager": "bun@1.3.14",
-  "workspaces": [
-    "packages/*",
-    "apps/api",
-    "apps/web"
-  ],
-  "scripts": {
-    "dev": "bun run scripts/dev.ts",
-    "dev:api": "bun run --cwd apps/api dev",
-    "dev:web": "bun run --cwd apps/web dev",
-    "build": "bun run build:web && bun run build:api",
-    "build:web": "bun run --cwd apps/web build",
-    "build:api": "bun run --cwd apps/api build",
-    "test": "bun run test:unit",
-    "test:unit": "bun test packages apps/api",
-    "typecheck": "bun run --filter '*' typecheck && tsc -p scripts/tsconfig.json",
-    "smoke": "bun run scripts/smoke.ts",
-    "stdb:publish": "bun run scripts/stdb.ts publish",
-    "stdb:generate": "bun run scripts/stdb.ts generate",
-    "lexicons:publish": "bun run scripts/publish-lexicons.ts",
-    "secrets:generate": "bun run scripts/generate-secrets.ts",
-    "deploy": "bun run scripts/deploy.ts"
-  },
-  "devDependencies": {
-    "@types/bun": "^1.3.14",
-    "typescript": "~5.9.3"
-  }
+	"name": "dogpark",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"workspaces": [
+		"packages/*"
+	],
+	"imports": {
+		"#lib": "./src/lib/index.js",
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "bun --bun vite dev",
+		"build": "bun --bun vite build",
+		"start": "bun ./build",
+		"preview": "vite preview",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"test": "bun test",
+		"test:social-pg": "SOCIAL_TEST_INDEX=pg bun test --preload ./src/lib/server/social/index/route-suite.preload.ts packages/api",
+		"db:up": "docker compose up -d --wait",
+		"db:setup": "bun scripts/dev-db.ts",
+		"db:migrate": "bun scripts/migrate.ts",
+		"secrets:generate": "bun scripts/secrets.ts",
+		"deploy": "bun scripts/deploy.ts",
+		"icons": "bun scripts/icons.ts",
+		"pwa:check": "bun scripts/pwa-check.ts",
+		"social:check": "bun scripts/social-check.ts",
+		"typecheck:packages": "bun run --filter '@dogpark/*' typecheck"
+	},
+	"devDependencies": {
+		"@atproto/lex": "^0.8.1",
+		"@atproto/lex-space": "^0.1.0",
+		"@fontsource-variable/jetbrains-mono": "^5.3.1",
+		"@fontsource-variable/space-grotesk": "^5.3.1",
+		"@fontsource/anton": "^5.3.1",
+		"@lucide/svelte": "^1.89.0",
+		"@noble/ciphers": "2.4.0",
+		"@noble/curves": "2.5.0",
+		"@noble/hashes": "2.5.0",
+		"@dogpark/api": "workspace:*",
+		"@dogpark/client": "workspace:*",
+		"@dogpark/communities": "workspace:*",
+		"@dogpark/crypto": "workspace:*",
+		"@dogpark/index": "workspace:*",
+		"@dogpark/shared": "workspace:*",
+		"@sveltejs/adapter-bun": "^1.0.3",
+		"@sveltejs/kit": "^3.2.0",
+		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@types/bun": "^1.4.5",
+		"@types/leaflet": "1.9.20",
+		"@types/node": "^24",
+		"@types/web-push": "^3.6.4",
+		"hono": "^4.13.23",
+		"jsqr": "1.4.0",
+		"leaflet": "1.9.4",
+		"puppeteer-core": "^26.1.0",
+		"qrcode-generator": "2.0.4",
+		"svelte": "^5.57.3",
+		"svelte-check": "^4.7.8",
+		"typescript": "^6.0.3",
+		"vite": "^8.3.8",
+		"web-push": "^4.0.0"
+	},
+	"dependencies": {
+		"@atproto/jwk-jose": "^0.2.5",
+		"@atproto/oauth-client": "^0.10.2",
+		"jose": "^6.3.1",
+		"postgres": "^4.3.0",
+		"sharp": "^0.35.6",
+		"valibot": "^1.6.0"
+	},
+	"engines": {
+		"bun": ">=1.3.14"
+	}
 }

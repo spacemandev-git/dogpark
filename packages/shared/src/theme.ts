@@ -1,7 +1,7 @@
 /**
- * Design tokens: flat, modern, pastel. The web app turns these into CSS custom properties and the
- * NativeScript app into its stylesheet, so both read the same values. Flat means no drop shadows and
- * no gradients: depth comes from tonal fills and 1px lines.
+ * Design tokens of the social space: flat, plain and readable, in Dog Park's colours. The web app
+ * turns these into CSS custom properties. Flat means no drop shadows and no gradients: depth comes
+ * from tonal fills and 1px lines.
  */
 
 import type { FlairColor } from './records.ts';
@@ -20,9 +20,9 @@ export interface Palette {
   ink: string;
   inkSoft: string;
   inkFaint: string;
-  /** Brand pastel: fills, selected tabs, avatars. */
+  /** Brand fill: selected tabs, avatars, highlights. */
   primary: string;
-  /** Brand strong: primary buttons and links. */
+  /** Brand action colour: primary buttons and links. */
   primaryStrong: string;
   /** Text on `primaryStrong`. */
   onPrimary: string;
@@ -39,71 +39,82 @@ export interface Palette {
   overlay: string;
 }
 
+// Both palettes are Dog Park's colours (`src/lib/styles/tokens.css` in the webapp: the rift
+// grounds for surfaces, core white for ink, cyan and cobalt for actions), toned for reading rather
+// than display. Dark is the default, as the rest of the site is dark. Every text and control pair
+// meets WCAG AA (checked by the web app's theme test).
+
 export const LIGHT: Palette = {
-  bg: '#FBF8F3',
+  bg: '#FAF9FE',
   surface: '#FFFFFF',
-  surfaceAlt: '#F4EFE8',
-  line: '#E9E2D8',
-  controlLine: '#8C8799',
-  ink: '#2F2A3B',
-  inkSoft: '#655F74',
-  inkFaint: '#6F6B79',
-  primary: '#BFE6D0',
-  primaryStrong: '#287B57',
+  surfaceAlt: '#F0ECF8',
+  line: '#E2DBF0',
+  controlLine: '#7D7299',
+  ink: '#110622',
+  inkSoft: '#4A3D68',
+  inkFaint: '#5F5480',
+  primary: '#E3DCFF',
+  primaryStrong: '#2A2BFF',
   onPrimary: '#FFFFFF',
-  primaryInk: '#1C5A40',
-  danger: '#B03D51',
-  dangerSoft: '#FBDDE2',
-  success: '#277754',
-  successSoft: '#D5F0E1',
-  warning: '#8F6509',
-  warningSoft: '#FCEFC4',
-  focus: '#8E6FD1',
-  overlay: 'rgba(47, 42, 59, 0.45)',
+  primaryInk: '#22107A',
+  danger: '#C4102B',
+  dangerSoft: '#FFE0E5',
+  success: '#1C6B0C',
+  successSoft: '#DDF7D4',
+  warning: '#6E5A00',
+  warningSoft: '#FFF6C2',
+  focus: '#C8007A',
+  overlay: 'rgba(17, 6, 34, 0.5)',
 };
 
 export const DARK: Palette = {
-  bg: '#1D1A26',
-  surface: '#272332',
-  surfaceAlt: '#312C3F',
-  line: '#3D374C',
-  controlLine: '#8A839B',
-  ink: '#F2EEF8',
-  inkSoft: '#BDB6CC',
-  inkFaint: '#9993A8',
-  primary: '#2E5A47',
-  primaryStrong: '#8FD9B3',
-  onPrimary: '#12281E',
-  primaryInk: '#CFF1DF',
-  danger: '#F28CA0',
-  dangerSoft: '#4A2530',
-  success: '#8FD9B3',
-  successSoft: '#24443A',
-  warning: '#F0CF76',
-  warningSoft: '#4A3D1B',
-  focus: '#C3ADF5',
-  overlay: 'rgba(0, 0, 0, 0.6)',
+  bg: '#05020A',
+  surface: '#110622',
+  surfaceAlt: '#1C0B36',
+  line: '#341763',
+  controlLine: '#8C7BBF',
+  ink: '#FAF9FE',
+  inkSoft: '#B9A8DC',
+  inkFaint: '#9F8ECB',
+  primary: '#341763',
+  primaryStrong: '#00F0FF',
+  onPrimary: '#05020A',
+  primaryInk: '#FAF9FE',
+  danger: '#FF5C72',
+  dangerSoft: '#3D0A1C',
+  success: '#5CFF2E',
+  successSoft: '#123A0A',
+  warning: '#FFE600',
+  warningSoft: '#3A3300',
+  focus: '#00F0FF',
+  overlay: 'rgba(5, 2, 10, 0.72)',
 };
 
-/** Pastel accents, each a soft fill and an ink that reads on it. Used for flairs, tags and avatars. */
+/**
+ * Accents, each a fill and an ink that reads on it. Used for role flairs, tags and avatars. The
+ * names are stored in flair records and never change; what each shows is Dog Park's: green is
+ * the acid green, lavender the rift violet, sky the cyan, rose the magenta, butter the volt yellow,
+ * peach the crimson, mint between cyan and green, slate the seam's grey-violet.
+ */
 export const ACCENTS: Record<FlairColor, { light: { fill: string; ink: string }; dark: { fill: string; ink: string } }> = {
-  green: { light: { fill: '#C8ECD8', ink: '#1C5A40' }, dark: { fill: '#2E5A47', ink: '#CFF1DF' } },
-  lavender: { light: { fill: '#DDD0F7', ink: '#4B2E91' }, dark: { fill: '#45376B', ink: '#E1D6FA' } },
-  peach: { light: { fill: '#FFD9C4', ink: '#8A3F17' }, dark: { fill: '#623A27', ink: '#FFDCCB' } },
-  sky: { light: { fill: '#C9E5FA', ink: '#17507F' }, dark: { fill: '#274A66', ink: '#CFE8FB' } },
-  butter: { light: { fill: '#FBECB3', ink: '#6E4F04' }, dark: { fill: '#574719', ink: '#FBEEC0' } },
-  rose: { light: { fill: '#FAD0DC', ink: '#8C2548' }, dark: { fill: '#5E2B3D', ink: '#FBD5E0' } },
-  mint: { light: { fill: '#CDEFE6', ink: '#145A4B' }, dark: { fill: '#264F47', ink: '#CFF1E8' } },
-  slate: { light: { fill: '#E3E1EA', ink: '#3F3A50' }, dark: { fill: '#3D374C', ink: '#E4E0EE' } },
+  green: { light: { fill: '#DCF8D2', ink: '#1C5A0C' }, dark: { fill: '#1C3A12', ink: '#BEFFA6' } },
+  lavender: { light: { fill: '#E7DEFF', ink: '#4B1FB0' }, dark: { fill: '#30196A', ink: '#DCCCFF' } },
+  peach: { light: { fill: '#FFE1D6', ink: '#8C2A12' }, dark: { fill: '#4A1C12', ink: '#FFCDBC' } },
+  sky: { light: { fill: '#D4F8FC', ink: '#0B5560' }, dark: { fill: '#0B3A42', ink: '#B5F8FF' } },
+  butter: { light: { fill: '#FFF5BD', ink: '#665400' }, dark: { fill: '#3B3500', ink: '#FFF29E' } },
+  rose: { light: { fill: '#FFDDF0', ink: '#970B5C' }, dark: { fill: '#4A0C35', ink: '#FFC4E6' } },
+  mint: { light: { fill: '#D5FBEE', ink: '#0D5A45' }, dark: { fill: '#0D3A30', ink: '#B4FFE5' } },
+  slate: { light: { fill: '#EAE7F2', ink: '#3B3452' }, dark: { fill: '#2A2340', ink: '#E2DCF2' } },
 };
 
-export const RADIUS = { sm: 8, md: 14, lg: 20, xl: 28, pill: 999 } as const;
+/** Corner radii. Small on purpose: the site around these screens is square-cornered. */
+export const RADIUS = { sm: 2, md: 4, lg: 6, xl: 8, pill: 999 } as const;
 export const SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48 } as const;
 export const FONT_SIZE = { xs: 12, sm: 14, md: 16, lg: 18, xl: 22, xxl: 28, display: 36 } as const;
 export const FONT_WEIGHT = { regular: 400, medium: 500, semibold: 600, bold: 700 } as const;
 
-/** Web font stack. The web app bundles Nunito; mobile falls back to the platform's rounded or default face. */
-export const FONT_FAMILY = "'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+/** Font stack. The site self-hosts Space Grotesk (`@fontsource-variable/space-grotesk`); the rest are fallbacks. */
+export const FONT_FAMILY = "'Space Grotesk Variable', 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 /** Picks a stable accent for a DID or any other key, for avatars without a picture. */
 export function accentFor(key: string): FlairColor {

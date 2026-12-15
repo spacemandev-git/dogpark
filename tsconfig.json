@@ -1,0 +1,21 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"strict": true,
+		"types": [
+			"$app/types",
+			"node",
+			"bun"
+		]
+	},
+	"include": [
+		"src",
+		"scripts",
+		"vite.config.ts"
+	],
+	"exclude": [
+		"node_modules",
+		"src/service-worker",
+		"scripts/atproto-dev"
+	]
+}

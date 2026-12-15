@@ -14,7 +14,7 @@ if [ "$(stat -c %u "$data")" != "1000" ]; then
 fi
 
 # Maintenance: with this file on the volume the machine boots without the host, so a restore can
-# replace the data directory over `fly ssh console` (infra/README.md, "Restore").
+# replace the data directory over `fly ssh console` (infra/groups/README.md, "Restore").
 if [ -f "$data/.maintenance" ]; then
   echo "maintenance: $data/.maintenance exists, so the group host is not started. Remove it and restart the machine."
   exec sleep infinity

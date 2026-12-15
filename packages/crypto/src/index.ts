@@ -1,9 +1,9 @@
 /**
- * @dogpark/crypto: end-to-end encryption for Dog Park's 1:1 and group chats.
+ * @dogpark/crypto: end-to-end encryption for the social space's 1:1 and group chats.
  *
  * Pure TypeScript on the audited @noble libraries (X25519, HKDF-SHA256, SHA-512, scrypt,
- * XChaCha20-Poly1305). No WebCrypto, Node, Bun, DOM or NativeScript API, so it runs unchanged in
- * browsers, Bun and NativeScript. Randomness comes from `globalThis.crypto.getRandomValues` or a
+ * XChaCha20-Poly1305). No WebCrypto, Node, Bun or DOM API, so it runs unchanged in every
+ * browser and in Bun. Randomness comes from `globalThis.crypto.getRandomValues` or a
  * source installed with `setRandomSource`; with neither, every key-generating call throws.
  *
  * SECURITY PROPERTIES AND LIMITS
@@ -57,8 +57,6 @@ export {
 export {
   checkPassphrase,
   normalizePassphrase,
-  setNormalizer,
-  type Nfkc,
   PASSPHRASE_MIN_LENGTH,
   PASSPHRASE_MAX_LENGTH,
   type PassphraseCheck,
@@ -101,4 +99,3 @@ export {
 export { validateChatPayload, canonicalJson, PAYLOAD_MAX_BYTES } from './payload.ts';
 export { encryptMedia, encryptMediaChunked, decryptMedia, MEDIA_CHUNK_SIZE, type EncryptedMedia, type MediaProgress } from './media.ts';
 export { safetyNumber, type SafetyNumber } from './safety.ts';
-export { newSignInProof, signInChallenge, type SignInProof } from './signin.ts';

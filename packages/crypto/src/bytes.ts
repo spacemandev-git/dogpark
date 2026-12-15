@@ -1,6 +1,6 @@
 /**
  * Byte helpers with no Buffer, TextEncoder or other host API, so they behave identically in
- * browsers, Bun and NativeScript: base64url, strict UTF-8, concatenation, framing and wiping.
+ * every browser and in Bun: base64url, strict UTF-8, concatenation, framing and wiping.
  */
 
 import { CryptoError } from './errors.ts';

@@ -1,7 +1,8 @@
 /**
- * The HTTP contract between the Dog Park API (`apps/api`) and its clients (`packages/client-core`).
+ * The HTTP contract between the social API (`@dogpark/api`) and its clients
+ * (`@dogpark/client`).
  *
- * Clients READ almost everything from SpacetimeDB subscriptions, so most responses here are small:
+ * Clients READ almost everything from realtime subscriptions, so most responses here are small:
  * a write answers with the URI or ID it made, and the data itself arrives through the subscription.
  * Routes are keyed `"<METHOD> <path>"`. A `:name` path segment is a path parameter; space record
  * URIs contain slashes, so they always travel in the query or the body, never in the path.
@@ -31,20 +32,42 @@ export const API_ERROR_CODES = [
   'NotFound',
   'Conflict',
   'NotOnboarded',
+  /** Signed in, but this member's sign-in predates the social permissions: sign in once more to grant them. */
+  'SocialConsentNeeded',
+  /** Signed in, but this member's account server refused the social permissions. */
+  'SocialUnsupported',
+  /** The member's account server does not implement atproto spaces (`com.atproto.space.*`). */
+  'SpacesUnsupported',
   'OutsideArea',
   'PayloadTooLarge',
   'UnsupportedMedia',
   'RateLimited',
   'UpstreamFailure',
-  /** 503: this server is not set up for what was asked (a feature switched off by its configuration). */
-  'Unavailable',
   'InternalError',
+  /**
+   * The community has as many of something (members, groups, storage) as its plan allows, so this
+   * new one cannot be made. Nothing that exists is affected. `details.limit` says which.
+   */
+  'LimitReached',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
 export interface ApiErrorBody {
   error: ApiErrorCode;
   message: string;
+  /** Machine-readable detail for a few codes: `LimitReached` carries `limit`. */
+  details?: ApiErrorDetails;
+}
+
+/** Which limit was met, and how far: for the screen of someone who runs the community. */
+export interface LimitDetails {
+  name: 'members' | 'groups' | 'storageBytes' | 'uploadBytes' | 'customDomains';
+  limit: number;
+  used: number;
+}
+
+export interface ApiErrorDetails {
+  limit?: LimitDetails;
 }
 
 export interface Ok {
@@ -67,41 +90,28 @@ export interface MeResponse extends UserSummary {
    * Groups with a posting area check it. Null until they share it. Never shown to anyone else.
    */
   location: LastLocation | null;
-  /** False until the person has given a display name. The UI gates everything else on it. */
+  /** False until the person has finished the social space's first-run step. The UI gates everything else on it. */
   onboarded: boolean;
   e2ee: {
     /** X25519 public key, base64url. Null until this person has set up encrypted chat. */
     publicKey: string | null;
     hasBackup: boolean;
   };
-  /** Where clients connect for realtime data. */
-  stdb: { uri: string; database: string };
-  /** Short-lived token mobile clients append to media URLs as `?t=`, since native image views send no cookie. */
-  mediaToken: string;
   /**
    * Map tiles, proxied by the API so that nobody else learns where people look. `tileUrl` is a
-   * path on the API with `{z}`, `{x}` and `{y}` to fill in; it takes `?t=` like media does.
+   * path on the API with `{z}`, `{x}` and `{y}` to fill in; like media, it needs the session cookie.
    * `attribution` must be shown on every map.
    */
   map: { tileUrl: string; attribution: string; maxZoom: number };
-  /**
-   * Whether this person is one of Dog Park's site admins (`SITE_ADMIN_DIDS` on the API), who issue
-   * the invite codes that sign-up on Dog Park's own PDS requires. Not a group role.
-   */
-  siteAdmin: boolean;
 }
 
+/**
+ * Finishing the first-run step. A member's name, bio and picture are their Dog Park profile
+ * (edited at `/profile` on the site), so nothing here names them.
+ */
 export interface OnboardingRequest {
-  displayName: string;
   /** Optional: a person can share their location later, when a group asks for it. */
   location?: LatLng;
-}
-
-export interface UpdateProfileRequest {
-  displayName?: string;
-  bio?: string;
-  /** A ready image the caller uploaded with scope `profile`, or null to clear the avatar. */
-  avatarMediaId?: string | null;
 }
 
 /** A post on someone's public profile: enough for a short card that links to the post. */
@@ -125,6 +135,12 @@ export interface ProfilePost {
  */
 export interface PublicProfile {
   user: UserSummary & { bio: string };
+  /**
+   * The path of their page in Dog Park's public member directory (`/members/<slug>`), only when
+   * the directory lists them; null for anyone it does not (a member who keeps their profile
+   * private, an organiser, someone who has only ever written in from another app).
+   */
+  memberPage: string | null;
   /** Those public groups, largest first. `posts` and `events` name their groups from this list. */
   groups: GroupSummary[];
   /**
@@ -160,13 +176,70 @@ export interface GroupSummary {
   joinPolicy: JoinPolicy;
   listed: boolean;
   memberCount: number;
+  /** The community the group belongs to, or null for one that belongs to none. */
+  community: GroupCommunity | null;
+}
+
+/** Enough of a community to show where a group comes from. */
+export interface GroupCommunity {
+  id: string;
+  name: string;
+  /** `https://<primary host>`. */
+  origin: string;
+  /** `#rrggbb`. */
+  accent: string;
 }
 
 export type ViewerGroupStatus = 'member' | 'pending' | 'invited' | 'none';
 
 export interface GroupPreview {
   group: GroupSummary;
-  viewer: { status: ViewerGroupStatus; roles: string[]; powers: Power[] };
+  viewer: {
+    status: ViewerGroupStatus;
+    roles: string[];
+    powers: Power[];
+    /**
+     * How the group stands in the app of the community this request is for: `own` (one of its
+     * groups), `added` (the viewer added it), or `outside` (neither: it can be added). `none` on
+     * the platform's own site.
+     */
+    inCommunity: 'own' | 'added' | 'outside' | 'none';
+    /** Whether the viewer may delete the group here: as its admin, or as an admin of its community in that community's app. */
+    canDelete: boolean;
+  };
+  /** Whether it is the home group of its community (joining it is joining the community). */
+  home: boolean;
+}
+
+/** A group of a community, as the people who run the community see it: nothing from inside it. */
+export interface CommunityGroupInfo {
+  did: string;
+  handle: string;
+  name: string;
+  avatarUrl: string;
+  visibility: Visibility;
+  listed: boolean;
+  memberCount: number;
+  createdAt: number;
+  admins: UserSummary[];
+  home: boolean;
+}
+
+/** One group deletion, kept for the community's admins. */
+export interface GroupDeletionInfo {
+  groupDid: string;
+  name: string;
+  by: UserSummary;
+  /** Which right it was deleted under: the group's own admins, or the community's. */
+  as: 'groupAdmin' | 'communityAdmin';
+  reason: string;
+  deletedAt: number;
+}
+
+/** What a community lets its members do with groups. */
+export interface CommunityGroupSettings {
+  /** Who may start a group in the community: any member, or only those who run it. */
+  whoCreatesGroups: 'members' | 'managers';
 }
 
 export interface CreateGroupRequest {
@@ -364,49 +437,8 @@ export interface MediaInfo {
 
 export interface PushDeviceRequest {
   platform: PushPlatform;
-  /** An FCM or APNs device token, or a serialized web `PushSubscription`. */
+  /** A serialized web `PushSubscription`. */
   token: string;
-}
-
-// ----- Site admin: invite codes to Dog Park's PDS ----------------------------------------------
-
-/** `available` can still make an account; `used` has made as many as it may; `disabled` was switched off. */
-export type InviteCodeStatus = 'available' | 'used' | 'disabled';
-
-/** The most accounts one invite code may make. */
-export const INVITE_CODE_MAX_USES = 100;
-/** The longest note a site admin may keep with a code. */
-export const INVITE_NOTE_MAX = 200;
-
-export interface InviteCodeUse {
-  /** The account the code made. Handle and name are empty if it has never opened Dog Park. */
-  user: UserSummary;
-  usedAt: number;
-}
-
-/** An invite code to Dog Park's own PDS, as a site admin sees it. */
-export interface SiteInviteCode {
-  code: string;
-  status: InviteCodeStatus;
-  /** How many accounts the code may make in all. */
-  useCount: number;
-  /** Who it made, newest first. */
-  uses: InviteCodeUse[];
-  createdAt: number;
-  /**
-   * Who it is for, as the site admin who made it wrote it. Empty when nothing was written or the
-   * code was made outside Dog Park (the PDS's admin API, `goat`, the deploy script).
-   */
-  note: string;
-  /** The site admin who made it in Dog Park; null for a code made outside Dog Park. */
-  createdBy: UserSummary | null;
-}
-
-export interface CreateInviteCodeRequest {
-  /** 1 to `INVITE_CODE_MAX_USES`; 1 if left out. */
-  useCount?: number;
-  /** Up to `INVITE_NOTE_MAX` characters: who the code is for. Only site admins see it. */
-  note?: string;
 }
 
 // ----- Route table ------------------------------------------------------------------------------
@@ -414,28 +446,19 @@ export interface CreateInviteCodeRequest {
 type Route<Res, Body = never, Query = never> = { res: Res; body: Body; query: Query };
 
 export interface ApiRoutes {
-  // Session. `GET /auth/login` and `GET /auth/callback` are browser redirects and are not listed.
-  /**
-   * Mobile: trades the one-time code from `dogpark://auth?code=…` for a bearer token. `verifier` is
-   * the secret whose SHA-256 (hex) the app sent as `challenge` to `/auth/login`.
-   */
-  'POST /api/auth/exchange': Route<{ sessionToken: string; expiresAt: number }, { code: string; verifier: string }>;
-  'POST /api/auth/logout': Route<Ok>;
-  /** Signs me out of every browser and phone, this one included: for a lost or borrowed device. */
-  'POST /api/auth/logout-all': Route<Ok>;
-  /** Only when the API runs with `DEV_AUTH=1`. Signs in as a made-up account with no PDS. */
-  'POST /api/auth/dev-login': Route<{ sessionToken: string; expiresAt: number }, { handle: string }>;
+  // Signing in and out is the site's own (`/login?returnTo=…`, `POST /logout`,
+  // `POST /logout/everywhere`); the API has no routes for it. Every route below answers 401
+  // `AuthRequired` to a signed-out visitor, and 403 `SocialConsentNeeded` or `SocialUnsupported`
+  // to a member whose sign-in does not carry the social permissions.
 
   'GET /api/me': Route<MeResponse>;
   'POST /api/me/onboarding': Route<MeResponse, OnboardingRequest>;
-  'PATCH /api/me/profile': Route<MeResponse, UpdateProfileRequest>;
   /** Records where I am now. Clients send it when the app opens and when I ask them to. */
   'PUT /api/me/location': Route<MeResponse, LatLng>;
   /** Forgets my location. Groups with an area then treat me as outside it. */
   'DELETE /api/me/location': Route<MeResponse>;
   'PUT /api/me/e2ee': Route<Ok, SetE2eeKeyRequest>;
   'GET /api/me/e2ee/backup': Route<{ keyBackup: KeyBackup | null }>;
-  'GET /api/stdb/token': Route<{ token: string; expiresAt: number }>;
   'GET /api/users/search': Route<{ users: UserSummary[] }, never, { q: string; groupDid?: string; limit?: number }>;
   /** Someone's public profile. `:did` may also be their handle, which is how a link to a profile names them. */
   'GET /api/users/:did/profile': Route<PublicProfile>;
@@ -451,8 +474,33 @@ export interface ApiRoutes {
   'POST /api/groups': Route<{ group: GroupSummary }, CreateGroupRequest>;
   /** `:did` may also be the group's handle, which is how a link to a group names it. */
   'GET /api/groups/:did': Route<GroupPreview>;
+  /**
+   * Finds a group by handle, link (`https://<host>/g/<handle>`) or a community's address, across
+   * communities. Listed groups by any of these; unlisted ones by exact handle only.
+   */
+  'GET /api/groups/lookup': Route<{ group: GroupSummary | null }, never, { q: string }>;
+  /** Groups from other communities the viewer added to this community's app. */
+  'GET /api/community/added-groups': Route<{ groups: GroupSummary[] }>;
+  /** Adds a group of another community to this community's app, for a member of it or one who may read it. */
+  'POST /api/community/added-groups': Route<Ok, { groupDid: string }>;
+  'DELETE /api/community/added-groups': Route<Ok, never, { groupDid: string }>;
+  'GET /api/community/settings': Route<CommunityGroupSettings>;
+  /**
+   * Every group of this community, private and unlisted ones included, for those who run it.
+   * Paged by name: pass the last `next` back as `after`.
+   */
+  'GET /api/community/groups': Route<{ groups: CommunityGroupInfo[]; next: string | null }, never, { after?: string; limit?: number }>;
+  /** Groups deleted from this community, newest first, for those who run it. */
+  'GET /api/community/deletions': Route<{ deletions: GroupDeletionInfo[] }>;
+  /** For those who run the community (`manageGroup` in its home group). */
+  'PUT /api/community/settings': Route<Ok, Partial<CommunityGroupSettings>>;
   'PATCH /api/groups/:did': Route<Ok, UpdateGroupRequest>;
-  'DELETE /api/groups/:did': Route<Ok>;
+  /**
+   * Deletes the group, as its admin, or as an admin of the community it belongs to in that
+   * community's app (`reason`, at most 200 characters, is then told to its members). Never a
+   * community's home group.
+   */
+  'DELETE /api/groups/:did': Route<Ok, never, { reason?: string }>;
   'POST /api/groups/:did/join': Route<{ status: 'admitted' | 'pending' }, { message?: string }>;
   /** Leaves the group. For someone whose join request is still pending, withdraws the request. */
   'POST /api/groups/:did/leave': Route<Ok>;
@@ -523,14 +571,6 @@ export interface ApiRoutes {
   'GET /api/push/config': Route<{ vapidPublicKey: string }>;
   'POST /api/push/devices': Route<Ok, PushDeviceRequest>;
   'DELETE /api/push/devices': Route<Ok, never, { token: string }>;
-
-  // Site admins only (`MeResponse.siteAdmin`); anyone else gets 403. Without the PDS's admin
-  // password configured on the API these answer 503 `Unavailable`.
-  /** Invite codes to Dog Park's PDS, newest first. `cursor` is the one the previous page answered. */
-  'GET /api/admin/invite-codes': Route<{ codes: SiteInviteCode[]; cursor: string | null }, never, { cursor?: string; limit?: number }>;
-  'POST /api/admin/invite-codes': Route<{ code: SiteInviteCode }, CreateInviteCodeRequest>;
-  /** Switches a code off for good. Accounts it already made are not touched. */
-  'POST /api/admin/invite-codes/disable': Route<Ok, { code: string }>;
 }
 
 export type ApiRouteKey = keyof ApiRoutes;
@@ -561,11 +601,16 @@ export function fillPath(path: string, params: Record<string, string> = {}): str
 
 /** Paths that serve bytes or redirects instead of JSON. */
 export const RAW_PATHS = {
-  login: '/auth/login',
-  callback: '/auth/callback',
+  /** The site's sign-in page. `returnTo` is a path on the site to land on afterwards. */
+  login: (returnTo: string) => `/login?returnTo=${encodeURIComponent(returnTo)}`,
+  /** The site's sign-out (a POST): this browser, or every browser the member is signed in on. */
+  logout: '/logout',
+  logoutEverywhere: '/logout/everywhere',
   media: (id: string) => `/media/${encodeURIComponent(id)}`,
   mediaThumb: (id: string) => `/media/${encodeURIComponent(id)}/thumb`,
   /** Proxies an embed's preview image so clients never contact third-party servers. */
   embedImage: (url: string) => `/api/embed/image?url=${encodeURIComponent(url)}`,
   sharedEvent: (token: string) => `/e/${encodeURIComponent(token)}`,
+  /** A community's app icon, served by its own host; `version` busts caches when the icon changes. */
+  communityIcon: (version: number) => `/icons/192.png?v=${version}`,
 } as const;

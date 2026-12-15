@@ -1,5 +1,5 @@
 /**
- * The shapes of Dog Park's atproto records, as the lexicons in `/lexicons` define them,
+ * The shapes of the social space's atproto records, as the lexicons in `/lexicons` define them,
  * and of the values embedded in them. The lexicons are the source of truth for the wire format;
  * these types are what TypeScript code builds and reads.
  */
@@ -9,7 +9,7 @@ import type { Facet } from './richtext.ts';
 import type { AreaRecord } from './area.ts';
 import type { PollRecord } from './poll.ts';
 
-/** A file on Dog Park's media service, referenced from a record. */
+/** A file on the social space's media service, referenced from a record. */
 export interface MediaRef {
   /** Media service ID. The bytes are served at `<origin>/media/<id>` to whoever may read the record's space. */
   id: string;
@@ -37,10 +37,35 @@ export interface Embed {
   /** Preview image URL. Rendered through the API's image proxy, never fetched directly by clients. */
   image?: string;
   /**
-   * A player the client may put in an iframe. Only ever one of the API's allow-listed providers
-   * (YouTube, Vimeo, Spotify, SoundCloud and the like); clients must not render any other origin.
+   * A player the client may put in an iframe. Only ever on one of `PLAYER_ORIGINS`; clients must
+   * not render any other origin.
    */
   player?: { url: string; width: number; height: number };
+}
+
+/**
+ * The origins an `Embed.player` may be on: the hosts the API builds player URLs on
+ * (`@dogpark/api`'s `embed/providers.ts`: YouTube without cookies, Vimeo, Spotify,
+ * SoundCloud, Loom). The one list: the API builds only these, the web client frames only these,
+ * and the site's Content-Security-Policy (`frame-src` in vite.config.ts, held to this by a test)
+ * allows only these.
+ */
+export const PLAYER_ORIGINS = [
+  'https://www.youtube-nocookie.com',
+  'https://player.vimeo.com',
+  'https://open.spotify.com',
+  'https://w.soundcloud.com',
+  'https://www.loom.com',
+] as const;
+
+/** Whether `url` is an https player on one of `PLAYER_ORIGINS`. */
+export function isPlayerUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && (PLAYER_ORIGINS as readonly string[]).includes(parsed.origin);
+  } catch {
+    return false;
+  }
 }
 
 export interface PostRecord {
@@ -142,11 +167,13 @@ export interface SettingsRecord {
   visibility: Visibility;
   /** Whether the group shows up in search. */
   listed: boolean;
-  /** Dog Park's own avatar for the group. When set it wins over the avatar the group host reports. */
+  /** The app's own avatar for the group. When set it wins over the avatar the group host reports. */
   avatar?: MediaRef;
   banner?: MediaRef;
   /** Who may write in the group, by where they last were. Absent: anyone who is a member. */
   area?: AreaRecord;
+  /** For a community's home group: who may start groups in it. Absent: any member. */
+  createGroups?: 'members' | 'managers';
   updatedAt: string;
 }
 
@@ -162,7 +189,7 @@ export interface FlairRecord {
   emoji?: string;
 }
 
-/** A person's Dog Park profile, at `self` in their public repo. */
+/** A person's social profile (`space.dogpark.profile`), at `self` in their public repo. */
 export interface ProfileRecord {
   $type: typeof NSID.profile;
   displayName: string;
@@ -171,7 +198,7 @@ export interface ProfileRecord {
   createdAt: string;
 }
 
-/** What the group host keeps about a group, as Dog Park reads and writes it. */
+/** What the group host keeps about a group, as the API reads and writes it. */
 export interface GroupAbout {
   displayName: string;
   description?: string;

@@ -25,10 +25,10 @@ export interface ScryptParams {
 
 /**
  * N = 2^16, r = 8, p = 1: 64 MiB of memory. Measured on an Apple-silicon Mac: 66 ms in Bun,
- * 81 ms in Node, and 4.9 s in Node with `--jitless`, which is how V8 runs under NativeScript on
- * iOS; expect roughly 5–15 s there on a phone, so use the async variant and show progress. 2^17
- * (the OWASP minimum for scrypt) took 9.9 s jitless on the same Mac, too slow for iOS today.
- * Backups store their parameters, so this can be raised when native scrypt is available.
+ * 81 ms in Node, and 4.9 s in Node with `--jitless`, which is how a browser runs JavaScript with
+ * its JIT off (Safari in iOS Lockdown Mode); a phone without a JIT can take 5–15 s, so use the
+ * async variant and show progress. 2^17 (the OWASP minimum for scrypt) took 9.9 s jitless on the
+ * same Mac, too slow there. Backups store their parameters, so this can be raised later.
  */
 export const DEFAULT_SCRYPT_PARAMS: Readonly<ScryptParams> = Object.freeze({ n: 2 ** 16, r: 8, p: 1 });
 

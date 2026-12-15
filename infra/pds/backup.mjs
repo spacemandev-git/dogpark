@@ -4,9 +4,9 @@
 //
 //   node backup.mjs <data dir> <output .tar.gz> [--exclude <relative path or *.ext>]...
 //
-// Used by both dogpark-groups and dogpark-pds (the same file is in infra/groups and infra/pds,
-// since each image builds from its own directory). infra/README.md, "Backups", says what each
-// app excludes and why. Uses node:sqlite, which Node 24 (in both images) ships.
+// Copied unchanged in substance from ../dogpark (infra/pds/backup.mjs), where it was rehearsed
+// against a live PDS. infra/pds/README.md, "Backups", says what is excluded and why, and how to
+// restore. Uses node:sqlite, which the PDS image's Node ships.
 
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';

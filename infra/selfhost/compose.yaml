@@ -1,0 +1,192 @@
+# One self-hosted Dog Park community on one server (docs/self-hosting.md): the web app, Postgres,
+# the PDS (people's accounts), the group host, and Caddy in front for TLS. Run from this directory:
+#
+#   cp .env.example .env            # then fill it in (docs/self-hosting.md, "Settings")
+#   docker compose up -d --build
+#
+# It lives here, not at the repository root, because `bun run db:up` runs `docker compose up` at
+# the root, where docker-compose.yml is the development database; a compose.yaml there would win.
+#
+# Every value comes from .env beside this file. Nothing here is specific to dogpark.space: the
+# names are DOMAIN, pds.DOMAIN, groups.DOMAIN, COMMUNITY_SLUG.DOMAIN, *.pack.DOMAIN (people's
+# handles) and *.groups.DOMAIN (groups' addresses). The group host image is linux/amd64 only, so
+# the server must be x86-64.
+
+name: dogpark-selfhost
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  caddy:
+    <<: *restart
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      COMMUNITY_SLUG: ${COMMUNITY_SLUG:?set COMMUNITY_SLUG in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+      CADDY_GLOBAL_EXTRA: ${CADDY_GLOBAL_EXTRA:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - pds
+      - groups
+
+  postgres:
+    <<: *restart
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    environment:
+      POSTGRES_USER: dogpark
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: dogpark
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dogpark -d dogpark"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Applies migrations/ before the web app starts (on Fly this is the release command).
+  migrate:
+    image: ${WEB_IMAGE:-dogpark-web:selfhost}
+    command: ["bun", "scripts/migrate.ts"]
+    environment:
+      DATABASE_URL: postgres://dogpark:${POSTGRES_PASSWORD}@postgres:5432/dogpark
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *restart
+    image: ${WEB_IMAGE:-dogpark-web:selfhost}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://dogpark:${POSTGRES_PASSWORD}@postgres:5432/dogpark
+      PUBLIC_URL: https://${DOMAIN}
+      # No ORIGIN: the app serves several hosts (fly.toml says why). Caddy says the scheme and the
+      # visitor's address.
+      PROTOCOL_HEADER: x-forwarded-proto
+      ADDRESS_HEADER: x-forwarded-for
+      XFF_DEPTH: "1"
+      APP_SECRET: ${APP_SECRET:?run bun scripts/secrets.ts (docs/self-hosting.md)}
+      OAUTH_PRIVATE_JWK: ${OAUTH_PRIVATE_JWK:?}
+      PDS_URL: https://pds.${DOMAIN}
+      PDS_HANDLE_DOMAIN: .pack.${DOMAIN}
+      PDS_ADMIN_PASSWORD: ${PDS_ADMIN_PASSWORD:?}
+      PLC_URL: ${PLC_URL:-https://plc.directory}
+      # Empty Turnstile keys: the sign-up form asks for an invite code (site admins make them).
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      SITE_ADMIN_DIDS: ${SITE_ADMIN_DIDS:-}
+      SOCIAL_ENABLED: "1"
+      GROUP_HOST_URL: https://groups.${DOMAIN}
+      GROUP_HOST_DID: did:web:groups.${DOMAIN}
+      GROUP_HANDLE_DOMAIN: .groups.${DOMAIN}
+      SERVICE_ACCOUNT_HANDLE: app.pack.${DOMAIN}
+      SERVICE_ACCOUNT_PASSWORD: ${SERVICE_ACCOUNT_PASSWORD:?}
+      SITE_DID_PRIVATE_JWK: ${SITE_DID_PRIVATE_JWK:-}
+      MEDIA_DRIVER: fs
+      MEDIA_FS_DIR: /data/media
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: mailto:${ACME_EMAIL}
+      FFMPEG_PATH: /usr/bin/ffmpeg
+      FFPROBE_PATH: /usr/bin/ffprobe
+      HEIF_DEC_PATH: /usr/bin/heif-dec
+    volumes:
+      - media:/data/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # With the site's own Host: the app answers an unknown host with 404 before any route.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz', { headers: { host: new URL(process.env.PUBLIC_URL).host } }).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  pds:
+    <<: *restart
+    image: dogpark-pds:selfhost
+    build: ../pds
+    environment:
+      PDS_HOSTNAME: pds.${DOMAIN}
+      PDS_SERVICE_HANDLE_DOMAINS: .pack.${DOMAIN}
+      PDS_PORT: "3000"
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+      PDS_BLOBSTORE_DISK_TMP_LOCATION: /pds/temp
+      PDS_BLOB_UPLOAD_LIMIT: "5242880"
+      PDS_JWT_SECRET: ${PDS_JWT_SECRET:?}
+      PDS_ADMIN_PASSWORD: ${PDS_ADMIN_PASSWORD:?}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX:?}
+      PDS_DID_PLC_URL: ${PLC_URL:-https://plc.directory}
+      PDS_BSKY_APP_VIEW_URL: https://api.bsky.app
+      PDS_BSKY_APP_VIEW_DID: did:web:api.bsky.app
+      PDS_REPORT_SERVICE_URL: https://mod.bsky.app
+      PDS_REPORT_SERVICE_DID: did:plc:ar7c4by46qjdydhdevvrndac
+      PDS_CRAWLERS: ${PDS_CRAWLERS-https://bsky.network}
+      # Always by invite: the web app mints a code per sign-up (infra/pds/README.md, "Sign-up").
+      PDS_INVITE_REQUIRED: "true"
+      PDS_RATE_LIMITS_ENABLED: "true"
+      # Both or neither: the PDS refuses to start with a from-address and no SMTP URL.
+      PDS_EMAIL_SMTP_URL: ${PDS_EMAIL_SMTP_URL:-}
+      PDS_EMAIL_FROM_ADDRESS: ${PDS_EMAIL_FROM_ADDRESS:-}
+      PDS_CONTACT_EMAIL_ADDRESS: ${ACME_EMAIL}
+      PDS_OAUTH_TRUSTED_CLIENTS: https://${DOMAIN}/oauth/client-metadata.json
+      PDS_SERVICE_NAME: ${SERVICE_NAME:-Dog Park}
+      PDS_HOME_URL: https://${DOMAIN}
+      PDS_SPACES_MIGRATION_JITTER_WINDOW_MS: "0"
+      LOG_ENABLED: "true"
+    volumes:
+      - pds_data:/pds
+
+  groups:
+    <<: *restart
+    image: dogpark-groups:selfhost
+    build: ../groups
+    platform: linux/amd64
+    environment:
+      PUBLIC_URL: https://groups.${DOMAIN}
+      HANDLE_DOMAIN: .groups.${DOMAIN}
+      DATA_DIR: /data
+      PLC_URL: ${PLC_URL:-https://plc.directory}
+      PDS_CRAWLERS: ${PDS_CRAWLERS-https://bsky.network}
+      SIGNUP_PDS: https://pds.${DOMAIN}
+      BLOB_UPLOAD_LIMIT: "5242880"
+      RUST_LOG: info
+      RATE_LIMITS: "on"
+      RESERVED_ADDRESSES: www,api,app,admin,help,support,official,groups,pds,pack,mail,status,docs
+      # Closed: only HOST_ADMINS and the people the site vouches for start groups
+      # (infra/groups/README.md, "Who may start a group").
+      INVITE_REQUIRED: "true"
+      FOUNDER_ISSUERS: did:web:${DOMAIN}
+      HOST_ADMINS: ${GROUP_HOST_ADMINS:-}
+      SERVICE_NAME: ${SERVICE_NAME:-Dog Park} Groups
+      HOME_URL: https://${DOMAIN}
+      CONTACT_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - groups_data:/data
+
+volumes:
+  pg_data:
+  pds_data:
+  groups_data:
+  media:
+  caddy_data:
+  caddy_config:

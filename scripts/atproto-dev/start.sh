@@ -1,6 +1,7 @@
 #!/bin/sh
-# Starts the local atproto network (network.mjs) in the background and waits until it is ready.
-# Its log is .data/network.log, its state .data/network.json, the API's settings .data/api.env.
+# Starts the local atproto network (network.mjs: PLC, PDS, mailbox, https front, group host in
+# Docker) in the background and waits until it is ready. Needs Node, Bun and Docker.
+# Its log is .data/network.log, its state .data/network.json, the app's settings .data/app.env.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$here/.data"
@@ -20,4 +21,4 @@ until grep -q '"ready":true' "$here/.data/network.log" 2>/dev/null; do
   i=$((i + 1)); [ $i -gt 600 ] && { echo "The network did not start within two minutes."; exit 1; }
   sleep 0.2
 done
-echo "The network is up. State: $here/.data/network.json. API settings: $here/.data/api.env"
+echo "The network is up. State: $here/.data/network.json. App settings: $here/.data/app.env"

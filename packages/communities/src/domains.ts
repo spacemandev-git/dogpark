@@ -1,0 +1,257 @@
+/**
+ * Custom domains: add, verify, make primary, remove, and the periodic recheck. A domain is
+ * verified by a TXT record holding a random token and by the host pointing at us; only then does it
+ * answer as the community. Anyone may hold a pending claim on any host, so a squatter's claim never
+ * blocks the owner: the first to prove control gets it, and the database's unique index on
+ * verified hosts settles a race.
+ *
+ * Member handles (`name.their.domain`) additionally need `*.their.domain` pointing at us and a
+ * wildcard certificate; `setUpHandles` checks both.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { CommunityError, type CommunityService, type DomainRow } from './communities.ts';
+import { checkDomain } from './names.ts';
+import { DnsUnavailable, type Certificates, type CertificateInfo, type DnsRecord, type DnsResolver, type DomainTarget } from './ports.ts';
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+/** The TXT record's name and value prefix. */
+export const CHALLENGE_LABEL = '_dogpark-challenge';
+const TOKEN_PREFIX = 'dogpark-verify=';
+
+/** A verified domain is marked failed only after this many misses spread over at least this long. */
+export const RECHECK_MISSES = 3;
+export const RECHECK_FAILING_FOR_MS = 3 * DAY;
+export const RECHECK_EVERY_MS = 6 * HOUR;
+
+export type VerifyResult =
+  | { ok: true; domain: DomainRow }
+  | { ok: false; reason: 'token-missing' | 'not-pointing' | 'dns-unavailable' };
+
+export interface Domains {
+  /** Starts a claim. Answers the records the community must add. */
+  add(communityId: string, input: string): Promise<{ domain: DomainRow; records: DnsRecord[] }>;
+  records(domain: DomainRow): DnsRecord[];
+  verify(domainId: string): Promise<VerifyResult>;
+  /** Asks the certificate provider again and stores what it says. */
+  refreshCertificate(domainId: string): Promise<CertificateInfo>;
+  /** Links are built from this host once its certificate is issued. */
+  makePrimary(domainId: string): Promise<void>;
+  remove(domainId: string): Promise<void>;
+  /** Checks `*.<host>` and requests the wildcard certificate member handles need. */
+  setUpHandles(domainId: string): Promise<{ ready: boolean; records: DnsRecord[]; certificate: CertificateInfo }>;
+  /** Run from a timer: rechecks verified domains not checked for `RECHECK_EVERY_MS`. */
+  recheck(): Promise<{ checked: number; failed: string[] }>;
+}
+
+export function createDomains(
+  service: CommunityService,
+  opts: { dns: DnsResolver; certificates: Certificates; target: DomainTarget; ownDomains?: readonly string[] }
+): Domains {
+  const { db, now, log } = service.core;
+  const own = () => [...service.core.ownDomains(), ...(opts.ownDomains ?? [])];
+
+  function find(domainId: string): DomainRow {
+    for (const c of service.all()) {
+      const d = service.core.domains(c.id).find((x) => x.id === domainId);
+      if (d) return d;
+    }
+    throw new CommunityError('not-found', 'No such domain.');
+  }
+
+  function pointRecords(host: string): DnsRecord[] {
+    // An apex cannot hold a CNAME, so it gets our addresses; any other name gets the CNAME.
+    const isApex = host.split('.').length === 2;
+    if (isApex || opts.target.cnames.length === 0) {
+      return opts.target.addresses.map((a) => ({ type: a.includes(':') ? 'AAAA' : 'A', name: host, value: a }) as DnsRecord);
+    }
+    return [{ type: 'CNAME', name: host, value: opts.target.cnames[0]! }];
+  }
+
+  async function pointsAtUs(host: string): Promise<boolean> {
+    const cname = await opts.dns.cname(host);
+    if (cname && opts.target.cnames.includes(cname)) return true;
+    const addrs = await opts.dns.addresses(host);
+    // Every address must be ours: a round robin that is half someone else's would serve half the
+    // requests elsewhere.
+    return addrs.length > 0 && addrs.every((a) => opts.target.addresses.includes(a));
+  }
+
+  async function hasToken(d: DomainRow): Promise<boolean> {
+    const txt = await opts.dns.txt(`${CHALLENGE_LABEL}.${d.host}`);
+    return txt.some((t) => t.trim() === `${TOKEN_PREFIX}${d.token}`);
+  }
+
+  async function storeCert(d: DomainRow, info: CertificateInfo) {
+    await db`
+      UPDATE community_domains SET cert_status = ${info.state}, cert_detail = ${(info.detail ?? '').slice(0, 500)}
+       WHERE id = ${d.id}
+    `;
+  }
+
+  const domains: Domains = {
+    async add(cid, input) {
+      if (!service.byId(cid)) throw new CommunityError('not-found', 'No such community.');
+      const checked = checkDomain(input, own());
+      if (!checked.ok) throw new CommunityError('domain-invalid', `Domain refused: ${checked.problem}`, { problem: checked.problem });
+      const host = checked.host;
+      const existing = service.core.domains(cid).find((d) => d.host === host);
+      if (existing) return { domain: existing, records: domains.records(existing) };
+      const holder = service.siteFor(host);
+      if (holder.kind === 'community' && holder.community.id !== cid) throw new CommunityError('domain-taken', 'Another community uses that domain.');
+      const allowed = await service.limits.check(cid, 'customDomains');
+      if (!allowed.ok) throw new CommunityError('limit', 'The plan does not include another custom domain.', allowed);
+      await db`
+        INSERT INTO community_domains (community_id, host, token, created_at)
+        VALUES (${cid}, ${host}, ${randomBytes(18).toString('base64url')}, ${new Date(now())})
+        ON CONFLICT (community_id, host) DO NOTHING
+      `;
+      await service.core.refresh();
+      const domain = service.core.domains(cid).find((d) => d.host === host)!;
+      return { domain, records: domains.records(domain) };
+    },
+
+    records(d) {
+      return [{ type: 'TXT', name: `${CHALLENGE_LABEL}.${d.host}`, value: `${TOKEN_PREFIX}${d.token}` }, ...pointRecords(d.host)];
+    },
+
+    async verify(domainId) {
+      const d = find(domainId);
+      if (d.status === 'verified') return { ok: true, domain: d };
+      try {
+        if (!(await hasToken(d))) return { ok: false, reason: 'token-missing' };
+        if (!(await pointsAtUs(d.host))) return { ok: false, reason: 'not-pointing' };
+      } catch (err) {
+        if (err instanceof DnsUnavailable) return { ok: false, reason: 'dns-unavailable' };
+        throw err;
+      }
+      const t = new Date(now());
+      try {
+        await db.begin(async (tx) => {
+          await tx`
+            UPDATE community_domains
+               SET status = 'verified', verified_at = ${t}, last_checked_at = ${t}, misses = 0, failing_since = NULL
+             WHERE id = ${d.id}
+          `;
+          // The first verified domain becomes the primary; links switch to it once its certificate is issued.
+          await tx`
+            UPDATE community_domains SET is_primary = true
+             WHERE id = ${d.id}
+               AND NOT EXISTS (SELECT 1 FROM community_domains o WHERE o.community_id = ${d.communityId} AND o.is_primary)
+          `;
+        });
+      } catch (err) {
+        if ((err as { code?: string }).code === '23505') {
+          await service.core.refresh();
+          throw new CommunityError('domain-taken', 'Another community verified that domain first.');
+        }
+        throw err;
+      }
+      log('communities: domain verified', { communityId: d.communityId, host: d.host });
+      try {
+        await storeCert(d, await opts.certificates.request(d.host));
+      } catch (err) {
+        // The domain is ours either way; the certificate is asked for again by refreshCertificate.
+        log('communities: certificate request failed', { host: d.host, error: String(err) });
+      }
+      await service.core.refresh();
+      return { ok: true, domain: find(domainId) };
+    },
+
+    async refreshCertificate(domainId) {
+      const d = find(domainId);
+      const info = d.certStatus === 'none' ? await opts.certificates.request(d.host) : await opts.certificates.check(d.host);
+      await storeCert(d, info);
+      await service.core.refresh();
+      return info;
+    },
+
+    async makePrimary(domainId) {
+      const d = find(domainId);
+      if (d.status !== 'verified') throw new CommunityError('domain-not-verified', 'Verify the domain first.');
+      await db.begin(async (tx) => {
+        await tx`UPDATE community_domains SET is_primary = false WHERE community_id = ${d.communityId} AND is_primary AND id <> ${d.id}`;
+        await tx`UPDATE community_domains SET is_primary = true WHERE id = ${d.id}`;
+      });
+      await service.core.refresh();
+    },
+
+    async remove(domainId) {
+      const d = find(domainId);
+      await db`DELETE FROM community_domains WHERE id = ${d.id}`;
+      await service.core.refresh();
+      if (d.status === 'verified') {
+        for (const h of [d.host, `*.${d.host}`]) {
+          await opts.certificates.remove(h).catch((err) => log('communities: certificate removal failed', { host: h, error: String(err) }));
+        }
+      }
+    },
+
+    async setUpHandles(domainId) {
+      const d = find(domainId);
+      if (d.status !== 'verified') throw new CommunityError('domain-not-verified', 'Verify the domain first.');
+      const records: DnsRecord[] = opts.target.cnames[0]
+        ? [{ type: 'CNAME', name: `*.${d.host}`, value: opts.target.cnames[0] }]
+        : opts.target.addresses.map((a) => ({ type: a.includes(':') ? 'AAAA' : 'A', name: `*.${d.host}`, value: a }) as DnsRecord);
+      let pointing = false;
+      try {
+        // A name nobody would make by hand, so only a wildcard answers it.
+        pointing = await pointsAtUs(`probe-${randomBytes(6).toString('hex')}.${d.host}`);
+      } catch (err) {
+        if (!(err instanceof DnsUnavailable)) throw err;
+      }
+      const certificate = await opts.certificates.request(`*.${d.host}`);
+      const ready = pointing && certificate.state === 'issued';
+      await db`UPDATE community_domains SET handles_ready = ${ready} WHERE id = ${d.id}`;
+      await service.core.refresh();
+      return { ready, records: [...records, ...(certificate.records ?? [])], certificate };
+    },
+
+    async recheck() {
+      const t = now();
+      const due: DomainRow[] = [];
+      for (const c of service.all()) {
+        for (const d of service.core.domains(c.id)) {
+          if (d.status === 'verified' && (d.lastCheckedAt === null || t - d.lastCheckedAt >= RECHECK_EVERY_MS)) due.push(d);
+        }
+      }
+      const failed: string[] = [];
+      for (const d of due) {
+        let ok: boolean;
+        try {
+          ok = (await hasToken(d)) && (await pointsAtUs(d.host));
+        } catch (err) {
+          // Our DNS having a bad moment says nothing about theirs.
+          if (err instanceof DnsUnavailable) continue;
+          throw err;
+        }
+        const at = new Date(t);
+        if (ok) {
+          await db`UPDATE community_domains SET misses = 0, failing_since = NULL, last_checked_at = ${at} WHERE id = ${d.id}`;
+          continue;
+        }
+        const misses = d.misses + 1;
+        const since = d.failingSince ?? t;
+        if (misses >= RECHECK_MISSES && t - since >= RECHECK_FAILING_FOR_MS) {
+          await db`
+            UPDATE community_domains SET status = 'failed', is_primary = false, handles_ready = false,
+                   misses = ${misses}, last_checked_at = ${at}
+             WHERE id = ${d.id}
+          `;
+          failed.push(d.id);
+          log('communities: domain failed its rechecks', { communityId: d.communityId, host: d.host });
+        } else {
+          await db`
+            UPDATE community_domains SET misses = ${misses}, failing_since = ${new Date(since)}, last_checked_at = ${at}
+             WHERE id = ${d.id}
+          `;
+        }
+      }
+      await service.core.refresh();
+      return { checked: due.length, failed };
+    }
+  };
+  return domains;
+}

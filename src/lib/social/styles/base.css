@@ -1,0 +1,156 @@
+/* Reset, typography and accessibility rules for the social space. Every colour and size is a theme
+   custom property.
+
+   Every rule is scoped to `.social-app`, the element the social layout wraps its pages in. Once a
+   social page has loaded this file it stays in the document, so an unscoped rule would restyle the
+   site's own pages after someone navigates back to them.
+
+   Two kinds of scoping, chosen by what each rule competes with:
+   - `.social-app :where(h1)`: rules that must beat the site's own element rules in ui.css (Anton
+     uppercase headings, cyan links). One class outweighs an element, and still loses to every
+     component's scoped style, as the unscoped original did.
+   - `:where(.social-app) .stack`: the shared utility classes, which the site does not style. The
+     scope adds no weight, so they cascade exactly as they did. */
+
+.social-app {
+  /* The site's nav is fixed over the top of every page, these included. Everything here that is
+     measured from the top of the screen (the shell's rail and sidebar, a chat's column, a
+     full-height screen) starts under it. */
+  --site-nav: var(--cf-nav-height, 56px);
+  box-sizing: border-box;
+  min-height: 100dvh;
+  padding-top: var(--site-nav);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+}
+
+/* The screens without the shell (onboarding, blocked, unavailable, the splash) start under the
+   app's "new version" card while it is up (PwaLayer sets --pwa-top); the shell makes its own room. */
+.social-app:not(:has(.shell)) {
+  padding-top: calc(var(--site-nav) + var(--pwa-top, 0px));
+}
+
+.social-app :where(*, *::before, *::after) {
+  box-sizing: border-box;
+}
+
+/* The site scrolls smoothly when jumping to an anchor; a chat that jumps to its newest message
+   must not glide there. What is scrolled into view stops under the nav, as on the site's pages. */
+html:has(.social-app) {
+  scroll-behavior: auto;
+}
+
+.social-app :where(h1, h2, h3, h4, p, ul, ol, figure, blockquote) {
+  margin: 0;
+}
+
+/* The site's headings are Anton, uppercase and spaced; the social screens' are plain bold text. */
+.social-app :where(h1, h2, h3, h4) {
+  font-family: inherit;
+  font-weight: var(--weight-bold);
+  line-height: 1.25;
+  letter-spacing: normal;
+  text-transform: none;
+  text-wrap: wrap;
+  overflow-wrap: break-word;
+}
+
+.social-app :where(ul[role='list'], ol[role='list']) {
+  list-style: none;
+  padding: 0;
+}
+
+.social-app :where(img, video, svg, canvas) {
+  display: block;
+  max-width: 100%;
+}
+
+.social-app :where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+.social-app :where(a) {
+  color: var(--primary-strong);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+/* The site's `a:hover` (one element and one pseudo-class) turns links white; this is just heavier
+   than that, and still lighter than any component's own link style. */
+html .social-app a:where(:hover) {
+  color: var(--primary-strong);
+  text-decoration-thickness: 2px;
+}
+
+.social-app :where(:focus) {
+  outline: none;
+}
+
+html .social-app :where(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.social-app ::selection {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+
+:where(.social-app) .visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Shared page scaffolding for screens. */
+:where(.social-app) .stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap, var(--space-lg));
+}
+
+:where(.social-app) .row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap, var(--space-sm));
+  flex-wrap: wrap;
+}
+
+:where(.social-app) .muted {
+  color: var(--ink-soft);
+}
+
+:where(.social-app) .small {
+  font-size: var(--text-sm);
+}
+
+:where(.social-app) .page-title {
+  font-size: var(--text-xxl);
+}
+
+:where(.social-app) .section-title {
+  font-size: var(--text-lg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .social-app :where(*, *::before, *::after) {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

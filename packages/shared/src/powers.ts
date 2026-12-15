@@ -2,7 +2,7 @@
  * Roles and powers.
  *
  * A group's roles are `org.atgrp.role` records on the group host; what a role may do is a list of
- * atproto permission strings. Dog Park shows admins a short list of "powers" instead, and each power
+ * atproto permission strings. The app shows admins a short list of "powers" instead, and each power
  * stands for a fixed set of permission strings. A role holds a power when it holds every string of it.
  */
 
@@ -54,13 +54,22 @@ export const POWER_PERMISSIONS: Record<Power, readonly string[]> = {
   manageEvents: [`space:${NSID.eventsSpace}?collection=${NSID.event}`],
 };
 
-/** Roles every Dog Park group has. `admin` and `member` come from the group host; `dogpark-app` is the indexer's. */
+/** Roles every group made here has. `admin` and `member` come from the group host; `dogpark-app` is the indexer's. */
 export const BUILTIN_ROLES = {
   admin: 'admin',
   member: 'member',
-  /** Held by the Dog Park service account alone, so the indexer can read every space of the group. */
+  /** Held by the service account alone, so the indexer can read every space of the group. */
   app: 'dogpark-app',
 } as const;
+
+/**
+ * What the bot role holds on the group host besides reading. `authManageAdmin` is the only set
+ * that carries `group.configure`, which deleting a group needs; the service account uses it to
+ * delete a group for the admins of the community it belongs to (`deleteGroupForCommunity`), and
+ * for nothing else. The app never derives a power from the bot role (`roleInput`), so the service
+ * account is never counted, listed or notified as one of a group's admins.
+ */
+export const BOT_ROLE_PERMISSIONS = ['include:org.atgrp.authManageAdmin'] as const;
 
 export function isBuiltinRole(roleId: string): boolean {
   return roleId === BUILTIN_ROLES.admin || roleId === BUILTIN_ROLES.member || roleId === BUILTIN_ROLES.app;
@@ -89,7 +98,7 @@ export function permissionsToPowers(permissions: readonly string[]): Power[] {
 }
 
 /**
- * Replaces the power-backed permissions of a role and keeps any permission strings Dog Park
+ * Replaces the power-backed permissions of a role and keeps any permission strings the app
  * does not manage, so a role edited by another app keeps what that app gave it.
  */
 export function mergePowerPermissions(existing: readonly string[], powers: readonly Power[]): string[] {

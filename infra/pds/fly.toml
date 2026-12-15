@@ -1,14 +1,18 @@
-# dogpark-pds: Dog Park's own atproto PDS at pds.dogpark.space. People who sign up on Dog Park get
-# an account here with a handle under .dogpark.space (alice.dogpark.space), so the PDS also answers
-# for the wildcard *.dogpark.space; groups., db., www. and the apex have their own DNS records.
-# Deploy from the repo root: fly deploy infra/pds --config fly.toml --ha=false (the config path is relative to infra/pds)
+# dogpark-pds: Dog Park's own atproto PDS at pds.dogpark.space. People who sign up through
+# dogpark.space or any community get an account here with a handle under .pack.dogpark.space
+# (alice.pack.dogpark.space), so the PDS also answers for the wildcard *.pack.dogpark.space.
+# `*.dogpark.space` is the web app's (communities), never this app's (CLAUDE.md, "Names and hosts").
+# Deploy from the repository root (README.md in this directory; `bun scripts/deploy.ts pds`):
+#   fly deploy infra/pds --config fly.toml --ha=false
 #
-# Secrets (scripts/deploy.ts sets them from infra/.secrets.env):
-#   PDS_JWT_SECRET, PDS_ADMIN_PASSWORD (dogpark-app has a copy, to issue invite codes),
-#   PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX,
-#   PDS_EMAIL_SMTP_URL, and optionally PDS_HCAPTCHA_SITE_KEY / _SECRET_KEY / _TOKEN_SALT.
+# Secrets (set from infra/.secrets.env by scripts/deploy.ts; never in this file):
+#   PDS_JWT_SECRET, PDS_ADMIN_PASSWORD (dogpark-web has a copy, for invite codes),
+#   PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX, PDS_EMAIL_SMTP_URL.
 #
-# One machine: the PDS keeps its accounts and repos in SQLite files on its one volume.
+# One machine: the PDS keeps its accounts and repos in SQLite files on its one volume, which is
+# `pds_data_v2`, not the old Dog Park's `pds_data`: the changeover leaves the old volume detached
+# and untouched as the way back (docs/deploy.md, "Changeover").
+# Every PDS variable below is one the image reads (@atproto/pds 0.6.0, dist/config/env.js).
 
 app = "dogpark-pds"
 primary_region = "iad"
@@ -20,20 +24,17 @@ kill_timeout = 30
 
 [env]
   PDS_HOSTNAME = "pds.dogpark.space"
-  # Handles are made under the apex, not under the PDS's own hostname.
-  PDS_SERVICE_HANDLE_DOMAINS = ".dogpark.space"
+  # Handles get a level of their own, so a person's name can never be a community's address.
+  PDS_SERVICE_HANDLE_DOMAINS = ".pack.dogpark.space"
   PDS_PORT = "3000"
 
   # Everything on the volume: account, sequencer and DID-cache databases, each account's repo, and
-  # the blobs. Blobs stay on the volume rather than in Tigris: the only blobs here are avatars and
-  # banners (Dog Park's media goes to its own bucket through the API), they are small, and on the
-  # volume they are covered by the same snapshots and the same backup as the repos that point at
-  # them, with no second set of bucket credentials on this machine.
+  # the blobs (avatars and banners: small, and covered by the same snapshots as the repos).
   PDS_DATA_DIRECTORY = "/pds"
   PDS_BLOBSTORE_DISK_LOCATION = "/pds/blocks"
   PDS_BLOBSTORE_DISK_TMP_LOCATION = "/pds/temp"
-  # 5 MiB: avatars and banners (1 MB each in app.bsky.actor.profile) with room to spare, and the
-  # 2 MB images of Bluesky posts for people who use this account elsewhere. Not video.
+  # 5 MiB: avatars and banners with room to spare, and Bluesky's 2 MB post images. Members' media
+  # in Dog Park goes to the web app's bucket, not here.
   PDS_BLOB_UPLOAD_LIMIT = "5242880"
 
   PDS_DID_PLC_URL = "https://plc.directory"
@@ -43,45 +44,51 @@ kill_timeout = 30
   PDS_REPORT_SERVICE_DID = "did:plc:ar7c4by46qjdydhdevvrndac"
   PDS_CRAWLERS = "https://bsky.network"
 
-  # Invite-only. Dog Park sends new people here with prompt=create, and while sign-up was open spam
-  # accounts arrived daily. Now the sign-up page asks for an invite code (describeServer reports
-  # inviteCodeRequired). Dog Park's site admins (SITE_ADMIN_DIDS on dogpark-app) issue codes in
-  # Settings → Invite codes, which calls this PDS's admin API with PDS_ADMIN_PASSWORD. With
-  # PDS_INVITE_INTERVAL unset, accounts never earn codes of their own. Signing in with an account
-  # from another PDS is unaffected.
+  # Sign-up is ALWAYS by invite code, and nobody hands codes out by hand. Accounts are made on
+  # Dog Park's own form at dogpark.space/signup: the web app checks Cloudflare Turnstile, mints a
+  # single-use code with PDS_ADMIN_PASSWORD (com.atproto.server.createInviteCode), and the browser
+  # then calls com.atproto.server.createAccount here with it, cross-origin (the PDS answers CORS
+  # itself, `Access-Control-Allow-Origin: *`). A script calling createAccount directly gets
+  # InvalidInviteCode. PDS_INVITE_INTERVAL stays unset, so accounts never earn codes of their own.
+  # Never set this to "false": the PDS's own sign-up page has no captcha (no PDS_HCAPTCHA_* here).
   PDS_INVITE_REQUIRED = "true"
   PDS_RATE_LIMITS_ENABLED = "true"
+  # PDS_TRUSTED_PROXIES is left unset: the default trusts private addresses, which is where Fly's
+  # proxy connects from, so rate limits see the visitor's address.
 
-  # Email verification and password reset. The SMTP URL is a secret.
+  # Email confirmation and password reset. The SMTP URL is a secret (README.md, "Email").
   PDS_EMAIL_FROM_ADDRESS = "noreply@dogpark.space"
   PDS_CONTACT_EMAIL_ADDRESS = "hello@dogpark.space"
 
-  # Dog Park's confidential OAuth client, shown as trusted on the consent screen.
+  # The one OAuth client (CLAUDE.md, "Signing in"), shown as first-party on the consent screen.
+  # Communities and custom domains sign in through it, so nothing else is ever listed here.
   PDS_OAUTH_TRUSTED_CLIENTS = "https://dogpark.space/oauth/client-metadata.json"
 
   # Branding of the sign-up, sign-in and consent pages (pds README, "Customizing the appearance").
-  # Colours from packages/shared/src/theme.ts (light palette): primaryStrong, danger, warning,
-  # success, and the focus violet for informational notices.
+  # The old Dog Park's colours; when packages/shared/src/theme.ts settles on the pastel palette,
+  # take primaryStrong, danger, warning, success and focus from its light palette.
   PDS_SERVICE_NAME = "Dog Park"
   PDS_HOME_URL = "https://dogpark.space"
+  PDS_LOGO_URL = "https://dogpark.space/icon-512.png"
   PDS_PRIMARY_COLOR = "#2F8F65"
   PDS_ERROR_COLOR = "#C8455C"
   PDS_WARNING_COLOR = "#A8770B"
   PDS_SUCCESS_COLOR = "#2F8F65"
   PDS_INFO_COLOR = "#8E6FD1"
-  # PDS_LOGO_URL, PDS_PRIVACY_POLICY_URL, PDS_TERMS_OF_SERVICE_URL, PDS_SUPPORT_URL and the
-  # background images are left unset until those files and pages exist on dogpark.space (https only).
+  # PDS_PRIVACY_POLICY_URL, PDS_TERMS_OF_SERVICE_URL and PDS_SUPPORT_URL stay unset until those
+  # pages exist on dogpark.space (https only). Open sign-up should not wait long for them.
 
   # Already the image's default; kept explicit because the migration runs at boot.
   PDS_SPACES_MIGRATION_JITTER_WINDOW_MS = "0"
   LOG_ENABLED = "true"
 
 [deploy]
+  # A volume-backed single machine is updated in place: stop, then start.
   strategy = "rolling"
   max_unavailable = 1
 
 [[mounts]]
-  source = "pds_data"
+  source = "pds_data_v2"
   destination = "/pds"
   initial_size = "5gb"
   snapshot_retention = 30
@@ -110,5 +117,6 @@ kill_timeout = 30
   policy = "always"
 
 [[vm]]
+  # The reference PDS asks for 1 GB; sharp resizes avatars in process.
   size = "shared-cpu-1x"
   memory = "1gb"

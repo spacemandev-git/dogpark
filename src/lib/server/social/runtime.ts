@@ -1,0 +1,206 @@
+/**
+ * The social space in this process: reads the site's environment, has `compose.ts` build the
+ * index, the realtime hub and the API from it, starts the background work (push, event reminders,
+ * the reconciler) and stops it. One per process, built on first use (`hooks.server.ts`'s `init`
+ * asks for it at server start).
+ *
+ * Only `mount.ts`, `hooks.server.ts` and `/healthz` load this module, and only with
+ * `socialEnabled`, through a dynamic import: with the social space off, nothing of it is loaded.
+ *
+ * A failed start (a missing variable, Postgres unreachable, the group host refusing the service
+ * account) fails the social space alone: `socialRuntime()` rejects, the routes answer 503, the
+ * log says why, and the next request after `RETRY_AFTER_MS` tries again. The rest of the site
+ * never waits for it.
+ */
+
+import { createHash } from 'node:crypto';
+import { building, dev } from '$app/env';
+import {
+	APP_SECRET,
+	AWS_ACCESS_KEY_ID,
+	AWS_ENDPOINT_URL_S3,
+	AWS_REGION,
+	AWS_SECRET_ACCESS_KEY,
+	BUCKET_NAME,
+	FFMPEG_PATH,
+	FFPROBE_PATH,
+	GROUP_HANDLE_DOMAIN,
+	GROUP_HOST_DID,
+	GROUP_HOST_URL,
+	HEIF_DEC_PATH,
+	MAP_ATTRIBUTION,
+	MAP_TILE_URL,
+	MEDIA_DRIVER,
+	MEDIA_FS_DIR,
+	OAUTH_PRIVATE_JWK,
+	PDS_URL,
+	PLC_URL,
+	SERVICE_ACCOUNT_HANDLE,
+	SERVICE_ACCOUNT_PASSWORD,
+	SITE_DID_PRIVATE_JWK,
+	SYNC_NOTIFY_URL,
+	VAPID_PRIVATE_KEY,
+	VAPID_PUBLIC_KEY,
+	VAPID_SUBJECT
+} from '$app/env/private';
+import { createLogger, loadConfig, type Config } from '@dogpark/api';
+import type { ServiceIndex } from '@dogpark/index';
+import { devAuthEnabled, publicUrl } from '#lib/server/config.ts';
+import { sql } from '#lib/server/db/index.ts';
+import { communitiesReady } from '#lib/server/site.ts';
+import { composeSocial, type ComposedSocial } from './compose.ts';
+import { createPeopleDirectory, createPersonSessions, onSignedOut } from './identity/index.ts';
+
+export interface SocialRuntime {
+	/** See `ComposedSocial.fetch`. */
+	fetch: ComposedSocial['fetch'];
+	index: ServiceIndex;
+	stop(): Promise<void>;
+}
+
+export type SocialStatus = 'idle' | 'starting' | 'ready' | 'failed';
+
+/** How long a failed start is remembered before the next request tries again. */
+const RETRY_AFTER_MS = 30_000;
+
+/**
+ * The environment `loadConfig` reads, from the site's validated variables. `APP_SECRET` is the
+ * site's, in whatever form the site accepts it (any 32+ characters); the API wants base64url, so
+ * it gets a SHA-256 of it under its own label, which also keeps its keys apart from the site's.
+ */
+function socialEnv(): Record<string, string> {
+	return {
+		NODE_ENV: dev ? 'development' : 'production',
+		DEV_AUTH: devAuthEnabled ? '1' : '',
+		PUBLIC_URL: publicUrl,
+		APP_SECRET: createHash('sha256').update(`dogpark-social:${APP_SECRET}`).digest('base64url'),
+		PDS_URL,
+		PLC_URL,
+		OAUTH_PRIVATE_JWK,
+		GROUP_HOST_URL,
+		GROUP_HOST_DID,
+		GROUP_HANDLE_DOMAIN,
+		SERVICE_ACCOUNT_HANDLE,
+		SERVICE_ACCOUNT_PASSWORD,
+		SITE_DID_PRIVATE_JWK,
+		SYNC_NOTIFY_URL,
+		MEDIA_DRIVER,
+		MEDIA_FS_DIR,
+		BUCKET_NAME,
+		AWS_ENDPOINT_URL_S3,
+		AWS_REGION,
+		AWS_ACCESS_KEY_ID,
+		AWS_SECRET_ACCESS_KEY,
+		FFMPEG_PATH,
+		FFPROBE_PATH,
+		HEIF_DEC_PATH,
+		VAPID_PUBLIC_KEY,
+		VAPID_PRIVATE_KEY,
+		VAPID_SUBJECT,
+		MAP_TILE_URL,
+		MAP_ATTRIBUTION
+	};
+}
+
+async function build(): Promise<SocialRuntime> {
+	const config: Config = loadConfig(socialEnv());
+	const log = createLogger();
+	const social = await composeSocial({
+		config,
+		db: sql,
+		sessions: createPersonSessions(sql),
+		directory: createPeopleDirectory(sql),
+		communities: await communitiesReady(),
+		now: () => Date.now(),
+		log
+	});
+
+	// A sign-out (one browser, every browser, a ban) ends that person's open streams at once,
+	// instead of at their next reconnect; when every session ended (`sessionId` null) it also
+	// forgets every push device they registered (`ComposedSocial.signedOut`).
+	const stopListening = onSignedOut((event) => social.signedOut(event));
+
+	social.start();
+	log.info('social: ready', { gateway: config.devAuth ? 'memory' : 'live', media: config.media.driver });
+
+	let stopped = false;
+	return {
+		index: social.index,
+		fetch: social.fetch,
+		async stop() {
+			if (stopped) return;
+			stopped = true;
+			stopListening();
+			await social.stop();
+			log.info('social: stopped');
+		}
+	};
+}
+
+/**
+ * The one runtime of this process, kept on `globalThis` so a dev server's hot reload, which
+ * evaluates this module again, finds the runtime the previous copy built instead of making a
+ * second set of timers.
+ */
+interface Slot {
+	runtime: Promise<SocialRuntime> | null;
+	status: SocialStatus;
+	failedAt: number;
+}
+
+const SLOT_KEY = Symbol.for('dogpark.social.runtime');
+const slot: Slot = ((globalThis as Record<symbol, unknown>)[SLOT_KEY] as Slot | undefined) ?? {
+	runtime: null,
+	status: 'idle',
+	failedAt: 0
+};
+(globalThis as Record<symbol, unknown>)[SLOT_KEY] = slot;
+
+// A hot reload that evaluates this module again means the code behind the runtime changed: stop
+// the one the previous copy built, so the next request builds one from the new code. (In
+// production this module is evaluated once and there is nothing to stop.)
+if (slot.runtime) {
+	const previous = slot.runtime;
+	slot.runtime = null;
+	slot.status = 'idle';
+	void previous.then((runtime) => runtime.stop()).catch(() => undefined);
+}
+
+/** The runtime, built on first use. Rejects while the last start failed less than a moment ago. */
+export function socialRuntime(): Promise<SocialRuntime> {
+	if (building) return Promise.reject(new Error('The social space does not run during a build.'));
+	if (slot.status === 'failed' && Date.now() - slot.failedAt >= RETRY_AFTER_MS) slot.runtime = null;
+	if (!slot.runtime) {
+		slot.status = 'starting';
+		const started = build();
+		slot.runtime = started;
+		started.then(
+			() => {
+				if (slot.runtime === started) slot.status = 'ready';
+			},
+			(error: unknown) => {
+				if (slot.runtime !== started) return;
+				slot.status = 'failed';
+				slot.failedAt = Date.now();
+				createLogger().error('social: could not start; its routes answer 503 until it can', {
+					error,
+					retryInMs: RETRY_AFTER_MS
+				});
+			}
+		);
+	}
+	return slot.runtime;
+}
+
+/** For `/healthz`: where the runtime is, without starting it. */
+export function socialStatus(): SocialStatus {
+	return slot.status;
+}
+
+/** Stops the runtime's background work and closes its index. `hooks.server.ts` calls it at shutdown. */
+export async function stopSocialRuntime(): Promise<void> {
+	const current = slot.runtime;
+	slot.runtime = null;
+	slot.status = 'idle';
+	if (current) await current.then((runtime) => runtime.stop()).catch(() => undefined);
+}

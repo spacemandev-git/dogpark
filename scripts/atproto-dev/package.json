@@ -1,7 +1,7 @@
 {
   "name": "dogpark-atproto-dev",
   "private": true,
-  "description": "A local atproto network for developing and verifying Dog Park's live gateway: PLC, a reference PDS with spaces, and the group host. Not a Bun workspace; run under Node.",
+  "description": "A local atproto network (PLC directory and the reference PDS) for signing in to the webapp for real during development, and the end-to-end sign-in check. Its own install, so @atproto/dev-env stays out of the app's lockfile. The network runs under Node.",
   "type": "module",
   "dependencies": {
     "@atproto/dev-env": "0.8.3"

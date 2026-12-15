@@ -1,941 +1,1101 @@
 /**
- * Deploys Dog Park to Fly.io: `bun run deploy`. Run by the owner only (CLAUDE.md).
+ * Sets up and deploys Dog Park on Fly.io, and carries out the one-time changeover from the old
+ * Dog Park (docs/deploy.md, "Changeover"). Run by the owner only (CLAUDE.md). By default it changes
+ * nothing: it runs read-only checks and prints, in order, every command each step would run and
+ * what that command does.
  *
- *   bun run deploy --dry-run         print every command, run none (needs no Fly login)
- *   bun run deploy                   inspect, show what will be created, ask, then do it
- *   bun run deploy --yes             no question (for a re-run you have already reviewed)
- *   bun run deploy --from <step>     resume at a step; every step is also safe to repeat
- *   bun run deploy --only <step>     run one step
- *   bun run deploy --break-clients   let the `publish` step change rows that apps read (see below)
+ *   bun scripts/deploy.ts                          dry run of every step, in order
+ *   bun scripts/deploy.ts pds web                  dry run of some steps
+ *   bun scripts/deploy.ts --execute web            run that step for real (one step per run)
+ *   bun scripts/deploy.ts --execute --wipe retire  a step that destroys something: needs --wipe
+ *                                                  as well, and asks you to type a confirmation
+ *   --secrets <path>                               read that file instead of infra/.secrets.env
+ *                                                  (its .secrets.old.env is looked for beside it)
  *
- * Steps, in the order that works (infra/README.md, "First deploy"):
- *   preflight   fly is installed and logged in; infra/.secrets.env is complete and well formed
- *   resources   the four apps, their IPs, the three volumes and the media bucket, where missing
- *   secrets     each app's secrets from infra/.secrets.env (`fly secrets import --stage`)
- *   certs       certificates for every hostname, and the DNS records to create (printed)
- *   pds         deploy dogpark-pds
- *   groups      deploy dogpark-groups
- *   accounts    the service account (app.dogpark.space) and the lexicon account on the PDS
- *   lexicons    publish /lexicons into the lexicon account's repo: the PDS reads the permission
- *               set the app asks for from there, so nobody can sign in until this has run
- *   app         deploy dogpark-app
- *   oidc        wait until https://dogpark.space serves its OIDC discovery document: SpacetimeDB
- *               verifies the publisher's token against it, so DNS must be live from here on
- *   stdb        deploy dogpark-stdb
- *   publish     publish the module over a `fly proxy` tunnel (scripts/stdb.ts publish --server)
- *   ready       wait until https://dogpark.space/healthz answers 200 (the API reached its index)
- *   dns         print the DNS records and certificate status again
+ * Steps, in changeover order. After the changeover, a deploy is just `--execute web` (or pds,
+ * groups), and every step is safe to run again: what exists is skipped.
  *
- * SpacetimeDB refuses a module whose tables differ in a way connected apps would notice (a new
- * column is one) unless told to go ahead, because it counts that as breaking for apps built
- * before the change. `--break-clients` is that go-ahead. It never deletes data.
+ *   postgres    dogpark-db, one node; creates dogpark-web and attaches it (DATABASE_URL)
+ *   bucket      the private media bucket, attached to dogpark-web
+ *   web         dogpark-web: app, IPs, secrets, deploy (migrations as the release command), health.
+ *               Answers at dogpark-web.fly.dev until the hostnames step.
+ *   retire      WIPE. The old site: stop it, snapshot its volumes, keep the old group host's keys,
+ *               then end every old account on the old PDS (delete + PLC tombstone) and tombstone
+ *               old groups nobody deleted. After this there is no going back.
+ *   changeover  WIPE. Take dogpark.space, www, *.dogpark.space and db.dogpark.space off the old
+ *               apps, and destroy the old PDS and group host machines (their volumes stay,
+ *               detached). dogpark.space is down from here until the hostnames step.
+ *   pds         dogpark-pds on a new volume: secrets, certificates for pds. and *.pack., deploy,
+ *               firehose floor (seq-floor.mjs), health
+ *   accounts    lexicons.pack.dogpark.space and app.pack.dogpark.space on the PDS (fly proxy)
+ *   lexicons    publish lexicons/space/dogpark into the lexicon account
+ *   groups      dogpark-groups on a new volume: HOST_ADMINS, certificates, deploy, floor, health
+ *   hostnames   certificates for dogpark.space, www and *.dogpark.space on dogpark-web, and the
+ *               DNS records to change at Namecheap
+ *   cleanup     WIPE, days later: destroy dogpark-app, dogpark-stdb, the old bucket and the old,
+ *               detached volumes
  *
- * The API answers /healthz with 503 until it is connected to the `dogpark` database, and on a
- * first deploy that database cannot exist before the API does (publishing needs the API's OIDC
- * documents). So Fly's own check of the app is /livez, which answers as soon as the API serves,
- * and the `ready` step is what waits for /healthz.
+ * Read-only checks first: flyctl and login; infra/.secrets.env has every value the steps need
+ * (names only are ever printed); each fly.toml names the right app and region; image pins; what
+ * Fly has now (apps, machines, volumes, certificates); what DNS answers. Nothing is sent to the
+ * apps themselves in a dry run except public, read-only GETs (the old group host's list of groups,
+ * relays' host status).
  *
- * Certificates are requested before the deploys, not after: Let's Encrypt can only issue once the
- * records exist, and the publish step needs dogpark.space live, so the owner gets the records as
- * early as possible.
- *
- * Secret values are never printed and never put on a command line: they reach flyctl on stdin
- * and child scripts through their environment.
+ * Secret values reach flyctl on stdin (`fly secrets import --stage`) and child scripts through
+ * their environment, never on a command line. Commands that print a password or key have their
+ * output masked or swallowed.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { Resolver } from 'node:dns/promises';
 import { connect } from 'node:net';
+import { join, relative, resolve } from 'node:path';
+import { ensureAccount, type SiteAccount } from './lib/pds-accounts.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
-const SECRETS_FILE = join(ROOT, 'infra/.secrets.env');
-
-const STEPS = ['preflight', 'resources', 'secrets', 'certs', 'pds', 'groups', 'accounts', 'lexicons', 'app', 'oidc', 'stdb', 'publish', 'ready', 'dns'] as const;
-type Step = (typeof STEPS)[number];
+/** `--secrets <path>` reads another file (a rehearsal); the default is the real one. */
+const secretsArg = process.argv.indexOf('--secrets');
+const SECRETS_FILE = secretsArg > 0 && process.argv[secretsArg + 1] ? resolve(process.cwd(), process.argv[secretsArg + 1]!) : join(ROOT, 'infra/.secrets.env');
+/** The old Dog Park's secrets file, moved aside before the new one is made (docs/deploy.md). */
+const OLD_SECRETS_FILE = join(SECRETS_FILE, '..', '.secrets.old.env');
+/** Where the retire step keeps the old group host's keys (git-ignored by `.secrets*`). */
+const OLD_GROUP_KEYS_FILE = 'infra/.secrets.old-groups-host.json';
 
 const DOMAIN = 'dogpark.space';
+const HANDLES = `pack.${DOMAIN}`;
+const REGION = 'iad';
+const CONFIRM_TEXT = `wipe ${DOMAIN}`;
+/** Firehose numbers start above this on the new PDS and group host (relays' old cursors are lower). */
+const SEQ_FLOOR = 10000;
 
-interface AppSpec {
-  name: string;
-  /** Directory passed to `fly deploy` as the build context, relative to the repo root. */
-  context: string;
-  config: string;
-  dockerfile?: string;
-  /** 5 GB: Fly refused a larger volume on a new account. `fly volumes extend` grows one later. */
-  volume?: { name: string; sizeGb: number };
-  hostnames: string[];
+const STEPS = ['postgres', 'bucket', 'web', 'retire', 'changeover', 'pds', 'accounts', 'lexicons', 'groups', 'hostnames', 'cleanup'] as const;
+type Step = (typeof STEPS)[number];
+const WIPE_STEPS = new Set<Step>(['retire', 'changeover', 'cleanup']);
+
+interface WebToml {
+	env?: Record<string, string>;
 }
+const webToml = Bun.TOML.parse(readFileSync(join(ROOT, 'fly.toml'), 'utf8')) as WebToml;
+const SOCIAL_ON = ['1', 'true'].includes(webToml.env?.SOCIAL_ENABLED ?? '');
 
-const APPS: Record<'app' | 'pds' | 'groups' | 'stdb', AppSpec> = {
-  app: {
-    name: 'dogpark-app',
-    context: '.',
-    config: 'infra/app/fly.toml',
-    dockerfile: 'infra/app/Dockerfile',
-    hostnames: [DOMAIN, `www.${DOMAIN}`],
-  },
-  pds: {
-    name: 'dogpark-pds',
-    context: 'infra/pds',
-    config: 'infra/pds/fly.toml',
-    volume: { name: 'pds_data', sizeGb: 5 },
-    hostnames: [`pds.${DOMAIN}`, `*.${DOMAIN}`],
-  },
-  groups: {
-    name: 'dogpark-groups',
-    context: 'infra/groups',
-    config: 'infra/groups/fly.toml',
-    volume: { name: 'groups_data', sizeGb: 5 },
-    hostnames: [`groups.${DOMAIN}`, `*.groups.${DOMAIN}`],
-  },
-  stdb: {
-    name: 'dogpark-stdb',
-    context: 'infra/stdb',
-    config: 'infra/stdb/fly.toml',
-    volume: { name: 'stdb_data', sizeGb: 5 },
-    hostnames: [`db.${DOMAIN}`],
-  },
+const APPS = {
+	db: { name: 'dogpark-db' },
+	pds: {
+		name: 'dogpark-pds',
+		config: 'infra/pds/fly.toml',
+		context: 'infra/pds',
+		volume: { name: 'pds_data_v2', sizeGb: 5 },
+		oldVolume: 'pds_data',
+		hostnames: [`pds.${DOMAIN}`, `*.${HANDLES}`],
+		health: 'https://dogpark-pds.fly.dev/xrpc/_health'
+	},
+	groups: {
+		name: 'dogpark-groups',
+		config: 'infra/groups/fly.toml',
+		context: 'infra/groups',
+		volume: { name: 'groups_data_v2', sizeGb: 5 },
+		oldVolume: 'groups_data',
+		hostnames: [`groups.${DOMAIN}`, `*.groups.${DOMAIN}`],
+		health: 'https://dogpark-groups.fly.dev/xrpc/_health'
+	},
+	web: {
+		name: 'dogpark-web',
+		config: 'fly.toml',
+		context: '.',
+		hostnames: [DOMAIN, `www.${DOMAIN}`, `*.${DOMAIN}`],
+		health: 'https://dogpark-web.fly.dev/healthz'
+	}
 };
 
-const SNAPSHOT_RETENTION_DAYS = 30;
+/** The old Dog Park, as it was on 2026-12-15 (fly apps list, certs list, storage list). */
+const OLD = {
+	web: 'dogpark-app',
+	stdb: 'dogpark-stdb',
+	bucket: 'dogpark-media',
+	/** Hostnames that move to dogpark-web or go away, by the app holding them now. */
+	certs: {
+		'dogpark-app': [DOMAIN, `www.${DOMAIN}`],
+		'dogpark-pds': [`*.${DOMAIN}`],
+		'dogpark-stdb': [`db.${DOMAIN}`]
+	} as Record<string, string[]>,
+	/** Secrets on the reused apps that the new configuration replaces with [env] or drops. */
+	staleSecrets: { 'dogpark-groups': ['INVITE_REQUIRED'] } as Record<string, string[]>
+};
 
-/** Which values of infra/.secrets.env become which app's Fly secrets. */
-const APP_SECRETS = {
-  required: ['APP_SECRET', 'OAUTH_PRIVATE_JWK', 'OIDC_PRIVATE_JWK', 'SERVICE_ACCOUNT_PASSWORD'],
-  optional: [
-    'VAPID_PUBLIC_KEY',
-    'VAPID_PRIVATE_KEY',
-    'FCM_SERVICE_ACCOUNT',
-    'APNS_KEY',
-    'APNS_KEY_ID',
-    'APNS_TEAM_ID',
-    'APNS_PRODUCTION',
-    'AWS_ACCESS_KEY_ID',
-    'AWS_SECRET_ACCESS_KEY',
-    'AWS_ENDPOINT_URL_S3',
-    'BUCKET_NAME',
-  ],
-};
-const PDS_SECRETS = {
-  required: ['PDS_JWT_SECRET', 'PDS_ADMIN_PASSWORD', 'PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX', 'PDS_EMAIL_SMTP_URL'],
-  optional: ['PDS_HCAPTCHA_SITE_KEY', 'PDS_HCAPTCHA_SECRET_KEY', 'PDS_HCAPTCHA_TOKEN_SALT'],
-};
-const DEPLOY_REQUIRED = ['LEXICON_ACCOUNT_PASSWORD', 'FLY_ORG', 'FLY_REGION', 'MEDIA_BUCKET'];
-const BUCKET_SECRETS = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_ENDPOINT_URL_S3', 'BUCKET_NAME'];
+/** The accounts the site owns on its PDS. `createAs` differs where the handle is reserved. */
+const ACCOUNTS = {
+	lexicons: { handle: `lexicons.${HANDLES}`, createAs: `lexicons.${HANDLES}`, email: `lexicons@${DOMAIN}`, password: 'LEXICON_ACCOUNT_PASSWORD', did: 'LEXICON_ACCOUNT_DID' },
+	service: { handle: `app.${HANDLES}`, createAs: `dogpark-svc.${HANDLES}`, email: `app@${DOMAIN}`, password: 'SERVICE_ACCOUNT_PASSWORD', did: 'SERVICE_ACCOUNT_DID' }
+} as const;
 
 const PDS_TUNNEL_PORT = 13000;
-const STDB_TUNNEL_PORT = 13001;
+
+const BUCKET_SECRETS = ['BUCKET_NAME', 'AWS_ENDPOINT_URL_S3', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'];
+const VAPID_SECRETS = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'];
+const TURNSTILE_SECRETS = ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'];
+const COINFLOW_SECRETS = ['COINFLOW_ENV', 'COINFLOW_MERCHANT_ID', 'COINFLOW_API_KEY', 'COINFLOW_WEBHOOK_KEYS', 'COINFLOW_PLAN_MONTH', 'COINFLOW_PLAN_YEAR'];
+
+const SECRETS: Record<Step, { required: string[]; optional: string[] }> = {
+	postgres: { required: ['FLY_ORG'], optional: [] },
+	bucket: { required: ['FLY_ORG', 'MEDIA_BUCKET'], optional: [] },
+	web: {
+		// Turnstile and the PDS admin password are required: without them nobody can sign up.
+		required: ['FLY_ORG', 'APP_SECRET', 'OAUTH_PRIVATE_JWK', 'PDS_ADMIN_PASSWORD', ...TURNSTILE_SECRETS, ...(SOCIAL_ON ? ['SERVICE_ACCOUNT_PASSWORD'] : [])],
+		optional: [
+			...(SOCIAL_ON ? [] : ['SERVICE_ACCOUNT_PASSWORD']),
+			'SITE_DID_PRIVATE_JWK',
+			'SITE_ADMIN_DIDS',
+			'FLY_CERTS_TOKEN',
+			...COINFLOW_SECRETS,
+			...VAPID_SECRETS,
+			...BUCKET_SECRETS
+		]
+	},
+	retire: { required: [], optional: [] },
+	changeover: { required: [], optional: [] },
+	pds: { required: ['FLY_ORG', 'PDS_JWT_SECRET', 'PDS_ADMIN_PASSWORD', 'PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX', 'PDS_EMAIL_SMTP_URL'], optional: [] },
+	accounts: { required: ['PDS_ADMIN_PASSWORD', 'SERVICE_ACCOUNT_PASSWORD', 'LEXICON_ACCOUNT_PASSWORD'], optional: ['SERVICE_ACCOUNT_DID', 'LEXICON_ACCOUNT_DID'] },
+	lexicons: { required: ['LEXICON_ACCOUNT_PASSWORD'], optional: ['LEXICON_ACCOUNT_DID'] },
+	groups: { required: ['FLY_ORG', 'GROUP_HOST_ADMINS'], optional: [] },
+	hostnames: { required: [], optional: [] },
+	cleanup: { required: ['FLY_ORG'], optional: [] }
+};
+/** Values in the file that are for safekeeping or for this script, never set on an app as they are. */
+const NOT_FOR_APPS = new Set(['FLY_ORG', 'POSTGRES_SUPERUSER_PASSWORD', 'LEXICON_ACCOUNT_PASSWORD', 'SERVICE_ACCOUNT_DID', 'LEXICON_ACCOUNT_DID', 'MEDIA_BUCKET', 'GROUP_HOST_ADMINS']);
 
 // ---------------------------------------------------------------------------------------------
-// Options and output
-
-interface Options {
-  dryRun: boolean;
-  yes: boolean;
-  breakClients: boolean;
-  steps: Step[];
-}
-
-function parseArgs(argv: string[]): Options {
-  let dryRun = false;
-  let yes = false;
-  let breakClients = false;
-  let from: Step | undefined;
-  let only: Step | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--dry-run') dryRun = true;
-    else if (arg === '--yes' || arg === '-y') yes = true;
-    else if (arg === '--break-clients') breakClients = true;
-    else if (arg === '--from' || arg === '--only') {
-      const step = argv[++i] as Step;
-      if (!STEPS.includes(step)) fail(`${arg} takes one of: ${STEPS.join(', ')}`);
-      if (arg === '--from') from = step;
-      else only = step;
-    } else if (arg === '--help' || arg === '-h') {
-      console.log(readFileSync(import.meta.path, 'utf8').split('*/')[0]);
-      process.exit(0);
-    } else fail(`Unknown argument ${arg}. See --help.`);
-  }
-  const steps = only ? [only] : STEPS.slice(from ? STEPS.indexOf(from) : 0);
-  // The secrets file is checked on every run, whatever step it starts at.
-  if (!steps.includes('preflight')) steps.unshift('preflight');
-  return { dryRun, yes, breakClients, steps };
-}
+// Arguments and output
 
 function fail(message: string): never {
-  console.error(`\n✗ ${message}`);
-  process.exit(1);
+	closeTunnels();
+	console.error(`\n✗ ${message}`);
+	process.exit(1);
 }
 
-function heading(text: string): void {
-  console.log(`\n━━ ${text}`);
+function parseArgs(argv: string[]): { execute: boolean; wipe: boolean; steps: Step[] } {
+	let execute = false;
+	let wipe = false;
+	const steps: Step[] = [];
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i]!;
+		if (arg === '--secrets') i++;
+		else if (arg === '--execute') execute = true;
+		else if (arg === '--wipe') wipe = true;
+		else if (arg === '--help' || arg === '-h') {
+			console.log(readFileSync(import.meta.path, 'utf8').split('*/')[0]);
+			process.exit(0);
+		} else if ((STEPS as readonly string[]).includes(arg)) steps.push(arg as Step);
+		else fail(`Unknown argument ${arg}. Steps: ${STEPS.join(', ')}. See --help.`);
+	}
+	if (execute && steps.length !== 1) fail(`--execute runs exactly one step: --execute ${STEPS.join(' | ')}.`);
+	if (execute && WIPE_STEPS.has(steps[0]!) && !wipe) fail(`The ${steps[0]} step destroys things: run it with --execute --wipe ${steps[0]}.`);
+	if (wipe && !(execute && WIPE_STEPS.has(steps[0]!))) fail(`--wipe goes only with --execute and one of: ${[...WIPE_STEPS].join(', ')}.`);
+	return { execute, wipe, steps: steps.length ? steps : [...STEPS] };
 }
 
-function note(text: string): void {
-  console.log(`  ${text}`);
-}
+const heading = (text: string) => console.log(`\n━━ ${text}`);
+const note = (text: string) => console.log(`   ${text}`);
+const ok = (text: string) => console.log(`   ✓ ${text}`);
+const warn = (text: string) => console.log(`   ! ${text}`);
 
 function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_./:=@,+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+	return /^[A-Za-z0-9_./:=@,+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
 // ---------------------------------------------------------------------------------------------
-// The secrets file
+// Running flyctl
 
-/**
- * Reads infra/.secrets.env: NAME=value lines, `#` comments, values optionally in double quotes,
- * and multi-line values between NAME=""" and a line holding only """ (as `fly secrets import`).
- */
-export function readSecretsFile(path: string): Map<string, string> {
-  const values = new Map<string, string>();
-  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
-    if (!line.trim() || line.trimStart().startsWith('#')) continue;
-    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
-    if (!match) fail(`${path}:${i + 1} is not NAME=value.`);
-    const [, name = '', rest = ''] = match;
-    if (rest === '"""') {
-      const body: string[] = [];
-      for (i++; i < lines.length && lines[i] !== '"""'; i++) body.push(lines[i] ?? '');
-      if (i >= lines.length) fail(`${path}: ${name} opens """ but never closes it.`);
-      values.set(name, body.join('\n'));
-    } else if (rest.length >= 2 && rest.startsWith('"') && rest.endsWith('"')) {
-      values.set(name, rest.slice(1, -1));
-    } else {
-      values.set(name, rest.trim());
-    }
-  }
-  return values;
+async function run(cmd: string[], options: { stdin?: string; capture?: boolean; env?: Record<string, string> } = {}) {
+	const proc = Bun.spawn(cmd, {
+		cwd: ROOT,
+		env: { ...process.env, ...options.env },
+		stdin: options.stdin !== undefined ? new Blob([options.stdin]) : 'inherit',
+		stdout: options.capture ? 'pipe' : 'inherit',
+		stderr: options.capture ? 'pipe' : 'inherit'
+	});
+	const stdout = options.capture ? await new Response(proc.stdout).text() : '';
+	if (options.capture) await new Response(proc.stderr).text();
+	return { code: await proc.exited, stdout };
 }
 
-function checkJwk(name: string, value: string): void {
-  let jwk: Record<string, unknown>;
-  try {
-    jwk = JSON.parse(value) as Record<string, unknown>;
-  } catch {
-    fail(`${name} is not JSON. Make one with: bun run secrets:generate --only ${name}`);
-  }
-  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.d !== 'string') {
-    fail(`${name} must be an ES256 (EC P-256) private JWK with "d".`);
-  }
+/** Passwords as flyctl prints them: a `Password:` line and the userinfo of a connection string. */
+function maskPasswords(text: string): string {
+	return text.replace(/(Password:\s*)\S+/g, '$1[hidden]').replace(/(postgres(?:ql)?:\/\/[^:/@\s]+:)[^@\s]+@/g, '$1[hidden]@');
 }
 
-function validateSecrets(values: Map<string, string>): string[] {
-  const missing = [...APP_SECRETS.required, ...PDS_SECRETS.required, ...DEPLOY_REQUIRED].filter((n) => !values.get(n));
-  if (missing.length) fail(`infra/.secrets.env has no value for: ${missing.join(', ')}.`);
-  checkJwk('OAUTH_PRIVATE_JWK', values.get('OAUTH_PRIVATE_JWK')!);
-  checkJwk('OIDC_PRIVATE_JWK', values.get('OIDC_PRIVATE_JWK')!);
-  if (values.get('OAUTH_PRIVATE_JWK') === values.get('OIDC_PRIVATE_JWK')) fail('OAUTH_PRIVATE_JWK and OIDC_PRIVATE_JWK must be different keys.');
-  if (!/^[0-9a-f]{64}$/.test(values.get('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX')!)) {
-    fail('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX must be 64 lowercase hex digits.');
-  }
-  if (!/^smtps?:\/\//.test(values.get('PDS_EMAIL_SMTP_URL')!)) fail('PDS_EMAIL_SMTP_URL must be an smtp:// or smtps:// URL.');
-  const mode = values.get('GROUP_HOST_MODE') || 'open';
-  if (mode !== 'open' && mode !== 'founders') fail('GROUP_HOST_MODE must be `open` or `founders`.');
-  const bucketGiven = BUCKET_SECRETS.filter((n) => values.get(n));
-  if (bucketGiven.length && bucketGiven.length !== BUCKET_SECRETS.length) {
-    fail(`Give all four of ${BUCKET_SECRETS.join(', ')} or none (fly storage create sets them).`);
-  }
-  for (const spec of Object.values(APPS)) {
-    const toml = Bun.TOML.parse(readFileSync(join(ROOT, spec.config), 'utf8')) as { app?: string; primary_region?: string };
-    if (toml.app !== spec.name) fail(`${spec.config} names app ${toml.app}, expected ${spec.name}.`);
-    if (toml.primary_region !== values.get('FLY_REGION')) {
-      fail(`${spec.config} has primary_region ${toml.primary_region}, but FLY_REGION is ${values.get('FLY_REGION')}.`);
-    }
-  }
-  const warnings: string[] = [];
-  if (!values.get('GROUP_HOST_ADMINS')) warnings.push('GROUP_HOST_ADMINS is empty: nobody can read the group host’s logs or add founders by hand.');
-  if (!values.get('VAPID_PUBLIC_KEY')) warnings.push('VAPID keys are empty: web push is off.');
-  const siteAdmins = (values.get('SITE_ADMIN_DIDS') ?? '').split(',').map((d) => d.trim()).filter(Boolean);
-  for (const did of siteAdmins) if (!/^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(did)) fail(`SITE_ADMIN_DIDS has an item that is not a DID: "${did}".`);
-  if (!siteAdmins.length) warnings.push('SITE_ADMIN_DIDS is empty: sign-up needs an invite code and nobody can issue one in the app.');
-  return warnings;
+async function runMasked(cmd: string[]): Promise<{ code: number; output: string }> {
+	const proc = Bun.spawn(cmd, { cwd: ROOT, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+	const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+	const output = `${stdout}${stderr}`;
+	console.log(maskPasswords(output).replace(/^/gm, '      '));
+	return { code, output };
 }
 
-/** The Fly secrets each app gets. Names only are ever printed. */
-export function secretsFor(app: keyof typeof APPS, values: Map<string, string>): Map<string, string> {
-  const out = new Map<string, string>();
-  const take = (names: string[]) => names.forEach((n) => values.get(n) && out.set(n, values.get(n)!));
-  if (app === 'app') {
-    take([...APP_SECRETS.required, ...APP_SECRETS.optional]);
-    // The PDS's own admin password, which the app uses only to issue invite codes (sign-up on the
-    // PDS requires one). SITE_ADMIN_DIDS is not secret but per deployment, like GROUP_HOST_ADMINS.
-    take(['PDS_ADMIN_PASSWORD', 'SITE_ADMIN_DIDS']);
-  }
-  if (app === 'pds') take([...PDS_SECRETS.required, ...PDS_SECRETS.optional]);
-  if (app === 'groups') {
-    // Not secret, but per deployment; secrets outlive deploys and win over fly.toml [env].
-    if (values.get('GROUP_HOST_ADMINS')) out.set('HOST_ADMINS', values.get('GROUP_HOST_ADMINS')!);
-    out.set('INVITE_REQUIRED', (values.get('GROUP_HOST_MODE') || 'open') === 'founders' ? 'true' : 'false');
-  }
-  return out;
+/** Write a value into infra/.secrets.env (the file stays mode 600), replacing an empty line for it. */
+function saveSecret(name: string, value: string) {
+	const lines = readFileSync(SECRETS_FILE, 'utf8').split('\n');
+	const at = lines.findIndex((line) => line.startsWith(`${name}=`));
+	if (at >= 0) lines[at] = `${name}=${value}`;
+	else lines.push(`${name}=${value}`);
+	writeFileSync(SECRETS_FILE, lines.join('\n'), { mode: 0o600 });
+}
+
+/** A read-only query, run in dry runs too. Null when it fails (an app that does not exist yet). */
+async function query<T>(cmd: string[]): Promise<T | null> {
+	const { code, stdout } = await run(cmd, { capture: true });
+	if (code !== 0) return null;
+	try {
+		return JSON.parse(stdout) as T;
+	} catch {
+		return null;
+	}
+}
+
+interface Plan {
+	execute: boolean;
+	n: number;
 }
 
 /**
- * `fly secrets import` input. Every value is wrapped in triple quotes, which flyctl takes
- * literally (JSON keeps its own quotes; a multi-line value runs from after the opening """ to
- * before the closing one). flyctl also treats an unquoted `#` as a comment, so the result is
- * checked against a port of flyctl's parser and refused if any value would not survive it.
+ * One command of a step: printed with what it does; run only with --execute. `skip` explains why
+ * it is not needed (something already exists), and then it is not run either way.
  */
-export function importFormat(secrets: Map<string, string>): string {
-  const text = [...secrets].map(([name, value]) => `${name}="""${value}"""`).join('\n') + '\n';
-  const parsed = parseFlySecrets(text);
-  for (const [name, value] of secrets) {
-    if (parsed.get(name) !== value) {
-      throw new Error(`The value of ${name} cannot be passed through fly secrets import unchanged (a "#" after quotes, or a line ending in """). Change it.`);
-    }
-  }
-  return text;
+async function command(
+	plan: Plan,
+	what: string,
+	cmd: string[],
+	opts: {
+		stdin?: string;
+		stdinLabel?: string;
+		env?: Record<string, string>;
+		skip?: string | false | null;
+		masked?: (output: string) => void;
+		silent?: boolean;
+		/** A failure is reported and the step goes on (for checks whose answer is for you to read). */
+		mayFail?: boolean;
+		/** Printed in capitals before the command: it destroys something. */
+		destroys?: string;
+	} = {}
+) {
+	plan.n += 1;
+	console.log(`\n   ${plan.n}. ${what}`);
+	if (opts.destroys) console.log(`      DESTROYS: ${opts.destroys}`);
+	const envLabel = opts.env ? `${Object.keys(opts.env).map((k) => `${k}=…`).join(' ')} ` : '';
+	console.log(`      $ ${envLabel}${cmd.map(shellQuote).join(' ')}${opts.stdinLabel ? `  < ${opts.stdinLabel}` : ''}`);
+	if (opts.skip) {
+		console.log(`      (skipped: ${opts.skip})`);
+		return;
+	}
+	if (!plan.execute) return;
+	let code: number;
+	if (opts.masked) {
+		const result = await runMasked(cmd);
+		code = result.code;
+		opts.masked(result.output);
+	} else if (opts.silent) {
+		code = (await run(cmd, { capture: true })).code;
+		console.log(`      (its output holds credentials and is not shown; exit ${code})`);
+	} else code = (await run(cmd, { stdin: opts.stdin, env: opts.env })).code;
+	if (code !== 0) {
+		if (opts.mayFail) warn(`exit ${code}; read the output above and decide before going on.`);
+		else fail(`That command failed (exit ${code}). Fix it, then run the same step again: it skips what is done.`);
+	}
 }
 
-/** A port of flyctl's internal/command/secrets/parser.go (parseSecrets, cutQuotedComment). */
-export function parseFlySecrets(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  let multiline: { key: string; value: string } | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    if (multiline) {
-      if (line.endsWith('"""')) {
-        out.set(multiline.key, multiline.value + line.slice(0, -3));
-        multiline = null;
-      } else multiline.value += `${line}\n`;
-      continue;
-    }
-    if (line.startsWith('#') || line.trim() === '') continue;
-    const eq = line.indexOf('=');
-    if (eq < 0) throw new Error('not NAME=VALUE');
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).replace(/^[ \t]+/, '');
-    const quoted = cutQuotedComment(value);
-    if (quoted !== null) value = quoted;
-    else {
-      const hash = value.indexOf('#');
-      if (hash >= 0) {
-        const before = value.slice(0, hash);
-        if ((before.match(/"/g) ?? []).length % 2 === 0) value = before.replace(/[ \t]+$/, '');
-      }
-    }
-    if (value.startsWith('"""') && value.endsWith('"""') && value.length >= 6) out.set(key, value.slice(3, -3));
-    else if (value.startsWith('"""')) multiline = { key, value: `${value.slice(3)}\n` };
-    else if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
-      out.set(key, value.slice(1, -1));
-    } else out.set(key, value);
-  }
-  if (multiline) throw new Error(`${multiline.key} never closes """`);
-  return out;
-}
-
-function cutQuotedComment(value: string): string | null {
-  if (value.length < 2 || (value[0] !== '"' && value[0] !== "'")) return null;
-  const end = value.indexOf(value[0], 1);
-  if (end < 0) return null;
-  const rest = value.slice(end + 1).replace(/^[ \t]+/, '');
-  if (rest !== '' && !rest.startsWith('#')) return null;
-  return value.slice(0, end + 1);
+/** A pause for something only you can do (DNS, waiting for relays); printed, never run. */
+function manual(plan: Plan, what: string, lines: string[] = []) {
+	plan.n += 1;
+	console.log(`\n   ${plan.n}. YOU: ${what}`);
+	for (const line of lines) console.log(`      ${line}`);
 }
 
 // ---------------------------------------------------------------------------------------------
-// Running commands
-
-interface RunOptions {
-  /** Return stdout instead of streaming it. */
-  capture?: boolean;
-  /** Text for stdin; describe it in `stdinLabel`, never print it. */
-  stdin?: string;
-  stdinLabel?: string;
-  /** Extra environment (secrets for child scripts); names are printed, values are not. */
-  env?: Record<string, string>;
-  /** Do not stop the deploy on a non-zero exit. */
-  allowFailure?: boolean;
-  /** Swallow stdout and stderr entirely (the command prints secrets). */
-  silent?: boolean;
-}
-
-class Runner {
-  constructor(readonly dryRun: boolean) {}
-
-  describe(cmd: string[], opts: RunOptions = {}, condition?: string): string {
-    let text = `$ ${cmd.map(shellQuote).join(' ')}`;
-    if (opts.env) text = `$ ${Object.keys(opts.env).map((k) => `${k}=…`).join(' ')} ${text.slice(2)}`;
-    if (opts.stdinLabel) text += `  < ${opts.stdinLabel}`;
-    if (condition) text += `    # only if ${condition}`;
-    return text;
-  }
-
-  /** In a dry run, prints the command; otherwise runs it. */
-  async run(cmd: string[], opts: RunOptions = {}, condition?: string): Promise<{ code: number; stdout: string }> {
-    console.log(`  ${this.describe(cmd, opts, condition)}`);
-    if (this.dryRun) return { code: 0, stdout: '' };
-    return execute(cmd, opts);
-  }
-
-  /** A read-only query. Skipped in a dry run (the answer is then unknown). */
-  async query(cmd: string[]): Promise<string | null> {
-    if (this.dryRun) return null;
-    const result = await execute(cmd, { capture: true, allowFailure: true });
-    return result.code === 0 ? result.stdout : null;
-  }
-
-  async json<T>(cmd: string[]): Promise<T | null> {
-    const out = await this.query(cmd);
-    if (out === null) return null;
-    try {
-      return JSON.parse(out) as T;
-    } catch {
-      return null;
-    }
-  }
-}
-
-async function execute(cmd: string[], opts: RunOptions = {}): Promise<{ code: number; stdout: string }> {
-  const proc = Bun.spawn(cmd, {
-    cwd: ROOT,
-    env: { ...process.env, ...opts.env },
-    stdin: opts.stdin !== undefined ? new Blob([opts.stdin]) : 'inherit',
-    stdout: opts.capture || opts.silent ? 'pipe' : 'inherit',
-    stderr: opts.silent ? 'pipe' : 'inherit',
-  });
-  const stdout = opts.capture || opts.silent ? await new Response(proc.stdout).text() : '';
-  if (opts.silent) await new Response(proc.stderr).text();
-  const code = await proc.exited;
-  if (code !== 0 && !opts.allowFailure) fail(`Command failed (exit ${code}): ${cmd[0]} ${cmd[1] ?? ''} ${cmd[2] ?? ''}`);
-  return { code, stdout };
-}
-
-/** Field of a flyctl JSON object, whichever casing this flyctl version uses. */
-function field(obj: unknown, ...names: string[]): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
-  const record = obj as Record<string, unknown>;
-  for (const name of names) if (record[name] !== undefined) return record[name];
-  return undefined;
-}
-
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-// ---------------------------------------------------------------------------------------------
-// Background tunnels (`fly proxy`)
+// Background tunnel to the PDS (`fly proxy`), for the two steps that talk to it as its admin
 
 const tunnels: Array<ReturnType<typeof Bun.spawn>> = [];
 
-function closeTunnels(): void {
-  for (const t of tunnels.splice(0)) t.kill('SIGTERM');
+function closeTunnels() {
+	for (const t of tunnels.splice(0)) t.kill('SIGTERM');
 }
 process.on('SIGINT', () => {
-  closeTunnels();
-  process.exit(130);
+	closeTunnels();
+	process.exit(130);
 });
 process.on('exit', closeTunnels);
 
 function portOpen(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const socket = connect({ host: '127.0.0.1', port });
-    socket.once('connect', () => {
-      socket.destroy();
-      done(true);
-    });
-    socket.once('error', () => done(false));
-  });
+	return new Promise((done) => {
+		const socket = connect({ host: '127.0.0.1', port });
+		socket.once('connect', () => {
+			socket.destroy();
+			done(true);
+		});
+		socket.once('error', () => done(false));
+	});
 }
 
-async function openTunnel(runner: Runner, app: string, localPort: number, remotePort: number, healthPath: string): Promise<string> {
-  const cmd = ['fly', 'proxy', `${localPort}:${remotePort}`, '-a', app, '--quiet'];
-  console.log(`  ${runner.describe(cmd)}    # in the background, closed when this step ends`);
-  const base = `http://127.0.0.1:${localPort}`;
-  if (runner.dryRun) return base;
-  if (await portOpen(localPort)) fail(`Port ${localPort} is already in use on this machine; free it and resume.`);
-  tunnels.push(Bun.spawn(cmd, { cwd: ROOT, stdout: 'ignore', stderr: 'inherit' }));
-  for (let i = 0; i < 60; i++) {
-    try {
-      const res = await fetch(base + healthPath, { signal: AbortSignal.timeout(3000) });
-      if (res.ok) return base;
-    } catch {
-      // Not up yet.
-    }
-    await Bun.sleep(1000);
-  }
-  fail(`No answer from ${app} through fly proxy on ${base}${healthPath} after a minute.`);
+async function pdsTunnel(plan: Plan): Promise<string> {
+	const base = `http://127.0.0.1:${PDS_TUNNEL_PORT}`;
+	const cmd = ['fly', 'proxy', `${PDS_TUNNEL_PORT}:3000`, '-a', APPS.pds.name, '--quiet'];
+	plan.n += 1;
+	console.log(`\n   ${plan.n}. Open a tunnel to the PDS over Fly's private network, in the background, closed when this step ends.`);
+	console.log(`      $ ${cmd.map(shellQuote).join(' ')} &`);
+	if (!plan.execute) return base;
+	if (await portOpen(PDS_TUNNEL_PORT)) fail(`Port ${PDS_TUNNEL_PORT} is already in use on this machine; free it and run the step again.`);
+	tunnels.push(Bun.spawn(cmd, { cwd: ROOT, stdout: 'ignore', stderr: 'inherit' }));
+	for (let i = 0; i < 60; i++) {
+		const up = await fetch(`${base}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(
+			(r) => r.ok,
+			() => false
+		);
+		if (up) return base;
+		await Bun.sleep(1000);
+	}
+	fail(`No answer from ${APPS.pds.name} through fly proxy on ${base} after a minute.`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The secrets files
+
+function readSecrets(path = SECRETS_FILE): Map<string, string> {
+	const values = new Map<string, string>();
+	if (!existsSync(path)) return values;
+	readFileSync(path, 'utf8')
+		.split(/\r?\n/)
+		.forEach((line, i) => {
+			if (!line.trim() || line.trimStart().startsWith('#')) return;
+			const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+			if (!match) fail(`${relative(ROOT, path)}:${i + 1} is not NAME=value.`);
+			values.set(match[1]!, match[2]!.trim());
+		});
+	return values;
+}
+
+function checkEs256Jwk(name: string, value: string | undefined, problems: string[]) {
+	if (!value) return;
+	try {
+		const parsed = JSON.parse(value) as Record<string, unknown>;
+		if (parsed.kty !== 'EC' || parsed.crv !== 'P-256' || typeof parsed.d !== 'string' || typeof parsed.kid !== 'string') {
+			problems.push(`${name} is not an ES256 private JWK with a kid`);
+		}
+	} catch {
+		problems.push(`${name} is not JSON`);
+	}
+}
+
+/** Problems with the values a step needs, by name only. */
+function checkSecrets(step: Step, values: Map<string, string>): string[] {
+	const problems: string[] = [];
+	for (const name of SECRETS[step].required) if (!values.get(name)) problems.push(`${name} is empty or missing`);
+	if (step === 'web') {
+		checkEs256Jwk('OAUTH_PRIVATE_JWK', values.get('OAUTH_PRIVATE_JWK'), problems);
+		checkEs256Jwk('SITE_DID_PRIVATE_JWK', values.get('SITE_DID_PRIVATE_JWK'), problems);
+		const oauth = values.get('OAUTH_PRIVATE_JWK');
+		if (oauth && oauth === values.get('SITE_DID_PRIVATE_JWK')) problems.push('SITE_DID_PRIVATE_JWK must be a different key from OAUTH_PRIVATE_JWK');
+		const secret = values.get('APP_SECRET');
+		if (secret && secret.length < 32) problems.push('APP_SECRET is shorter than 32 characters');
+		if (VAPID_SECRETS.filter((n) => values.get(n)).length === 1) problems.push('give both VAPID keys or neither');
+		const bucket = BUCKET_SECRETS.filter((n) => values.get(n));
+		if (bucket.length && bucket.length !== BUCKET_SECRETS.length) problems.push(`give all four of ${BUCKET_SECRETS.join(', ')} or none (fly storage create sets them on the app)`);
+		const env = values.get('COINFLOW_ENV');
+		if (env && env !== 'sandbox' && env !== 'prod') problems.push('COINFLOW_ENV must be sandbox or prod');
+		const admins = (values.get('SITE_ADMIN_DIDS') ?? '').split(',').map((d) => d.trim()).filter(Boolean);
+		if (admins.some((d) => !/^did:(plc|web):[a-z0-9._%:-]+$/i.test(d))) problems.push('SITE_ADMIN_DIDS is not a comma-separated list of DIDs');
+	}
+	if (step === 'pds') {
+		const rotation = values.get('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX');
+		if (rotation && !/^[0-9a-f]{64}$/.test(rotation)) problems.push('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX is not 64 lowercase hex digits');
+		const smtp = values.get('PDS_EMAIL_SMTP_URL');
+		if (smtp && !/^smtps?:\/\//.test(smtp)) problems.push('PDS_EMAIL_SMTP_URL is not an smtp:// or smtps:// URL');
+		if ([...values.keys()].some((n) => n.startsWith('PDS_HCAPTCHA_'))) problems.push('remove the PDS_HCAPTCHA_* lines: sign-up is by invite code only (infra/pds/README.md)');
+	}
+	if (step === 'groups') {
+		const admins = (values.get('GROUP_HOST_ADMINS') ?? '').split(',').map((d) => d.trim()).filter(Boolean);
+		if (admins.some((d) => !/^did:(plc|web):[a-z0-9._%:-]+$/i.test(d))) problems.push('GROUP_HOST_ADMINS is not a comma-separated list of DIDs');
+	}
+	if (step === 'bucket') {
+		const bucket = values.get('MEDIA_BUCKET') ?? '';
+		if (bucket === OLD.bucket) problems.push(`MEDIA_BUCKET is the old site's ${OLD.bucket}, which the cleanup step deletes; use a new name`);
+		if (bucket && !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) problems.push('MEDIA_BUCKET is not a bucket name (3–63 lowercase letters, digits, dashes)');
+	}
+	if (step === 'retire') {
+		if (!existsSync(OLD_SECRETS_FILE)) problems.push('infra/.secrets.old.env is missing: move the old secrets file there before making the new one');
+		else if (!readSecrets(OLD_SECRETS_FILE).get('PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX')) problems.push("infra/.secrets.old.env has no PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: the old PDS's key must be kept before its machine goes");
+	}
+	for (const did of ['SERVICE_ACCOUNT_DID', 'LEXICON_ACCOUNT_DID']) {
+		const value = values.get(did);
+		if ((step === 'accounts' || step === 'lexicons') && value && !value.startsWith('did:plc:')) problems.push(`${did} is not a did:plc`);
+	}
+	return problems;
+}
+
+function importText(names: string[], values: Map<string, string>, rename: Record<string, string> = {}): string {
+	const present = names.filter((n) => values.get(n));
+	for (const name of present) {
+		if (/['\r\n]/.test(values.get(name)!)) fail(`${name} contains a quote or a line break; fly secrets import would change it.`);
+	}
+	return present.map((n) => `${rename[n] ?? n}='${values.get(n)}'`).join('\n') + '\n';
+}
+
+// ---------------------------------------------------------------------------------------------
+// What Fly has now (read-only)
+
+interface Machine {
+	id: string;
+	state: string;
+	mounts: string[];
+}
+interface Volume {
+	id: string;
+	name: string;
+	attachedTo: string | null;
+}
+
+interface Fleet {
+	loggedIn: boolean;
+	apps: Set<string>;
+	machines: Map<string, Machine[]>;
+	volumes: Map<string, Volume[]>;
+	certs: Map<string, Set<string>>;
+	secretNames: Map<string, Set<string>>;
+	ips: Map<string, Array<{ address: string; type: string }>>;
+	buckets: string;
+}
+
+async function readFleet(loggedIn: boolean): Promise<Fleet> {
+	const fleet: Fleet = { loggedIn, apps: new Set(), machines: new Map(), volumes: new Map(), certs: new Map(), secretNames: new Map(), ips: new Map(), buckets: '' };
+	if (!loggedIn) return fleet;
+	const list = await query<Array<{ Name?: string; name?: string }>>(['fly', 'apps', 'list', '--json']);
+	for (const app of list ?? []) fleet.apps.add(app.Name ?? app.name ?? '');
+	const names = [APPS.db.name, APPS.pds.name, APPS.groups.name, APPS.web.name, OLD.web, OLD.stdb].filter((n) => fleet.apps.has(n));
+	await Promise.all(
+		names.map(async (app) => {
+			const [machines, volumes, certs, secrets, ips] = await Promise.all([
+				query<Array<{ id: string; state: string; config?: { mounts?: Array<{ name?: string }> } }>>(['fly', 'machines', 'list', '-a', app, '--json']),
+				query<Array<{ id: string; name: string; state?: string; attached_machine_id?: string | null }>>(['fly', 'volumes', 'list', '-a', app, '--json']),
+				query<Array<{ Hostname?: string; hostname?: string }>>(['fly', 'certs', 'list', '-a', app, '--json']),
+				query<Array<{ Name?: string; name?: string }>>(['fly', 'secrets', 'list', '-a', app, '--json']),
+				query<Array<{ Address?: string; address?: string; Type?: string; type?: string }>>(['fly', 'ips', 'list', '-a', app, '--json'])
+			]);
+			fleet.machines.set(app, (machines ?? []).map((m) => ({ id: m.id, state: m.state, mounts: (m.config?.mounts ?? []).map((x) => x.name ?? '') })));
+			fleet.volumes.set(app, (volumes ?? []).filter((v) => v.state !== 'destroyed').map((v) => ({ id: v.id, name: v.name, attachedTo: v.attached_machine_id ?? null })));
+			fleet.certs.set(app, new Set((certs ?? []).map((c) => c.Hostname ?? c.hostname ?? '')));
+			fleet.secretNames.set(app, new Set((secrets ?? []).map((s) => s.Name ?? s.name ?? '')));
+			fleet.ips.set(app, (ips ?? []).map((ip) => ({ address: ip.Address ?? ip.address ?? '', type: (ip.Type ?? ip.type ?? '').toLowerCase() })));
+		})
+	);
+	const storage = await run(['fly', 'storage', 'list'], { capture: true });
+	fleet.buckets = storage.code === 0 ? storage.stdout : '';
+	return fleet;
+}
+
+const bucketExists = (fleet: Fleet, name: string) => new RegExp(`(^|[\\s│|])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([\\s│|]|$)`, 'm').test(fleet.buckets);
+
+/** Which app holds a hostname's certificate now, if any. */
+function certHolder(fleet: Fleet, hostname: string): string | null {
+	for (const [app, names] of fleet.certs) if (names.has(hostname)) return app;
+	return null;
+}
+
+/** A machine of the app that still runs on the old Dog Park's volume. */
+const oldMachine = (fleet: Fleet, app: { name: string; oldVolume: string }) => (fleet.machines.get(app.name) ?? []).find((m) => m.mounts.includes(app.oldVolume));
+
+// ---------------------------------------------------------------------------------------------
+// Read-only checks
+
+async function preflight(steps: Step[], values: Map<string, string>): Promise<Fleet> {
+	heading('Read-only checks');
+	let problems = 0;
+
+	const version = await run(['fly', 'version'], { capture: true }).catch(() => ({ code: 1, stdout: '' }));
+	if (version.code !== 0) {
+		warn('flyctl is not installed: https://fly.io/docs/flyctl/install/');
+		problems++;
+	} else ok(version.stdout.split('\n')[0]!.split(' Commit')[0]!);
+
+	// whoami prints the account's email: only whether it worked is shown.
+	const loggedIn = version.code === 0 && (await run(['fly', 'auth', 'whoami'], { capture: true })).code === 0;
+	if (loggedIn) ok('logged in to Fly');
+	else {
+		warn('not logged in to Fly (fly auth login); what Fly has now is not checked');
+		problems++;
+	}
+	const fleet = await readFleet(loggedIn);
+
+	if (loggedIn) {
+		heading('What Fly has now');
+		for (const name of [APPS.db.name, APPS.web.name, APPS.pds.name, APPS.groups.name, OLD.web, OLD.stdb]) {
+			if (!fleet.apps.has(name)) {
+				note(`${name}: ${name === OLD.web || name === OLD.stdb ? 'gone' : 'not created yet'}`);
+				continue;
+			}
+			const machines = fleet.machines.get(name) ?? [];
+			const volumes = fleet.volumes.get(name) ?? [];
+			const certs = [...(fleet.certs.get(name) ?? [])];
+			note(
+				`${name}: ${machines.map((m) => `machine ${m.id} ${m.state}${m.mounts.length ? ` on ${m.mounts.join(',')}` : ''}`).join('; ') || 'no machines'}` +
+					`${volumes.length ? ` | volumes ${volumes.map((v) => `${v.name}${v.attachedTo ? '' : ' (detached)'}`).join(', ')}` : ''}` +
+					`${certs.length ? ` | certs ${certs.join(', ')}` : ''}`
+			);
+		}
+		note(`bucket ${OLD.bucket}: ${bucketExists(fleet, OLD.bucket) ? 'exists' : 'gone'}; ${values.get('MEDIA_BUCKET') || '<MEDIA_BUCKET>'}: ${bucketExists(fleet, values.get('MEDIA_BUCKET') ?? '') ? 'exists' : 'not created yet'}`);
+		const stage = oldMachine(fleet, APPS.pds) ? 'before the changeover (the old PDS still runs)' : fleet.apps.has(OLD.web) ? 'after the changeover, before cleanup' : 'changed over and cleaned up';
+		ok(`state: ${stage}`);
+	}
+
+	heading('Secrets file');
+	if (!existsSync(SECRETS_FILE)) {
+		warn('infra/.secrets.env does not exist: move the old one to infra/.secrets.old.env, then bun scripts/secrets.ts');
+		problems++;
+	} else {
+		for (const step of steps) {
+			const found = checkSecrets(step, values);
+			if (found.length) {
+				problems += found.length;
+				for (const p of found) warn(`(${step}) ${p}`);
+			} else if (SECRETS[step].required.length || step === 'retire') ok(`has what the ${step} step needs`);
+		}
+		const missing = [...new Set(steps.flatMap((s) => [...SECRETS[s].required, ...SECRETS[s].optional]))].filter((n) => !values.has(n));
+		if (missing.length) note(`names not in the file at all (bun scripts/secrets.ts --add puts them there): ${missing.join(', ')}`);
+		if (steps.includes('web')) {
+			if (!values.get('SITE_DID_PRIVATE_JWK')) note('SITE_DID_PRIVATE_JWK is empty: the site cannot vouch for members, so only the group host operators can start groups.');
+			const coinflow = COINFLOW_SECRETS.filter((n) => values.get(n));
+			if (coinflow.length < COINFLOW_SECRETS.length) note(`Coinflow: ${coinflow.length} of ${COINFLOW_SECRETS.length} values set, so billing is off (everything else works).`);
+			if (!values.get('FLY_CERTS_TOKEN')) note("FLY_CERTS_TOKEN is empty: communities' own domains stay pending (docs/custom-domains.md).");
+		}
+	}
+	note(`fly.toml: SOCIAL_ENABLED is ${SOCIAL_ON ? 'on' : 'off'}`);
+
+	heading('Configuration');
+	for (const app of [APPS.pds, APPS.groups, APPS.web]) {
+		const toml = Bun.TOML.parse(readFileSync(join(ROOT, app.config), 'utf8')) as { app?: string; primary_region?: string; mounts?: { source?: string } | Array<{ source?: string }> };
+		const mount = Array.isArray(toml.mounts) ? toml.mounts[0] : toml.mounts;
+		if (toml.app !== app.name || toml.primary_region !== REGION) {
+			warn(`${app.config} names ${toml.app} in ${toml.primary_region}; expected ${app.name} in ${REGION}`);
+			problems++;
+		} else ok(`${app.config}: ${app.name} in ${REGION}`);
+		const volume = (app as { volume?: { name: string } }).volume?.name ?? null;
+		if (volume && mount?.source !== volume) {
+			warn(`${app.config} mounts ${mount?.source}; expected ${volume}`);
+			problems++;
+		}
+	}
+	const publicUrl = webToml.env?.PUBLIC_URL;
+	if (publicUrl !== `https://${DOMAIN}`) {
+		warn(`fly.toml: PUBLIC_URL is ${publicUrl}; expected https://${DOMAIN}`);
+		problems++;
+	}
+	if (webToml.env?.ORIGIN) {
+		warn('fly.toml sets ORIGIN: this app serves many hosts and must not (the comment there says why)');
+		problems++;
+	}
+	const pdsToml = Bun.TOML.parse(readFileSync(join(ROOT, APPS.pds.config), 'utf8')) as { env?: Record<string, string> };
+	if (pdsToml.env?.PDS_INVITE_REQUIRED !== 'true') {
+		warn('infra/pds/fly.toml: PDS_INVITE_REQUIRED must be "true" (sign-up is through dogpark.space/signup only)');
+		problems++;
+	} else ok('the PDS requires an invite code for every new account');
+	if (pdsToml.env?.PDS_SERVICE_HANDLE_DOMAINS !== `.${HANDLES}` || webToml.env?.PDS_HANDLE_DOMAIN !== `.${HANDLES}`) {
+		warn(`handle domain: the PDS and fly.toml must both say .${HANDLES}`);
+		problems++;
+	}
+	const groupsDockerfile = readFileSync(join(ROOT, 'infra/groups/Dockerfile'), 'utf8');
+	const groupHostPin = /^FROM ghcr\.io\/bluesky-social\/group-host:(\S+)@sha256:[0-9a-f]{64}\s*$/m.exec(groupsDockerfile);
+	if (!groupHostPin) {
+		warn('infra/groups/Dockerfile does not pin the group host by version and digest');
+		problems++;
+	} else ok(`group host pinned: ${groupHostPin[1]} by digest`);
+	const pdsPin = /^FROM ghcr\.io\/bluesky-social\/pds:(\S+)@sha256:[0-9a-f]{64}\s*$/m.exec(readFileSync(join(ROOT, 'infra/pds/Dockerfile'), 'utf8'));
+	if (!pdsPin) {
+		warn('infra/pds/Dockerfile does not pin the PDS by version and digest');
+		problems++;
+	} else ok(`PDS pinned: ${pdsPin[1]} by digest`);
+	if (!existsSync(join(ROOT, 'bun.lock'))) {
+		warn('bun.lock is missing: the image installs with --frozen-lockfile');
+		problems++;
+	}
+	const bunPin = /oven\/bun:(\d+)\.(\d+)\.(\d+)@sha256:/.exec(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'));
+	if (!bunPin || Number(bunPin[1]) < 1 || (Number(bunPin[1]) === 1 && Number(bunPin[2]) < 4)) {
+		warn('the Dockerfile does not pin oven/bun 1.4+ by digest');
+		problems++;
+	} else ok(`web image: Bun ${bunPin[1]}.${bunPin[2]}.${bunPin[3]} by digest`);
+
+	await dnsReport(fleet, values);
+
+	console.log(problems ? `\n   ${problems} problem(s) above.` : '\n   No problems found.');
+	return fleet;
+}
+
+async function dnsReport(fleet: Fleet, values: Map<string, string>) {
+	heading(`DNS for ${DOMAIN} (what it answers now; the hostnames step lists what it must become)`);
+	const resolver = new Resolver();
+	const lookup = async (name: string) => {
+		const [v4, v6] = await Promise.all([resolver.resolve4(name).catch(() => []), resolver.resolve6(name).catch(() => [])]);
+		return [...v4, ...v6];
+	};
+	const ipsOf = (app: string) => (fleet.apps.has(app) ? new Set((fleet.ips.get(app) ?? []).map((i) => i.address)) : null);
+	const owner = (ip: string) => [...fleet.ips].find(([, list]) => list.some((i) => i.address === ip))?.[0];
+	const probe = (under: string) => `dns-probe-${crypto.randomUUID().slice(0, 8)}.${under}`;
+	const rows: Array<[string, string, string?]> = [
+		[DOMAIN, APPS.web.name],
+		[`www.${DOMAIN}`, APPS.web.name],
+		[probe(DOMAIN), APPS.web.name, `*.${DOMAIN}`],
+		[`pds.${DOMAIN}`, APPS.pds.name],
+		[probe(HANDLES), APPS.pds.name, `*.${HANDLES}`],
+		[`groups.${DOMAIN}`, APPS.groups.name],
+		[probe(`groups.${DOMAIN}`), APPS.groups.name, `*.groups.${DOMAIN}`]
+	];
+	for (const [name, app, wildcard] of rows) {
+		const got = await lookup(name);
+		const label = wildcard ?? name;
+		const expected = ipsOf(app);
+		const holders = [...new Set(got.map((ip) => owner(ip) ?? '?'))].join(', ');
+		if (!got.length) warn(`${label}: no A/AAAA record (should be ${app})`);
+		else if (expected && got.every((ip) => expected.has(ip))) ok(`${label}: ${app}`);
+		else note(`${label}: ${got.join(', ')} (${holders === '?' ? 'not a known app' : holders}; should be ${app})`);
+	}
+	const db = await lookup(`db.${DOMAIN}`);
+	if (db.length) note(`db.${DOMAIN}: ${db.join(', ')} (the old SpacetimeDB; delete these records at the changeover)`);
+	for (const base of [DOMAIN, HANDLES, `groups.${DOMAIN}`]) {
+		const challenge = await resolver.resolveCname(`_acme-challenge.${base}`).catch(() => []);
+		if (challenge.length) note(`_acme-challenge.${base} → ${challenge.join(', ')}`);
+		else warn(`_acme-challenge.${base}: no CNAME (the wildcard certificate *.${base} needs it)`);
+	}
+	const lexiconDid = values.get('LEXICON_ACCOUNT_DID');
+	const txt = (await resolver.resolveTxt(`_lexicon.${DOMAIN}`).catch(() => [])).map((parts) => parts.join(''));
+	const wanted = lexiconDid ? `did=${lexiconDid}` : null;
+	if (!txt.length) warn(`_lexicon.${DOMAIN}: no TXT record`);
+	else if (wanted && txt.includes(wanted)) ok(`_lexicon.${DOMAIN} names the new lexicon account`);
+	else note(`_lexicon.${DOMAIN} TXT ${txt.map((t) => `"${t}"`).join(', ')}${wanted ? ` (should be "${wanted}")` : ' (the old lexicon account; the accounts step makes the new one)'}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Building blocks
+
+const planned = new Set<string>();
+
+async function ensureApp(plan: Plan, fleet: Fleet, name: string, org: string) {
+	await command(plan, `Create the app ${name} (no machines yet).`, ['fly', 'apps', 'create', name, '--org', org], {
+		skip: (fleet.apps.has(name) && `${name} exists`) || (planned.has(name) && 'an earlier command above creates it')
+	});
+	planned.add(name);
+}
+
+async function ensureIps(plan: Plan, fleet: Fleet, app: string) {
+	const types = (fleet.ips.get(app) ?? []).map((ip) => ip.type);
+	await command(plan, `A dedicated public IPv6 address for ${app} (free).`, ['fly', 'ips', 'allocate-v6', '-a', app], { skip: types.includes('v6') && 'it has one' });
+	await command(plan, `A shared public IPv4 address for ${app} (free).`, ['fly', 'ips', 'allocate-v4', '--shared', '-a', app], { skip: types.some((t) => t.includes('v4')) && 'it has one' });
+}
+
+async function ensureVolume(plan: Plan, fleet: Fleet, app: string, volume: { name: string; sizeGb: number }, what: string) {
+	const named = (fleet.volumes.get(app) ?? []).filter((v) => v.name === volume.name);
+	if (named.length > 1) fail(`${app} has ${named.length} volumes named ${volume.name}. It must have exactly one.`);
+	await command(
+		plan,
+		`${what} (${volume.sizeGb} GB, encrypted, daily snapshots kept 30 days).`,
+		['fly', 'volumes', 'create', volume.name, '-a', app, '-r', REGION, '-s', String(volume.sizeGb), '--scheduled-snapshots', '--snapshot-retention', '30', '--yes'],
+		{ skip: named.length > 0 && 'it has its volume' }
+	);
+}
+
+async function ensureCerts(plan: Plan, fleet: Fleet, app: string, hostnames: readonly string[]) {
+	const have = fleet.certs.get(app) ?? new Set();
+	for (const host of hostnames) {
+		const holder = certHolder(fleet, host);
+		const how = host.startsWith('*.') ? 'validated over DNS-01 through its _acme-challenge CNAME' : 'validated over TLS-ALPN once A/AAAA point here, or DNS-01 if the CNAME is there';
+		await command(plan, `Certificate for ${host} (${how}).`, ['fly', 'certs', 'add', host, '-a', app], {
+			skip: (have.has(host) && 'already added') || (holder && holder !== app && `still on ${holder}; the changeover step takes it off first`)
+		});
+	}
+	for (const host of hostnames) {
+		await command(plan, `Print the DNS records ${host} needs, and whether it is issued (read-only).`, ['fly', 'certs', 'setup', host, '-a', app], { mayFail: true });
+	}
+}
+
+async function importSecrets(plan: Plan, step: 'pds' | 'web', app: string, values: Map<string, string>) {
+	const names = [...SECRETS[step].required, ...SECRETS[step].optional].filter((n) => !NOT_FOR_APPS.has(n));
+	const set = names.filter((n) => values.get(n));
+	const unset = names.filter((n) => !values.get(n));
+	await command(
+		plan,
+		`Stage ${app}'s secrets (${set.join(', ') || 'none'}); they reach the machine on the next deploy.${unset.length ? ` Empty in the file, so left as they are on the app: ${unset.join(', ')}.` : ''}`,
+		['fly', 'secrets', 'import', '--stage', '-a', app],
+		{ stdin: importText(names, values), stdinLabel: 'those values from infra/.secrets.env', skip: !set.length && 'nothing to set' }
+	);
+}
+
+async function unsetStale(plan: Plan, fleet: Fleet, app: string) {
+	const stale = (OLD.staleSecrets[app] ?? []).filter((n) => fleet.secretNames.get(app)?.has(n));
+	if (!stale.length) return;
+	await command(plan, `Remove secrets the old ${app} had that fly.toml now sets as [env] (a secret would override it): ${stale.join(', ')}.`, ['fly', 'secrets', 'unset', '--stage', '-a', app, ...stale]);
+}
+
+/** The PDS and the group host must not be deployed over the old machine: the changeover step goes first. */
+function guardOld(fleet: Fleet, app: typeof APPS.pds | typeof APPS.groups, plan: Plan) {
+	const old = oldMachine(fleet, app);
+	if (!old) return;
+	if (plan.execute) fail(`${app.name} still runs the old machine ${old.id} on ${app.oldVolume}. Run the retire and changeover steps first.`);
+	warn(`${app.name} still runs the old machine ${old.id} on ${app.oldVolume}: these commands are for after the changeover step.`);
+}
+
+async function seqFloor(plan: Plan, app: string, kind: 'pds' | 'groups') {
+	await command(
+		plan,
+		`Start the firehose above ${SEQ_FLOOR}, so relays' cursors from the old ${kind === 'pds' ? 'PDS' : 'host'} at this name are in the past. Raises, never lowers; harmless after the first time.`,
+		['fly', 'ssh', 'console', '-a', app, '-C', `node /usr/local/lib/dogpark/seq-floor.mjs ${SEQ_FLOOR} ${kind}`]
+	);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Steps
 
 interface Context {
-  runner: Runner;
-  options: Options;
-  values: Map<string, string>;
+	values: Map<string, string>;
+	fleet: Fleet;
 }
 
-async function preflight(ctx: Context): Promise<void> {
-  heading('preflight');
-  const { runner } = ctx;
-  if (!ctx.options.dryRun) {
-    if (!Bun.which('fly')) fail('flyctl is not installed: https://fly.io/docs/flyctl/install/');
-    const who = await runner.query(['fly', 'auth', 'whoami']);
-    if (!who) fail('Not logged in to Fly. Run `fly auth login`, then resume.');
-    note(`Fly account: ${who.trim()}`);
-  } else {
-    await runner.run(['fly', 'auth', 'whoami']);
-  }
-  note(`Secrets file: ${SECRETS_FILE}`);
-  for (const w of validateSecrets(ctx.values)) note(`! ${w}`);
-  note('infra/.secrets.env is complete and well formed.');
+async function stepPostgres(plan: Plan, { values, fleet }: Context) {
+	heading('Step postgres: dogpark-db, unmanaged Fly Postgres, one node (infra/postgres/README.md)');
+	const org = values.get('FLY_ORG') || '<FLY_ORG>';
+	await command(
+		plan,
+		'Create the cluster: one node, shared-cpu-1x with 1 GB, a 5 GB volume. It prints the postgres password once: this script hides it and saves it in infra/.secrets.env as POSTGRES_SUPERUSER_PASSWORD.',
+		['fly', 'postgres', 'create', '--name', APPS.db.name, '--org', org, '--region', REGION, '--initial-cluster-size', '1', '--vm-size', 'shared-cpu-1x', '--vm-memory', '1024', '--volume-size', '5'],
+		{
+			skip: fleet.apps.has(APPS.db.name) && `${APPS.db.name} exists`,
+			masked: (output) => {
+				const password = /Password:\s*(\S+)/.exec(output)?.[1];
+				if (password) {
+					saveSecret('POSTGRES_SUPERUSER_PASSWORD', password);
+					ok('the postgres password is saved in infra/.secrets.env as POSTGRES_SUPERUSER_PASSWORD');
+				} else warn('no password found in that output: nothing was saved');
+			}
+		}
+	);
+	planned.add(APPS.db.name);
+	const ids = (fleet.volumes.get(APPS.db.name) ?? []).map((v) => v.id);
+	for (const id of ids.length ? ids : ['<volume id from: fly volumes list -a dogpark-db>']) {
+		await command(plan, 'Keep daily snapshots of the database volume for 30 days (the default is 5).', ['fly', 'volumes', 'update', id, '-a', APPS.db.name, '--scheduled-snapshots', '--snapshot-retention', '30']);
+	}
+	await ensureApp(plan, fleet, APPS.web.name, org);
+	const hasUrl = fleet.secretNames.get(APPS.web.name)?.has('DATABASE_URL');
+	await command(
+		plan,
+		'Create database `dogpark` and user `dogpark_web` and set DATABASE_URL on dogpark-web (staged until its first deploy).',
+		['fly', 'postgres', 'attach', APPS.db.name, '--app', APPS.web.name, '--database-name', 'dogpark', '--database-user', 'dogpark_web'],
+		{ skip: hasUrl && 'dogpark-web already has DATABASE_URL', masked: () => {} }
+	);
 }
 
-async function resources(ctx: Context): Promise<void> {
-  heading('resources: apps, IPs, volumes, bucket');
-  const { runner, values } = ctx;
-  const org = values.get('FLY_ORG')!;
-  const region = values.get('FLY_REGION')!;
-
-  const appList = await runner.json<unknown[]>(['fly', 'apps', 'list', '--json']);
-  const existingApps = new Set(asArray(appList).map((a) => String(field(a, 'Name', 'name'))));
-
-  // Inspect everything first, so the question below lists exactly what will be created.
-  const plan: Array<{ cmd: string[]; condition: string; silent?: boolean }> = [];
-  for (const spec of Object.values(APPS)) {
-    if (ctx.options.dryRun || !existingApps.has(spec.name)) {
-      plan.push({ cmd: ['fly', 'apps', 'create', spec.name, '--org', org], condition: `app ${spec.name} does not exist` });
-    }
-  }
-  for (const spec of Object.values(APPS)) {
-    const ips = existingApps.has(spec.name) ? await runner.json<unknown[]>(['fly', 'ips', 'list', '-a', spec.name, '--json']) : [];
-    const addresses = asArray(ips).map((ip) => String(field(ip, 'Address', 'address')));
-    if (ctx.options.dryRun || !addresses.some((a) => a.includes(':'))) {
-      plan.push({ cmd: ['fly', 'ips', 'allocate-v6', '-a', spec.name], condition: `${spec.name} has no IPv6 address` });
-    }
-    if (ctx.options.dryRun || !addresses.some((a) => !a.includes(':'))) {
-      plan.push({ cmd: ['fly', 'ips', 'allocate-v4', '--shared', '-a', spec.name, '--yes'], condition: `${spec.name} has no IPv4 address` });
-    }
-  }
-  const retentionUpdates: string[][] = [];
-  for (const spec of Object.values(APPS)) {
-    if (!spec.volume) continue;
-    const vols = existingApps.has(spec.name) ? await runner.json<unknown[]>(['fly', 'volumes', 'list', '-a', spec.name, '--json']) : [];
-    const named = asArray(vols).filter((v) => field(v, 'name', 'Name') === spec.volume!.name && field(v, 'state', 'State') !== 'destroyed');
-    if (named.length > 1) {
-      fail(`${spec.name} has ${named.length} volumes named ${spec.volume.name}. It must have exactly one (infra/README.md, "One machine").`);
-    }
-    if (ctx.options.dryRun || named.length === 0) {
-      plan.push({
-        cmd: [
-          'fly', 'volumes', 'create', spec.volume.name,
-          '-a', spec.name,
-          '--region', region,
-          '--size', String(spec.volume.sizeGb),
-          '--snapshot-retention', String(SNAPSHOT_RETENTION_DAYS),
-          '--scheduled-snapshots',
-          '--yes',
-        ],
-        condition: `${spec.name} has no ${spec.volume.name} volume`,
-      });
-    }
-    for (const v of named) {
-      const retention = Number(field(v, 'snapshot_retention', 'SnapshotRetention'));
-      if (retention !== SNAPSHOT_RETENTION_DAYS) {
-        retentionUpdates.push(['fly', 'volumes', 'update', String(field(v, 'id', 'ID')), '-a', spec.name, '--snapshot-retention', String(SNAPSHOT_RETENTION_DAYS)]);
-      }
-    }
-  }
-  if (ctx.options.dryRun) {
-    plan.push({
-      cmd: ['fly', 'volumes', 'update', '<volume id>', '-a', '<app>', '--snapshot-retention', String(SNAPSHOT_RETENTION_DAYS)],
-      condition: `an existing volume keeps snapshots for other than ${SNAPSHOT_RETENTION_DAYS} days`,
-    });
-  }
-  for (const cmd of retentionUpdates) plan.push({ cmd, condition: 'retention differs' });
-
-  // The bucket. `fly storage create -a` sets BUCKET_NAME, AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID
-  // and AWS_SECRET_ACCESS_KEY on dogpark-app itself, and prints the keys: its output is swallowed.
-  const bucket = values.get('MEDIA_BUCKET')!;
-  const buckets = await runner.query(['fly', 'storage', 'list', '--org', org]);
-  const bucketExists = buckets !== null && new RegExp(`(^|\\s)${bucket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'm').test(buckets);
-  if (ctx.options.dryRun || !bucketExists) {
-    plan.push({
-      cmd: ['fly', 'storage', 'create', '--name', bucket, '--app', APPS.app.name, '--org', org, '--yes'],
-      condition: `bucket ${bucket} does not exist (private; its output, which holds the keys, is not shown)`,
-      silent: true,
-    });
-  } else if (!values.get('AWS_ACCESS_KEY_ID')) {
-    const secretNames = await runner.json<unknown[]>(['fly', 'secrets', 'list', '-a', APPS.app.name, '--json']);
-    const names = new Set(asArray(secretNames).map((s) => String(field(s, 'Name', 'name'))));
-    if (!names.has('AWS_SECRET_ACCESS_KEY')) {
-      fail(
-        `Bucket ${bucket} exists but dogpark-app has no bucket credentials, and Fly cannot show them again. ` +
-          `Make an access key for it (fly storage dashboard ${bucket}) and put the four AWS_*/BUCKET_NAME values in infra/.secrets.env.`,
-      );
-    }
-  }
-
-  if (!ctx.options.dryRun && plan.length === 0) {
-    note('Everything already exists.');
-    return;
-  }
-  if (!ctx.options.dryRun) {
-    console.log('\n  This will create:');
-    for (const p of plan) console.log(`    ${runner.describe(p.cmd)}`);
-    await confirm(ctx, 'Create these?');
-  }
-  for (const p of plan) await runner.run(p.cmd, { silent: p.silent }, ctx.options.dryRun ? p.condition : undefined);
+async function stepBucket(plan: Plan, { values, fleet }: Context) {
+	const bucket = values.get('MEDIA_BUCKET') || '<MEDIA_BUCKET>';
+	heading(`Step bucket: the private Tigris bucket ${bucket} for uploaded media`);
+	const org = values.get('FLY_ORG') || '<FLY_ORG>';
+	const exists = bucketExists(fleet, bucket);
+	if (!fleet.apps.has(APPS.web.name) && !planned.has(APPS.web.name)) note(`${APPS.web.name} must exist first (the postgres step creates it).`);
+	await command(
+		plan,
+		`Create the bucket, private, attached to ${APPS.web.name}: Fly sets BUCKET_NAME, AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on the app. Its output holds the keys and is not shown.`,
+		['fly', 'storage', 'create', '--name', bucket, '--app', APPS.web.name, '--org', org, '--yes'],
+		{ skip: exists && `${bucket} exists`, silent: true }
+	);
+	if (exists && !fleet.secretNames.get(APPS.web.name)?.has('AWS_SECRET_ACCESS_KEY') && !values.get('AWS_SECRET_ACCESS_KEY')) {
+		warn(`${bucket} exists but ${APPS.web.name} has no bucket credentials. Make an access key (fly storage dashboard ${bucket}) and paste the four values into infra/.secrets.env; the web step sets them.`);
+	}
 }
 
-async function confirm(ctx: Context, question: string): Promise<void> {
-  if (ctx.options.yes || ctx.options.dryRun) return;
-  const answer = prompt(`\n  ${question} [y/N]`);
-  if (!answer || !/^y(es)?$/i.test(answer.trim())) fail('Stopped. Nothing further was changed.');
+async function stepWeb(plan: Plan, { values, fleet }: Context) {
+	heading(`Step web: dogpark-web (answers at dogpark-web.fly.dev; the hostnames step gives it ${DOMAIN})`);
+	const app = APPS.web;
+	const org = values.get('FLY_ORG') || '<FLY_ORG>';
+	await ensureApp(plan, fleet, app.name, org);
+	await ensureIps(plan, fleet, app.name);
+	await importSecrets(plan, 'web', app.name, values);
+	await command(
+		plan,
+		"Build the image on Fly's builder, run the migrations as the release command, then replace the one machine (a few seconds down; open streams reconnect). If the remote build fails, add --local-only.",
+		['fly', 'deploy', app.context, '--config', relative(app.context, app.config), '--ha=false']
+	);
+	await command(plan, 'Check the app and its database answer (read-only).', ['curl', '-fsS', app.health]);
 }
 
-async function secrets(ctx: Context): Promise<void> {
-  heading('secrets (staged; each app picks them up at its deploy)');
-  for (const key of ['app', 'pds', 'groups'] as const) {
-    const values = secretsFor(key, ctx.values);
-    if (values.size === 0) continue;
-    await ctx.runner.run(['fly', 'secrets', 'import', '--stage', '-a', APPS[key].name], {
-      stdin: importFormat(values),
-      stdinLabel: `(${[...values.keys()].join(', ')})`,
-    });
-  }
+/** The groups the old group host holds, from its public listRepos (read-only). */
+async function oldGroups(): Promise<string[]> {
+	try {
+		const res = await fetch(`https://groups.${DOMAIN}/xrpc/com.atproto.sync.listRepos?limit=1000`, { signal: AbortSignal.timeout(8000) });
+		if (!res.ok) return [];
+		const body = (await res.json()) as { repos?: Array<{ did: string; active?: boolean }> };
+		return (body.repos ?? []).map((r) => r.did);
+	} catch {
+		return [];
+	}
 }
 
-async function certs(ctx: Context): Promise<void> {
-  heading('certificates');
-  for (const spec of Object.values(APPS)) {
-    const list = await ctx.runner.json<unknown[]>(['fly', 'certs', 'list', '-a', spec.name, '--json']);
-    const have = new Set(asArray(list).map((c) => String(field(c, 'Hostname', 'hostname'))));
-    for (const host of spec.hostnames) {
-      if (ctx.options.dryRun || !have.has(host)) {
-        await ctx.runner.run(['fly', 'certs', 'add', host, '-a', spec.name], {}, ctx.options.dryRun ? `${spec.name} has no certificate for ${host}` : undefined);
-      }
-    }
-  }
-  await printDns(ctx);
+async function relaySeq(host: string): Promise<string> {
+	try {
+		const res = await fetch(`https://bsky.network/xrpc/com.atproto.sync.getHostStatus?hostname=${host}`, { signal: AbortSignal.timeout(8000) });
+		const body = (await res.json()) as { seq?: number; accountCount?: number; status?: string };
+		return `seq ${body.seq}, ${body.accountCount} accounts, ${body.status}`;
+	} catch {
+		return 'no answer';
+	}
 }
 
-/** Every `*.flydns.net` name in a flyctl JSON answer: the ACME DNS-01 challenge targets. */
-function flydnsTargets(value: unknown, out = new Set<string>()): Set<string> {
-  if (typeof value === 'string') {
-    for (const m of value.matchAll(/[a-z0-9.-]+\.flydns\.net/gi)) out.add(m[0].replace(/\.$/, ''));
-  } else if (Array.isArray(value)) value.forEach((v) => flydnsTargets(v, out));
-  else if (value && typeof value === 'object') Object.values(value).forEach((v) => flydnsTargets(v, out));
-  return out;
+async function stepRetire(plan: Plan, { fleet }: Context) {
+	heading('Step retire (WIPE): end the old Dog Park\'s accounts and groups properly, while the old servers still answer at their names');
+	const pdsOld = oldMachine(fleet, APPS.pds);
+	const groupsOld = oldMachine(fleet, APPS.groups);
+	if (fleet.loggedIn && !pdsOld) note('The old PDS machine is gone: this step has already been done, or is not needed.');
+	note(`Relay now, pds.${DOMAIN}: ${await relaySeq(`pds.${DOMAIN}`)}; groups.${DOMAIN}: ${await relaySeq(`groups.${DOMAIN}`)}`);
+
+	for (const m of fleet.machines.get(OLD.web) ?? [{ id: '<machine>', state: '?', mounts: [] }]) {
+		await command(
+			plan,
+			`Take the old site off the internet: Fly stops routing to its machine (undo: fly machine uncordon ${m.id} -a ${OLD.web}). dogpark.space answers with an error from here until the hostnames step.`,
+			['fly', 'machine', 'cordon', m.id, '-a', OLD.web]
+		);
+	}
+	for (const [app, name] of [
+		[APPS.pds.name, APPS.pds.oldVolume],
+		[APPS.groups.name, APPS.groups.oldVolume],
+		[OLD.stdb, 'stdb_data']
+	] as const) {
+		const vol = (fleet.volumes.get(app) ?? []).find((v) => v.name === name);
+		await command(plan, `A last snapshot of ${app}'s ${name} (kept 30 days; the way back for the data, not for retired identities).`, ['fly', 'volumes', 'snapshots', 'create', vol?.id ?? `<${name} volume id>`, '-a', app], {
+			skip: fleet.loggedIn && !vol && `${app} has no ${name}`
+		});
+	}
+	await command(
+		plan,
+		`Keep the old group host's keys (its PLC rotation key can still tombstone an old group) in ${OLD_GROUP_KEYS_FILE}, git-ignored. Copy it to your password manager.`,
+		['fly', 'ssh', 'sftp', 'get', '/data/host-secrets.json', OLD_GROUP_KEYS_FILE, '-a', APPS.groups.name],
+		{ skip: (existsSync(join(ROOT, OLD_GROUP_KEYS_FILE)) && 'already kept') || (fleet.loggedIn && !groupsOld && 'the old group host is gone') }
+	);
+	await command(plan, 'Remove any copy of retire.mjs an earlier run left in the old PDS machine (sftp put never overwrites).', ['fly', 'ssh', 'console', '-a', APPS.pds.name, '-C', 'rm -f /tmp/retire.mjs'], { skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone' });
+	await command(plan, 'Copy retire.mjs into the old PDS machine (its image predates the file; /tmp empties on restart).', ['fly', 'ssh', 'sftp', 'put', 'infra/pds/retire.mjs', '/tmp/retire.mjs', '-a', APPS.pds.name], { skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone' });
+	await command(plan, 'List every account on the old PDS and where its DID points (read-only).', ['fly', 'ssh', 'console', '-a', APPS.pds.name, '-C', 'node /tmp/retire.mjs list'], { skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone' });
+
+	const groups = await oldGroups();
+	manual(plan, 'Make sure each old group was ended by its managers, the proper way, while the old host answers:', [
+		'atgrp group delete <group>     (run by a manager of that group)',
+		`Groups the old host still lists: ${groups.length ? groups.join(', ') : 'none (or it did not answer)'}`
+	]);
+	if (groups.length) {
+		// The rotation key goes to the old PDS machine only for this one command, then is removed.
+		await command(plan, "Put the old group host's keys into the old PDS machine for a moment (it has the PLC library).", ['fly', 'ssh', 'sftp', 'put', OLD_GROUP_KEYS_FILE, '/tmp/groups-keys.json', '--mode', '0600', '-a', APPS.pds.name], {
+			skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone'
+		});
+		await command(
+			plan,
+			"Tombstone in the PLC directory every old group nobody deleted (each still names groups.dogpark.space and lists the old host's key). Their repos stay on the old volume.",
+			['fly', 'ssh', 'console', '-a', APPS.pds.name, '-C', `sh -c 'node /tmp/retire.mjs tombstone --key-file /tmp/groups-keys.json --endpoint https://groups.${DOMAIN} ${groups.join(' ')} --yes; rm -f /tmp/groups-keys.json'`],
+			{ skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone', destroys: 'the old groups\' identities, for good' }
+		);
+	}
+	await command(
+		plan,
+		'POINT OF NO RETURN. End every account on the old PDS: delete it (relays are told on the firehose), then tombstone its DID with the old rotation key. Accounts whose DID already points elsewhere (moved away) are left alone.',
+		['fly', 'ssh', 'console', '-a', APPS.pds.name, '-C', 'node /tmp/retire.mjs delete --all --tombstone --yes'],
+		{ skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone', destroys: 'every old account and its identity, for good; a snapshot brings back data, not identities' }
+	);
+	manual(plan, 'Wait until the relay has read the deletions (its seq rises by about two per account), then go on:', [
+		`curl -s 'https://bsky.network/xrpc/com.atproto.sync.getHostStatus?hostname=pds.${DOMAIN}'`
+	]);
 }
 
-async function printDns(ctx: Context): Promise<void> {
-  heading('DNS records to create at the dogpark.space DNS provider');
-  const rows: [name: string, type: string, value: string, purpose: string][] = [];
-  const notes: string[] = [];
-  for (const spec of Object.values(APPS)) {
-    const ips = asArray(await ctx.runner.json<unknown[]>(['fly', 'ips', 'list', '-a', spec.name, '--json'])).map((ip) =>
-      String(field(ip, 'Address', 'address')),
-    );
-    const v4 = ips.find((a) => !a.includes(':')) ?? `<IPv4 of ${spec.name}: fly ips list -a ${spec.name}>`;
-    const v6 = ips.find((a) => a.includes(':')) ?? `<IPv6 of ${spec.name}: fly ips list -a ${spec.name}>`;
-    for (const host of spec.hostnames) {
-      rows.push([host, 'A', v4, spec.name]);
-      rows.push([host, 'AAAA', v6, spec.name]);
-      if (host.startsWith('*.')) {
-        const base = host.slice(2);
-        const setup = await ctx.runner.json<unknown>(['fly', 'certs', 'setup', host, '-a', spec.name, '--json']);
-        const [target] = [...flydnsTargets(setup)];
-        rows.push([`_acme-challenge.${base}`, 'CNAME', target ?? `<shown by: fly certs setup '${host}' -a ${spec.name}>`, `${spec.name} (wildcard certificate)`]);
-      }
-    }
-  }
-  rows.push([`_lexicon.${DOMAIN}`, 'TXT', 'did=<DID of lexicons.dogpark.space, printed by the accounts step>', 'lexicon resolution']);
-  notes.push('The names pds., groups., db. and www. are explicit records, so they win over the *.dogpark.space wildcard.');
-  notes.push('*.dogpark.space is account handles (alice.dogpark.space) on the PDS; *.groups.dogpark.space is group handles.');
-  notes.push('Do not proxy these through a CDN (no Cloudflare orange cloud): Fly terminates TLS and needs the AAAA records to validate.');
-  notes.push('Check progress with: fly certs check <hostname> -a <app>');
-  const width = (column: 0 | 1 | 2) => Math.max(...rows.map((r) => r[column].length), 4);
-  const widths = [width(0), width(1), width(2)] as const;
-  console.log(`  ${'NAME'.padEnd(widths[0])}  ${'TYPE'.padEnd(widths[1])}  ${'VALUE'.padEnd(widths[2])}  FOR`);
-  for (const r of rows) console.log(`  ${r[0].padEnd(widths[0])}  ${r[1].padEnd(widths[1])}  ${r[2].padEnd(widths[2])}  ${r[3]}`);
-  for (const n of notes) note(`· ${n}`);
+async function stepChangeover(plan: Plan, { fleet }: Context) {
+	heading('Step changeover (WIPE): free the names, and the reused apps, for the new servers');
+	for (const [app, hosts] of Object.entries(OLD.certs)) {
+		for (const host of hosts) {
+			await command(plan, `Take the certificate for ${host} off ${app}, so dogpark-web can have it.`, ['fly', 'certs', 'remove', host, '-a', app, '--yes'], {
+				skip: fleet.loggedIn && !fleet.certs.get(app)?.has(host) && `${app} does not have it`,
+				destroys: `${host}'s certificate on ${app}`
+			});
+		}
+	}
+	for (const app of [APPS.pds, APPS.groups]) {
+		const old = oldMachine(fleet, app);
+		await command(
+			plan,
+			`Destroy ${app.name}'s old machine. Its volume ${app.oldVolume} stays, detached, until the cleanup step. Its secrets are replaced in the ${app === APPS.pds ? 'pds' : 'groups'} step.`,
+			['fly', 'machine', 'destroy', old?.id ?? '<old machine id>', '-a', app.name, '--force'],
+			{ skip: fleet.loggedIn && !old && 'no machine runs on the old volume', destroys: `the old ${app === APPS.pds ? 'PDS' : 'group host'} (the volume and snapshots stay)` }
+		);
+	}
+	for (const m of fleet.machines.get(OLD.stdb) ?? [{ id: '<machine>', state: '?', mounts: [] }]) {
+		await command(plan, 'Stop the old SpacetimeDB machine (destroyed with its app in the cleanup step).', ['fly', 'machine', 'stop', m.id, '-a', OLD.stdb], { skip: m.state === 'stopped' && 'stopped' });
+	}
+	manual(plan, 'At Namecheap, delete the db record (A and AAAA). Then run the pds step.');
 }
 
-async function appHealthy(): Promise<boolean> {
-  try {
-    const res = await fetch(`https://${DOMAIN}/healthz`, { signal: AbortSignal.timeout(5000) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+async function stepPds(plan: Plan, { values, fleet }: Context) {
+	heading(`Step pds: dogpark-pds on ${APPS.pds.volume.name}, at pds.${DOMAIN} and *.${HANDLES} (infra/pds/README.md)`);
+	const app = APPS.pds;
+	guardOld(fleet, app, plan);
+	const org = values.get('FLY_ORG') || '<FLY_ORG>';
+	await ensureApp(plan, fleet, app.name, org);
+	await ensureIps(plan, fleet, app.name);
+	await ensureVolume(plan, fleet, app.name, app.volume, "The PDS's data volume");
+	await importSecrets(plan, 'pds', app.name, values);
+	await ensureCerts(plan, fleet, app.name, app.hostnames);
+	await command(plan, 'Build infra/pds and deploy it as one machine on the new volume.', ['fly', 'deploy', app.context, '--config', relative(app.context, app.config), '--ha=false']);
+	await seqFloor(plan, app.name, 'pds');
+	await command(plan, 'Check it answers (read-only).', ['curl', '-fsS', app.health]);
+	await command(plan, 'Ask the main relay to crawl the new PDS (harmless to repeat).', ['curl', '-fsS', '-X', 'POST', '-H', 'content-type: application/json', '-d', `{"hostname":"pds.${DOMAIN}"}`, 'https://bsky.network/xrpc/com.atproto.sync.requestCrawl'], { mayFail: true });
 }
 
-async function deploy(ctx: Context, key: keyof typeof APPS): Promise<void> {
-  const spec = APPS[key];
-  heading(`deploy ${spec.name}`);
-  // Absolute paths: flyctl reads --config and --dockerfile relative to the directory it is given
-  // to build from, not the one it was started in.
-  const cmd = ['fly', 'deploy', join(ROOT, spec.context), '--config', join(ROOT, spec.config)];
-  if (spec.dockerfile) cmd.push('--dockerfile', join(ROOT, spec.dockerfile));
-  // --ha=false: never a standby machine. Each of these apps runs exactly one (see its fly.toml).
-  cmd.push('--ha=false', '--yes', '--wait-timeout', '10m');
-  await ctx.runner.run(cmd);
+async function stepAccounts(plan: Plan, { values }: Context) {
+	heading(`Step accounts: lexicons.${HANDLES} and app.${HANDLES} on dogpark-pds`);
+	const base = await pdsTunnel(plan);
+	for (const key of ['lexicons', 'service'] as const) {
+		const spec = ACCOUNTS[key];
+		const knownDid = values.get(spec.did) || undefined;
+		plan.n += 1;
+		const renamed = spec.createAs !== spec.handle;
+		console.log(
+			`\n   ${plan.n}. Make sure ${spec.handle} exists with ${spec.password} as its password${renamed ? `: created as ${spec.createAs}, then renamed by the admin (\`app\` is reserved)` : ''}. ` +
+				`An account under either name that is not ${knownDid ?? 'one this script made'} stops the step.`
+		);
+		console.log(`      POST ${base}/xrpc/com.atproto.server.createInviteCode  (admin; the PDS needs a code for every account)`);
+		console.log(`      POST ${base}/xrpc/com.atproto.server.createAccount  handle=${spec.createAs} email=${spec.email} password=… inviteCode=…`);
+		if (renamed) console.log(`      POST ${base}/xrpc/com.atproto.admin.updateAccountHandle  handle=${spec.handle}   (admin)`);
+		console.log(`      then: ${spec.did}=<its DID> into infra/.secrets.env`);
+		if (!plan.execute) continue;
+		const account: SiteAccount = { handle: spec.handle, createAs: spec.createAs, email: spec.email, password: values.get(spec.password)!, knownDid };
+		try {
+			const did = await ensureAccount(base, values.get('PDS_ADMIN_PASSWORD')!, account, {
+				log: (line) => note(line),
+				onCreated: (made) => saveSecret(spec.did, made)
+			});
+			saveSecret(spec.did, did);
+			values.set(spec.did, did);
+			ok(`${spec.handle} = ${did} (saved as ${spec.did})`);
+		} catch (e) {
+			fail((e as Error).message);
+		}
+	}
+	closeTunnels();
+	manual(plan, `At Namecheap, change the _lexicon TXT record to: did=${values.get('LEXICON_ACCOUNT_DID') || '<LEXICON_ACCOUNT_DID>'}`);
 }
 
-async function waitForReady(ctx: Context): Promise<void> {
-  heading(`dogpark-app connected to its index`);
-  if (ctx.options.dryRun) {
-    note(`GET https://${DOMAIN}/healthz    # waits up to 3 minutes for 200`);
-    return;
-  }
-  for (let i = 0; i < 36; i++) {
-    if (await appHealthy()) {
-      note(`https://${DOMAIN}/healthz answers 200.`);
-      return;
-    }
-    await Bun.sleep(5000);
-  }
-  fail(`https://${DOMAIN}/healthz is still not 200. See fly logs -a ${APPS.app.name} ("index not reachable") and infra/README.md, "When something is down". Resume with: bun run deploy --from ready`);
+async function stepLexicons(plan: Plan, { values }: Context) {
+	heading(`Step lexicons: publish lexicons/space/dogpark as lexicons.${HANDLES}`);
+	await command(plan, 'Check every lexicon file (read-only).', ['bun', 'scripts/publish-lexicons.ts', '--dry-run']);
+	const base = await pdsTunnel(plan);
+	await command(
+		plan,
+		`Publish each lexicon as a com.atproto.lexicon.schema record of lexicons.${HANDLES}. Again after any change to lexicons/space/dogpark.`,
+		['bun', 'scripts/publish-lexicons.ts', '--pds', base, '--identifier', `lexicons.${HANDLES}`, '--yes-publish'],
+		{ env: { LEXICON_ACCOUNT_PASSWORD: values.get('LEXICON_ACCOUNT_PASSWORD') ?? '' } }
+	);
+	closeTunnels();
 }
 
-interface XrpcResult {
-  status: number;
-  body: Record<string, unknown>;
+async function stepGroups(plan: Plan, { values, fleet }: Context) {
+	heading(`Step groups: dogpark-groups on ${APPS.groups.volume.name}, at groups.${DOMAIN} and *.groups.${DOMAIN} (infra/groups/README.md)`);
+	const app = APPS.groups;
+	guardOld(fleet, app, plan);
+	const org = values.get('FLY_ORG') || '<FLY_ORG>';
+	await ensureApp(plan, fleet, app.name, org);
+	await ensureIps(plan, fleet, app.name);
+	await ensureVolume(plan, fleet, app.name, app.volume, "The group host's data volume: every group's repo and keys, and host-secrets.json");
+	await unsetStale(plan, fleet, app.name);
+	await command(plan, "Stage HOST_ADMINS (from GROUP_HOST_ADMINS): the operators.", ['fly', 'secrets', 'import', '--stage', '-a', app.name], {
+		stdin: importText(['GROUP_HOST_ADMINS'], values, { GROUP_HOST_ADMINS: 'HOST_ADMINS' }),
+		stdinLabel: 'GROUP_HOST_ADMINS from infra/.secrets.env, as HOST_ADMINS'
+	});
+	await ensureCerts(plan, fleet, app.name, app.hostnames);
+	await command(plan, 'Build infra/groups and deploy it as one machine on the new volume. Never a second machine.', ['fly', 'deploy', app.context, '--config', relative(app.context, app.config), '--ha=false']);
+	await seqFloor(plan, app.name, 'groups');
+	await command(plan, 'Check it answers (read-only).', ['curl', '-fsS', app.health]);
+	await command(plan, 'Ask the main relay to crawl the new group host.', ['curl', '-fsS', '-X', 'POST', '-H', 'content-type: application/json', '-d', `{"hostname":"groups.${DOMAIN}"}`, 'https://bsky.network/xrpc/com.atproto.sync.requestCrawl'], { mayFail: true });
+	manual(plan, 'Back up the new host-secrets.json now (bun scripts/backup.ts --only groups-keys): it exists only on the volume.');
 }
 
-async function xrpc(base: string, method: 'GET' | 'POST', nsid: string, opts: { params?: Record<string, string>; body?: unknown; auth?: string } = {}): Promise<XrpcResult> {
-  const url = new URL(`/xrpc/${nsid}`, base);
-  for (const [k, v] of Object.entries(opts.params ?? {})) url.searchParams.set(k, v);
-  const res = await fetch(url, {
-    method,
-    headers: { ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(opts.auth ? { authorization: opts.auth } : {}) },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const text = await res.text();
-  let body: Record<string, unknown> = {};
-  try {
-    body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    body = { message: text.slice(0, 200) };
-  }
-  return { status: res.status, body };
+async function stepHostnames(plan: Plan, { fleet }: Context) {
+	heading(`Step hostnames: ${APPS.web.hostnames.join(', ')} on dogpark-web, and the DNS at Namecheap`);
+	await ensureCerts(plan, fleet, APPS.web.name, APPS.web.hostnames);
+	const ips = (app: string, kind: 'v4' | 'v6') =>
+		(fleet.ips.get(app) ?? []).filter((i) => (kind === 'v6' ? i.type === 'v6' : i.type.includes('v4'))).map((i) => i.address)[0] ?? `<${app} ${kind === 'v6' ? 'IPv6' : 'IPv4'}>`;
+	const web4 = ips(APPS.web.name, 'v4');
+	const web6 = ips(APPS.web.name, 'v6');
+	const pds4 = ips(APPS.pds.name, 'v4');
+	const pds6 = ips(APPS.pds.name, 'v6');
+	manual(plan, 'At Namecheap (Advanced DNS), make the records these, then wait for `fly certs setup` above to say Ready:', [
+		`A      @                       ${web4}`,
+		`AAAA   @                       ${web6}`,
+		`A      www                     ${web4}`,
+		`AAAA   www                     ${web6}`,
+		`A      *                       ${web4}`,
+		`AAAA   *                       ${web6}`,
+		`CNAME  _acme-challenge         <the target fly certs setup '*.${DOMAIN}' -a ${APPS.web.name} prints>`,
+		`A      *.pack                  ${pds4}`,
+		`AAAA   *.pack                  ${pds6}`,
+		`CNAME  _acme-challenge.pack    <the target fly certs setup '*.${HANDLES}' -a ${APPS.pds.name} prints>`,
+		'(pds, groups, *.groups and _acme-challenge.groups stay as they are; db is deleted)'
+	]);
+	for (const url of [`https://${DOMAIN}/healthz`, `https://www.${DOMAIN}/`, `https://bonfire.${DOMAIN}/`, `https://pds.${DOMAIN}/xrpc/_health`, `https://groups.${DOMAIN}/xrpc/_health`]) {
+		await command(plan, `Check ${url} (read-only).`, ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}\\n', url], { mayFail: true });
+	}
 }
 
-async function resolveLocalHandle(base: string, handle: string): Promise<string | null> {
-  const res = await xrpc(base, 'GET', 'com.atproto.identity.resolveHandle', { params: { handle } });
-  return res.status === 200 && typeof res.body.did === 'string' ? res.body.did : null;
-}
-
-/**
- * Makes sure `handle` exists on the PDS with `password`, and answers its DID. Idempotent.
- *
- * A handle on the PDS's reserved list (`app` is on it) cannot be taken by createAccount, even by
- * the admin; com.atproto.admin.updateAccountHandle may set it. So such an account is created under
- * `createAs` first and renamed. `createAs` is fixed, so a run stopped between the two finds it.
- */
-export async function ensureAccount(
-  base: string,
-  adminPassword: string,
-  account: { handle: string; createAs: string; email: string; password: string },
-  log: (line: string) => void = note,
-): Promise<string> {
-  const admin = `Basic ${Buffer.from(`admin:${adminPassword}`).toString('base64')}`;
-  let did = await resolveLocalHandle(base, account.handle);
-  if (did) {
-    log(`${account.handle} exists: ${did}`);
-  } else {
-    did = account.createAs !== account.handle ? await resolveLocalHandle(base, account.createAs) : null;
-    if (did) {
-      log(`${account.createAs} exists from an earlier run: ${did}`);
-    } else {
-      // The PDS requires an invite code to sign up (infra/pds/fly.toml); the admin mints a one-use one.
-      const invite = await xrpc(base, 'POST', 'com.atproto.server.createInviteCode', { auth: admin, body: { useCount: 1 } });
-      if (invite.status !== 200) throw new Error(`createInviteCode: ${invite.status} ${String(invite.body.message ?? invite.body.error ?? '')}`);
-      const created = await xrpc(base, 'POST', 'com.atproto.server.createAccount', {
-        body: { handle: account.createAs, email: account.email, password: account.password, inviteCode: invite.body.code },
-      });
-      if (created.status !== 200 || typeof created.body.did !== 'string') {
-        throw new Error(`createAccount ${account.createAs}: ${created.status} ${String(created.body.error ?? '')} ${String(created.body.message ?? '')}`);
-      }
-      did = created.body.did;
-      log(`created ${account.createAs}: ${did}`);
-    }
-    if (account.createAs !== account.handle) {
-      const renamed = await xrpc(base, 'POST', 'com.atproto.admin.updateAccountHandle', { auth: admin, body: { did, handle: account.handle } });
-      if (renamed.status !== 200) throw new Error(`updateAccountHandle ${account.handle}: ${renamed.status} ${String(renamed.body.message ?? '')}`);
-      log(`renamed to ${account.handle}`);
-    }
-  }
-  // The password in infra/.secrets.env is the truth: if signing in with it fails, set it.
-  const session = await xrpc(base, 'POST', 'com.atproto.server.createSession', { body: { identifier: account.handle, password: account.password } });
-  if (session.status !== 200) {
-    const reset = await xrpc(base, 'POST', 'com.atproto.admin.updateAccountPassword', { auth: admin, body: { did, password: account.password } });
-    if (reset.status !== 200) throw new Error(`updateAccountPassword ${account.handle}: ${reset.status}`);
-    log(`password of ${account.handle} set from infra/.secrets.env`);
-  }
-  return did;
-}
-
-async function accounts(ctx: Context): Promise<void> {
-  heading('accounts on the PDS');
-  const { runner, values } = ctx;
-  const base = await openTunnel(runner, APPS.pds.name, PDS_TUNNEL_PORT, 3000, '/xrpc/_health');
-  const emailDomain = values.get('ACCOUNT_EMAIL_DOMAIN') || DOMAIN;
-  const wanted = [
-    { handle: `app.${DOMAIN}`, createAs: `dogpark-svc.${DOMAIN}`, email: `app@${emailDomain}`, password: values.get('SERVICE_ACCOUNT_PASSWORD')! },
-    { handle: `lexicons.${DOMAIN}`, createAs: `lexicons.${DOMAIN}`, email: `lexicons@${emailDomain}`, password: values.get('LEXICON_ACCOUNT_PASSWORD')! },
-  ];
-  if (ctx.options.dryRun) {
-    for (const a of wanted) {
-      note(`POST ${base}/xrpc/com.atproto.server.createAccount  handle=${a.createAs} email=${a.email} password=…    # only if ${a.handle} does not resolve`);
-      if (a.createAs !== a.handle) note(`POST ${base}/xrpc/com.atproto.admin.updateAccountHandle  handle=${a.handle} (admin)    # \`app\` is a reserved handle`);
-    }
-    return;
-  }
-  const dids: string[] = [];
-  for (const a of wanted) dids.push(await ensureAccount(base, values.get('PDS_ADMIN_PASSWORD')!, a));
-  closeTunnels();
-  note('');
-  note(`Service account: app.${DOMAIN} = ${dids[0]}`);
-  note(`Lexicon account: lexicons.${DOMAIN} = ${dids[1]}`);
-  note(`DNS: _lexicon.${DOMAIN} TXT "did=${dids[1]}"`);
-  note('The next step publishes the lexicons into that account; the DNS record is what lets a PDS find them.');
-}
-
-/**
- * Publishes /lexicons as records of lexicons.dogpark.space. Signing in depends on it: the app
- * asks for `include:space.dogpark.authFull`, and the PDS answers "Unable to resolve Lexicon
- * schema" until it finds that record through the `_lexicon` DNS record.
- */
-async function lexicons(ctx: Context): Promise<void> {
-  heading('publish the lexicons');
-  const base = await openTunnel(ctx.runner, APPS.pds.name, PDS_TUNNEL_PORT, 3000, '/xrpc/_health');
-  await ctx.runner.run(['bun', 'run', 'scripts/publish-lexicons.ts', '--pds', base, '--identifier', `lexicons.${DOMAIN}`, '--yes-publish'], {
-    env: { LEXICON_ACCOUNT_PASSWORD: ctx.values.get('LEXICON_ACCOUNT_PASSWORD')! },
-  });
-  closeTunnels();
-  note(`Sign-in also needs the DNS record: _lexicon.${DOMAIN} TXT "did=<the lexicon account's DID, printed above>"`);
-}
-
-async function waitForOidc(ctx: Context): Promise<void> {
-  heading('OIDC issuer reachable at https://dogpark.space');
-  const url = `https://${DOMAIN}/.well-known/openid-configuration`;
-  if (ctx.options.dryRun) {
-    note(`GET ${url}    # waits up to 5 minutes for {"issuer":"https://${DOMAIN}"}`);
-    return;
-  }
-  for (let i = 0; i < 30; i++) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      const doc = (await res.json()) as { issuer?: string };
-      if (res.ok && doc.issuer === `https://${DOMAIN}`) {
-        note(`${url} answers with issuer https://${DOMAIN}.`);
-        return;
-      }
-    } catch {
-      // DNS or the certificate not ready yet.
-    }
-    await Bun.sleep(10_000);
-  }
-  fail(
-    `${url} is not answering yet. SpacetimeDB must fetch it to accept the publisher's token, so the ` +
-      `DNS records above must exist and the certificate be issued (fly certs check ${DOMAIN} -a ${APPS.app.name}). ` +
-      'Then resume: bun run deploy --from oidc',
-  );
-}
-
-async function publish(ctx: Context): Promise<void> {
-  heading('publish the SpacetimeDB module');
-  const script = join(ROOT, 'scripts/stdb.ts');
-  if (!ctx.options.dryRun && !existsSync(script)) fail('scripts/stdb.ts does not exist yet.');
-  const base = await openTunnel(ctx.runner, APPS.stdb.name, STDB_TUNNEL_PORT, 3000, '/v1/ping');
-  // scripts/stdb.ts mints the publisher token itself as the API's service identity
-  // (sub = service:dogpark-api, iss = OIDC_ISSUER), signed with OIDC_PRIVATE_JWK.
-  await ctx.runner.run(['bun', 'run', 'scripts/stdb.ts', 'publish', '--server', base, ...(ctx.options.breakClients ? ['--break-clients'] : [])], {
-    env: {
-      OIDC_PRIVATE_JWK: ctx.values.get('OIDC_PRIVATE_JWK')!,
-      OIDC_ISSUER: `https://${DOMAIN}`,
-      PUBLIC_URL: `https://${DOMAIN}`,
-      STDB_DATABASE: 'dogpark',
-      NODE_ENV: 'production',
-    },
-  });
-  closeTunnels();
-}
-
-async function finalDns(ctx: Context): Promise<void> {
-  await printDns(ctx);
-  heading('certificate status');
-  for (const spec of Object.values(APPS)) {
-    for (const host of spec.hostnames) await ctx.runner.run(['fly', 'certs', 'check', host, '-a', spec.name], { allowFailure: true });
-  }
+async function stepCleanup(plan: Plan, { fleet }: Context) {
+	heading('Step cleanup (WIPE): remove what is left of the old Dog Park, once you are sure nothing more is needed from it');
+	for (const app of [OLD.web, OLD.stdb]) {
+		await command(plan, `Destroy the app ${app}, its machines, volumes and their snapshots.`, ['fly', 'apps', 'destroy', app, '--yes'], {
+			skip: fleet.loggedIn && !fleet.apps.has(app) && 'gone',
+			destroys: `${app} and everything in it`
+		});
+	}
+	await command(plan, `Delete the old media bucket ${OLD.bucket} and every file in it.`, ['fly', 'storage', 'destroy', OLD.bucket, '--yes'], {
+		skip: fleet.loggedIn && !bucketExists(fleet, OLD.bucket) && 'gone',
+		destroys: `the bucket ${OLD.bucket}`
+	});
+	for (const app of [APPS.pds, APPS.groups]) {
+		const vol = (fleet.volumes.get(app.name) ?? []).find((v) => v.name === app.oldVolume);
+		await command(plan, `Destroy ${app.name}'s old, detached volume ${app.oldVolume}.`, ['fly', 'volumes', 'destroy', vol?.id ?? `<${app.oldVolume} volume id>`, '-a', app.name, '--yes'], {
+			skip: (fleet.loggedIn && !vol && 'gone') || (vol?.attachedTo && `it is attached to ${vol.attachedTo}; something is wrong, stop`),
+			destroys: `the old ${app.oldVolume}`
+		});
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
 
-async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
-  const runner = new Runner(options.dryRun);
-  let values: Map<string, string>;
-  if (existsSync(SECRETS_FILE)) {
-    values = readSecretsFile(SECRETS_FILE);
-  } else if (options.dryRun) {
-    console.log(`(dry run: ${SECRETS_FILE} does not exist, so placeholder values are used; make it with bun run secrets:generate > infra/.secrets.env)`);
-    values = placeholderValues();
-  } else {
-    fail(`${SECRETS_FILE} does not exist. Make it with: bun run secrets:generate > infra/.secrets.env, then fill in the blanks.`);
-  }
-  if (options.dryRun) console.log('DRY RUN: nothing below is executed. Commands marked "only if" depend on what already exists.');
+const { execute, steps } = parseArgs(process.argv.slice(2));
+const values = readSecrets();
+const fleet = await preflight(steps, values);
 
-  const ctx: Context = { runner, options, values };
-  const actions: Record<Step, () => Promise<void>> = {
-    preflight: () => preflight(ctx),
-    resources: () => resources(ctx),
-    secrets: () => secrets(ctx),
-    certs: () => certs(ctx),
-    pds: () => deploy(ctx, 'pds'),
-    groups: () => deploy(ctx, 'groups'),
-    accounts: () => accounts(ctx),
-    lexicons: () => lexicons(ctx),
-    app: () => deploy(ctx, 'app'),
-    oidc: () => waitForOidc(ctx),
-    stdb: () => deploy(ctx, 'stdb'),
-    publish: () => publish(ctx),
-    ready: () => waitForReady(ctx),
-    dns: () => finalDns(ctx),
-  };
-  if (!options.dryRun && !options.steps.includes('resources')) {
-    await confirm(ctx, `Run ${options.steps.join(', ')} against Fly org ${values.get('FLY_ORG')}?`);
-  }
-  for (const step of options.steps) {
-    try {
-      await actions[step]();
-    } catch (err) {
-      closeTunnels();
-      const next = STEPS.indexOf(step);
-      fail(`${step} failed: ${(err as Error).message}\n  Resume with: bun run deploy --from ${STEPS[next]}`);
-    }
-  }
-  heading(options.dryRun ? 'dry run complete' : 'done');
-  if (!options.dryRun) note('Remaining manual steps are listed in infra/README.md, "After the first deploy".');
+if (execute) {
+	const step = steps[0]!;
+	const problems = checkSecrets(step, values);
+	if (!existsSync(SECRETS_FILE) || problems.length) fail(`infra/.secrets.env is not ready for the ${step} step (above).`);
+	if (!fleet.loggedIn) fail('Log in first: fly auth login.');
+	if (WIPE_STEPS.has(step)) {
+		heading(`The ${step} step destroys things that cannot be brought back (docs/deploy.md, "Changeover").`);
+		const typed = prompt(`   Type "${CONFIRM_TEXT}" to go on:`);
+		if (typed?.trim() !== CONFIRM_TEXT) fail('Not confirmed. Nothing was changed.');
+	}
+	heading(`EXECUTING step ${step}. Commands run as they are printed.`);
+} else {
+	heading('DRY RUN: nothing below is run. One step at a time: bun scripts/deploy.ts --execute <step> (retire, changeover and cleanup also need --wipe)');
 }
 
-/** Shapes that pass validation, for a dry run without a secrets file. Never deployed. */
-function placeholderValues(): Map<string, string> {
-  const jwk = (x: string) => JSON.stringify({ kty: 'EC', crv: 'P-256', x, y: x, d: x });
-  return new Map([
-    ['APP_SECRET', 'placeholder'],
-    ['OAUTH_PRIVATE_JWK', jwk('a')],
-    ['OIDC_PRIVATE_JWK', jwk('b')],
-    ['SERVICE_ACCOUNT_PASSWORD', 'placeholder'],
-    ['VAPID_PUBLIC_KEY', 'placeholder'],
-    ['VAPID_PRIVATE_KEY', 'placeholder'],
-    ['PDS_JWT_SECRET', 'placeholder'],
-    ['PDS_ADMIN_PASSWORD', 'placeholder'],
-    ['PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX', '0'.repeat(63) + '1'],
-    ['PDS_EMAIL_SMTP_URL', 'smtps://user:pass@smtp.example.com:465/'],
-    ['LEXICON_ACCOUNT_PASSWORD', 'placeholder'],
-    ['GROUP_HOST_ADMINS', 'did:plc:placeholder'],
-    ['SITE_ADMIN_DIDS', 'did:plc:placeholder'],
-    ['GROUP_HOST_MODE', 'open'],
-    ['FLY_ORG', 'personal'],
-    ['FLY_REGION', 'iad'],
-    ['MEDIA_BUCKET', 'dogpark-media'],
-  ]);
-}
+const plan: Plan = { execute, n: 0 };
+const ctx: Context = { values, fleet };
+const actions: Record<Step, (plan: Plan, ctx: Context) => Promise<void>> = {
+	postgres: stepPostgres,
+	bucket: stepBucket,
+	web: stepWeb,
+	retire: stepRetire,
+	changeover: stepChangeover,
+	pds: stepPds,
+	accounts: stepAccounts,
+	lexicons: stepLexicons,
+	groups: stepGroups,
+	hostnames: stepHostnames,
+	cleanup: stepCleanup
+};
+for (const step of steps) await actions[step](plan, ctx);
+closeTunnels();
 
-if (import.meta.main) await main();
+console.log(execute ? `\nDone: ${steps[0]}.` : `\nDry run finished: ${plan.n} entries printed, nothing run. The runbook is docs/deploy.md, "Changeover".`);

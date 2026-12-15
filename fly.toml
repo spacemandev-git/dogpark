@@ -1,0 +1,138 @@
+# dogpark-web: this app (SvelteKit + adapter-bun). It answers for the platform site at
+# dogpark.space (www.dogpark.space is sent there), for every community at <slug>.dogpark.space
+# through one wildcard certificate, and for paid communities' own domains, each with a certificate
+# the app adds itself (docs/custom-domains.md). Which of these a request is for is decided from its
+# Host header, once, in hooks.server.ts (CLAUDE.md, "Which community a request is for").
+# Deploy from the repository root (docs/deploy.md; `bun scripts/deploy.ts web` prints the commands):
+#   fly deploy --config fly.toml --ha=false
+#
+# Secrets, set from infra/.secrets.env by scripts/deploy.ts (never in this file):
+#   DATABASE_URL       set by `fly postgres attach` (infra/postgres/README.md)
+#   APP_SECRET         seals stored OAuth sessions; changing it signs everyone out
+#   OAUTH_PRIVATE_JWK  the ES256 key of the one OAuth client (scripts/secrets.ts makes both)
+#   SERVICE_ACCOUNT_PASSWORD   password of SERVICE_ACCOUNT_HANDLE on our PDS (the indexer's bot)
+#   SITE_DID_PRIVATE_JWK       the key dogpark.space vouches for people with on the closed group
+#                      host; its public half is /.well-known/did.json (never OAUTH_PRIVATE_JWK)
+#   PDS_ADMIN_PASSWORD the PDS's admin password: dogpark.space/signup mints a single-use invite
+#                      code with it for each person who passes Turnstile (infra/pds/README.md)
+#   TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY   the Cloudflare Turnstile widget on that form; the
+#                      deploy stops without both, because nobody could sign up
+#   SITE_ADMIN_DIDS    the operators' DIDs (site admins), once their new accounts exist
+#   COINFLOW_ENV, COINFLOW_MERCHANT_ID, COINFLOW_API_KEY, COINFLOW_WEBHOOK_KEYS,
+#   COINFLOW_PLAN_MONTH, COINFLOW_PLAN_YEAR    billing for Plus; with any unset, billing is off
+#   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY   Web Push keys; leaving both unset turns push off
+#   BUCKET_NAME, AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+#                      the media bucket (private); `fly storage create -a dogpark-web` sets them
+#   FLY_CERTS_TOKEN    a token for this app only, with which the app adds and checks custom
+#                      domains' certificates on itself (docs/custom-domains.md); unset, custom
+#                      domains cannot be added
+#
+# No ORIGIN here, on purpose. adapter-bun with ORIGIN set treats every request as coming to that
+# one origin; this app serves many hosts and must see each request's own Host. PROTOCOL_HEADER
+# tells it the request came over https (Fly terminates TLS), so event.url is https://<the host>.
+#
+# ONE MACHINE: the process holds state that assumes it is alone. The reconciler sweeps every group
+# and handles the group host's notifications in process (two machines would sweep twice and race
+# each other's index writes); push delivery sends each notification it sees (two would send it
+# twice); the index keeps its authorization tables and the communities in memory and is the only
+# writer; OAuth sessions are refreshed under an in-process lock. Deploys therefore use --ha=false
+# and the rolling strategy below.
+
+app = "dogpark-web"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+# adapter-bun waits SHUTDOWN_TIMEOUT for requests in flight; Fly kills the process after this.
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  # Runs in a fresh machine with the new image and the app's secrets, before any traffic moves.
+  # If it fails, the release stops and the running version stays.
+  release_command = "bun scripts/migrate.ts"
+  release_command_timeout = "5m"
+  strategy = "rolling"
+  max_unavailable = 1
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  HOST = "0.0.0.0"
+
+  # The platform's own origin: the one OAuth client's client_id and redirect URI are built from
+  # it, and so is the site's did:web (did:web:dogpark.space), which the group host believes
+  # (FOUNDER_ISSUERS in infra/groups/fly.toml). Changing it changes the OAuth client id, so
+  # everyone signs in again, and the group host must be told the new DID.
+  PUBLIC_URL = "https://dogpark.space"
+  PROTOCOL_HEADER = "x-forwarded-proto"
+  # Fly's proxy puts the visitor's address in Fly-Client-IP (one value, set by Fly, not the client).
+  ADDRESS_HEADER = "fly-client-ip"
+  # No BODY_SIZE_LIMIT or CONNECTION_IDLE_TIMEOUT here: the build sets them (adapter serverOptions
+  # in vite.config.ts, for uploads), and a value here would override them.
+  # Open event streams never drain, so a deploy closes them after this; clients reconnect.
+  SHUTDOWN_TIMEOUT = "25"
+
+  PDS_URL = "https://pds.dogpark.space"
+  PDS_HANDLE_DOMAIN = ".pack.dogpark.space"
+  PLC_URL = "https://plc.directory"
+  ADMIN_EMAILS = "hello@dogpark.space"
+  # Empty: our PDS and https://bsky.social (src/env.ts).
+  TRUSTED_EMAIL_ISSUERS = ""
+  # DEV_AUTH is never set here: /dev/login must not exist in production.
+
+  SOCIAL_ENABLED = "1"
+  GROUP_HOST_URL = "https://groups.dogpark.space"
+  GROUP_HOST_DID = "did:web:groups.dogpark.space"
+  GROUP_HANDLE_DOMAIN = ".groups.dogpark.space"
+  # The service account. `app` under .pack. is reserved by the PDS for anyone else; the accounts
+  # step makes it (scripts/deploy.ts).
+  SERVICE_ACCOUNT_HANDLE = "app.pack.dogpark.space"
+  # Empty: the group host notifies PUBLIC_URL.
+  SYNC_NOTIFY_URL = ""
+  MEDIA_DRIVER = "s3"
+  # Installed in the image (Dockerfile, runtime stage).
+  FFMPEG_PATH = "/usr/bin/ffmpeg"
+  FFPROBE_PATH = "/usr/bin/ffprobe"
+  HEIF_DEC_PATH = "/usr/bin/heif-dec"
+  VAPID_SUBJECT = "mailto:hello@dogpark.space"
+
+  # Custom domains (docs/custom-domains.md): the app adds certificates to itself through Fly's
+  # Machines API with FLY_CERTS_TOKEN; FLY_APP_NAME is set by Fly on every machine. What an admin
+  # points their domain at (CNAME target, A and AAAA) is read from the API's answer for each
+  # domain, never configured here: the CNAME target is per app (<id>.dogpark-web.fly.dev).
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  # Each open realtime stream (server-sent events, one per open tab) is a request that lasts as
+  # long as the tab, so it counts against these limits for all that time. The hub caps streams
+  # itself (src/lib/server/social/hub/fanout.ts) and answers 429 past them; its total must stay
+  # well below hard_limit, so streams can never take the whole budget from page loads.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 1500
+    hard_limit = 2000
+
+  # /healthz answers 200 when the app can reach Postgres, whatever the social side is doing.
+  # Fly sends checks with the machine's own address as Host, which names no community; /healthz
+  # answers for any host.
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  # Media work: up to two ffmpeg jobs at once compressing uploads of up to 500 MB, and two sharp
+  # decodes of up to 120 megapixels (packages/api/src/media). Under 2 GB that can run out of memory.
+  size = "shared-cpu-2x"
+  memory = "2gb"

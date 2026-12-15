@@ -101,7 +101,7 @@ export function tid(nowMs: number = Date.now()): string {
   return out;
 }
 
-/** Composite primary keys used by the SpacetimeDB index, such as `<groupDid>#<memberDid>`. */
+/** Composite primary keys used by the index, such as `<groupDid>#<memberDid>`. */
 export function compositeId(...parts: (string | number | bigint)[]): string {
   return parts.join('#');
 }
@@ -115,8 +115,8 @@ export function isRoleId(value: unknown): value is string {
 
 /**
  * Accented Latin letters and ligatures as plain ones, by table. `String.prototype.normalize`
- * would do most of it, but it does nothing on a JS engine built without Unicode tables
- * (NativeScript's), and "Café Dogs" must become the same ID on a phone as on the web.
+ * would do most of it, but it does nothing on a JS engine built without Unicode tables, and
+ * "Café Dogs" must become the same ID whatever runtime makes it.
  */
 const LATIN_FOLDS: [RegExp, string][] = [
   [/[àáâãäåāăą]/g, 'a'],

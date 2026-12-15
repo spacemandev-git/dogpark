@@ -1,7 +1,7 @@
 /**
  * Polls on posts: the rules for a poll's options and how long it runs, and the JSON shapes the
  * index keeps (`post.poll`, `post.pollTally`). The question is the post's text. The options and
- * closing time are in the post's record; the votes are Dog Park's own and live only in the index.
+ * closing time are in the post's record; the votes are the app's own and live only in the index.
  */
 
 import { LIMITS } from './constants.ts';

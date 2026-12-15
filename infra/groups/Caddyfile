@@ -1,5 +1,6 @@
-# The path split in front of the group host (docs/deploying.md, "Routing through the proxy").
-# Fly terminates TLS for groups.dogpark.space and *.groups.dogpark.space and sends both here.
+# The path split in front of the group host (the group host's docs/deploying.md, "Routing
+# through the proxy"). Fly terminates TLS for groups.dogpark.space and *.groups.dogpark.space and
+# sends both here.
 #
 # GROUP_HOST_DOMAIN is the console's own name (groups.dogpark.space). A request for any other name
 # is a group's address (<name>.groups.dogpark.space) or a group's own domain, and goes to the host

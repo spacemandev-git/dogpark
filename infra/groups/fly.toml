@@ -1,19 +1,27 @@
 # dogpark-groups: the group host ("a PDS for group accounts") at groups.dogpark.space, with group
-# handles under .groups.dogpark.space.
-# Deploy from the repo root: fly deploy infra/groups --config infra/groups/fly.toml --ha=false
+# handles under .groups.dogpark.space. It holds every group's account, keys and repo, and every
+# community's home group (CLAUDE.md, "What a community is").
+# Deploy from the repository root (infra/groups/README.md; `bun scripts/deploy.ts groups` prints it):
+#   fly deploy infra/groups --config fly.toml --ha=false
+#
+# Secrets (set from infra/.secrets.env by scripts/deploy.ts; never in this file):
+#   HOST_ADMINS (from GROUP_HOST_ADMINS): the operators' DIDs. Not secret, but per deployment.
 #
 # ONE MACHINE, EVER. The host's SQLite database holds every group's repo, and it orders its writes
-# only within its own process (docs/deploying.md, "Upgrading"). That is enforced four ways here:
-#   - exactly one volume, `groups_data`, exists (scripts/deploy.ts creates one and only one), and a
-#     machine cannot start without a free volume;
+# only within its own process (upstream docs/deploying.md, "Upgrading"). That is enforced four ways:
+#   - exactly one volume, `groups_data_v2`, exists (scripts/deploy.ts creates one and only one),
+#     and a machine cannot start without a free volume;
 #   - the rolling strategy updates a machine with a volume in place: stop, then start;
 #   - deploys always pass --ha=false, so no standby machine is made;
 #   - the entrypoint refuses to start if Fly's private DNS lists another started machine of this
 #     app (single-machine.mjs).
 # Never `fly scale count 2`, `fly machine clone` or a bluegreen/canary deploy for this app.
 #
-# Operator settings that differ between deployments (HOST_ADMINS, and the start-a-group mode) are
-# set as Fly secrets by scripts/deploy.ts from infra/.secrets.env, and secrets win over [env].
+# The volume is `groups_data_v2`, not the old Dog Park's `groups_data`: the changeover leaves the
+# old volume detached, untouched, as the way back, and a machine can only ever mount the new one
+# (docs/deploy.md, "Changeover").
+#
+# Every variable below is one the pinned image reads (upstream docs/reference/config.md at 0.15.0).
 
 app = "dogpark-groups"
 primary_region = "iad"
@@ -26,6 +34,7 @@ kill_timeout = 40
 
 [env]
   PUBLIC_URL = "https://groups.dogpark.space"
+  # Its DID is did:web:groups.dogpark.space (SERVICE_DID's default, from PUBLIC_URL).
   HANDLE_DOMAIN = ".groups.dogpark.space"
   DATA_DIR = "/data"
   PLC_URL = "https://plc.directory"
@@ -33,32 +42,44 @@ kill_timeout = 40
   PDS_CRAWLERS = "https://bsky.network"
   # People without an account make one on Dog Park's PDS from the console's "Create one".
   SIGNUP_PDS = "https://pds.dogpark.space"
-  # Group avatars and banners only: Dog Park's own media lives in the Tigris bucket. Caddy's
+  # Group avatars and banners only: members' media lives in the web app's bucket. Caddy's
   # request_body cap (8MB) sits above it, and run.sh gives the console the same limit.
   BLOB_UPLOAD_LIMIT = "5242880"
   RUST_LOG = "info"
   RATE_LIMITS = "on"
 
-  # Who may start a group. Default: anyone signed in, which is what "Create group" in Dog Park
-  # needs: the API starts a group as the person, with `org.atgrp.internal.createGroup`
-  # (apps/api/src/atproto/live). It also means any atproto account can start a group on this host
-  # without going through Dog Park, in the console or by calling the host.
-  # To close that: GROUP_HOST_MODE=founders in infra/.secrets.env sets INVITE_REQUIRED=true as a
-  # secret, and then only founders (people an operator adds, or who redeem an invite code in the
-  # console) can start a group, in Dog Park too. Dog Park vouching for its own people
-  # (FOUNDER_ISSUERS and an admission it signs) is not built; see infra/README.md.
-  INVITE_REQUIRED = "false"
+  # Group addresses (<label>.groups.dogpark.space) no new group may take: names people would read
+  # as Dog Park's own or the host's. A group that already has an address keeps it. Communities have
+  # their own list of reserved slugs (packages/communities); these are only the group host's.
+  RESERVED_ADDRESSES = "www,api,app,admin,help,support,official,dogpark,dog-park,groups,pds,pack,mail,status,docs,billing"
 
-  # How the host shows itself (docs/reference/config.md, "How it shows itself"). Colours from
-  # packages/shared/src/theme.ts: primaryStrong in light and dark, on the green-tinted palette.
+  # Who may start a group: a closed host. Only founders may, and dogpark.space makes each person
+  # who signs in a founder by vouching for them: it signs a ten-minute admission naming the
+  # person, which they redeem (org.atgrp.internal.redeemAdmission) before starting their first
+  # group. The host takes admissions only from these DIDs, checking each against the key the DID's
+  # document (https://dogpark.space/.well-known/did.json, `#atproto`) names. Operators
+  # (HOST_ADMINS) are always founders. Nobody else can start a group, through the site, the
+  # console or the API. infra/groups/README.md, "How the site vouches for its members".
+  # Only the platform's DID is listed: every community's app vouches through dogpark.space, the
+  # one OAuth client, so a community's own host never needs to be here.
+  INVITE_REQUIRED = "true"
+  FOUNDER_ISSUERS = "did:web:dogpark.space"
+  # PROVISIONING_CLIENTS stays unset: groups are started as the member (createGroup through their
+  # own PDS), not with provisionGroup.
+
+  # How the host shows itself (upstream docs/reference/config.md, "How it shows itself"). Colours
+  # from packages/shared/src/theme.ts: primaryStrong in light and dark, on the green-tinted palette.
   SERVICE_NAME = "Dog Park Groups"
   HOME_URL = "https://dogpark.space"
   CONTACT_EMAIL = "hello@dogpark.space"
   PRIMARY_COLOR = "#2F8F65"
   PRIMARY_COLOR_DARK = "#8FD9B3"
   PALETTE = "sage"
-  # LOGO_URL, PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL and SUPPORT_URL are left unset until those
-  # pages exist on dogpark.space: the host fetches the logo at start and links the others.
+  # The dog (scripts/brand/dog.png), as the PWA icon dogpark.space serves. The host fetches it at
+  # start (a PNG of at most 256 KiB, drawn 28 px high beside the name); if the web app is not up
+  # yet, the host starts without it. PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL and SUPPORT_URL stay
+  # unset until those pages exist on dogpark.space.
+  LOGO_URL = "https://dogpark.space/icon-192.png"
 
 [deploy]
   strategy = "rolling"
@@ -66,7 +87,7 @@ kill_timeout = 40
 
 [[mounts]]
   # host.sqlite, the blobs, and host-secrets.json (the PLC rotation key of every group).
-  source = "groups_data"
+  source = "groups_data_v2"
   destination = "/data"
   initial_size = "5gb"
   snapshot_retention = 30
@@ -75,6 +96,7 @@ kill_timeout = 40
 [http_service]
   internal_port = 8080
   force_https = true
+  # Relays, apps and members' PDSes call at any time.
   auto_stop_machines = "off"
   auto_start_machines = false
   min_machines_running = 1
@@ -105,5 +127,7 @@ kill_timeout = 40
   policy = "always"
 
 [[vm]]
+  # Measured locally (docs/deploy.md, "Sizes"): the host, its console and Caddy together idle
+  # well under 256 MB. 512 MB leaves room for a burst of uploads and the console's SSR.
   size = "shared-cpu-1x"
-  memory = "1gb"
+  memory = "512mb"

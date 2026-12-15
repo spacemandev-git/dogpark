@@ -1,6 +1,5 @@
 export * from './constants.ts';
 export * from './ids.ts';
-export * from './stdb-subject.ts';
 export * from './area.ts';
 export * from './richtext.ts';
 export * from './powers.ts';
@@ -9,3 +8,4 @@ export * from './api.ts';
 export * from './notify-settings.ts';
 export * from './media.ts';
 export * from './poll.ts';
+export * from './oauth-scope.ts';
