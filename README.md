@@ -1,7 +1,7 @@
 # Dog Park
 
 Dog Park hosts communities. Each community gets an installable web app at
-`<slug>.dogpark.space`, or at its own domain on a paid plan. It has groups, posts, polls, channels,
+`<slug>.dogpark.space`, or at its own domain, free. It has groups, posts, polls, channels,
 events with tickets, and end-to-end encrypted chat. Accounts and groups are atproto: people sign
 in with any atproto account, or make one on Dog Park's PDS (`name.pack.dogpark.space`).
 
@@ -26,9 +26,9 @@ One machine per app. Each app's README and [docs/deploy.md](docs/deploy.md) say 
 | Read | For |
 | --- | --- |
 | [docs/deploy.md](docs/deploy.md) | Fly: secrets, the changeover from the old Dog Park, deploys, backups, restore, costs |
-| [docs/custom-domains.md](docs/custom-domains.md) | How a paid community's own domain gets its certificate |
+| [docs/custom-domains.md](docs/custom-domains.md) | How a community's own domain gets its certificate |
 | [docs/self-hosting.md](docs/self-hosting.md) | One community on one server with Docker (`infra/selfhost/`) |
-| [docs/communities.md](docs/communities.md) | Communities, plans, domains, billing (Coinflow) |
+| [docs/communities.md](docs/communities.md) | Communities, limits and domains |
 | `infra/pds/`, `infra/groups/`, `infra/postgres/` | Each server's settings, upgrades, restore and failure modes |
 
 ## Running it locally

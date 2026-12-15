@@ -14,7 +14,7 @@ skips what already exists, so it is safe to run again.
 
 | Fly app | Hostnames | Image | Volume | Machine | $/month |
 | --- | --- | --- | --- | --- | --- |
-| `dogpark-web` | `dogpark.space`, `www.` (redirects), every community at `*.dogpark.space`, paid communities' own domains | `Dockerfile`, `fly.toml` | none | shared-cpu-2x, 2 GB | 13.39 |
+| `dogpark-web` | `dogpark.space`, `www.` (redirects), every community at `*.dogpark.space`, communities' own domains | `Dockerfile`, `fly.toml` | none | shared-cpu-2x, 2 GB | 13.39 |
 | `dogpark-db` | none (private: `dogpark-db.flycast`) | Fly Postgres, `infra/postgres/README.md` | 5 GB | shared-cpu-1x, 1 GB | 6.70 + 0.75 |
 | `dogpark-pds` | `pds.dogpark.space`, handles at `*.pack.dogpark.space` | PDS 0.4.600 by digest, `infra/pds/` | `pds_data_v2`, 5 GB | shared-cpu-1x, 1 GB | 6.70 + 0.75 |
 | `dogpark-groups` | `groups.dogpark.space`, groups at `*.groups.dogpark.space` | group host 0.15.0 by digest + Caddy, `infra/groups/` | `groups_data_v2`, 5 GB | shared-cpu-1x, 512 MB | 3.69 + 0.75 |
@@ -38,7 +38,7 @@ Raise a size in its `fly.toml`, then deploy that step.
 
 The details of each server are in its README: `infra/pds/README.md` (sign-up, retiring accounts,
 handles), `infra/groups/README.md` (who may start a group, the site's vouching, the one-machine
-rule), `infra/postgres/README.md`. Paid communities' own domains: `docs/custom-domains.md`. One
+rule), `infra/postgres/README.md`. Communities' own domains: `docs/custom-domains.md`. One
 community on your own server: `docs/self-hosting.md`.
 
 ## Secrets
@@ -57,7 +57,6 @@ blanks; `--add` adds new names to an existing file). Keep a copy in a password m
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web | Every push subscription must be made again. |
 | `SITE_ADMIN_DIDS` | web | Not secret. The operators' DIDs, once their accounts exist on the new PDS. |
 | `FLY_CERTS_TOKEN` | web | Optional. Without it communities' own domains stay pending (`docs/custom-domains.md`). |
-| `COINFLOW_ENV`, `_MERCHANT_ID`, `_API_KEY`, `_WEBHOOK_KEYS`, `_PLAN_MONTH`, `_PLAN_YEAR` | web | Optional. With any empty, billing is off and everything else works. |
 | `BUCKET_NAME`, `AWS_*` | web | Set on the app by the bucket step; leave empty in the file. |
 | `PDS_JWT_SECRET` | PDS | Every PDS session ends. |
 | `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` | PDS | **Never casually.** It signs every account's PLC operations. Keep a second copy apart. |
@@ -385,8 +384,8 @@ On top of that:
 - **Until cleanup:** the two old detached volumes cost +$1.50, and `dogpark-app` and
   `dogpark-stdb` cost what they do now (destroyed at cleanup).
 - **Per community's own domain:** +$0.10 after 6 more hostnames, and +$1 each for member handles.
-- **Off Fly:** the backup bucket costs ~$0 under 10 GB at B2. Turnstile, Resend (100 emails a day)
-  and Coinflow have no monthly fee (Coinflow takes its cut per payment).
+- **Off Fly:** the backup bucket costs ~$0 under 10 GB at B2. Turnstile and Resend (100 emails a day)
+  have no monthly fee.
 
 ## When something is down
 
@@ -415,8 +414,5 @@ On top of that:
 3. **Resend:** an API key with sending access for dogpark.space, into `PDS_EMAIL_SMTP_URL`
    (`infra/pds/README.md`). The domain's records are already there.
 4. **Backups:** the off-Fly bucket and its key, and the offline gpg key (above).
-5. **Coinflow**, when approved: the set-up list is in `docs/communities.md`, "Coinflow dashboard
-   setup (owner)". The webhook URL is `https://dogpark.space/webhooks/coinflow`. Coinflow's
-   source addresses are published, but no allowlist is built: signatures are checked.
-6. **Namecheap:** the DNS edits in "Before the day" and in steps 3, 4 and 5.
-7. **People:** tell the 7 old account holders and the 3 groups' managers (Before the day, 1).
+5. **Namecheap:** the DNS edits in "Before the day" and in steps 3, 4 and 5.
+6. **People:** tell the 7 old account holders and the 3 groups' managers (Before the day, 1).

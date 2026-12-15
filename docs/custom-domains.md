@@ -1,6 +1,6 @@
 # Custom domains: certificates on dogpark-web
 
-This is the contract for the code that adds a paid community's own domain (`packages/communities`,
+This is the contract for the code that adds a community's own domain (`packages/communities`,
 the `Certificates` port, and its Fly implementation under `src/lib/server/platform/`). The domain
 flow itself, verification included, is in docs/communities.md. This page covers what Fly does and
 what an admin is told.
@@ -99,7 +99,7 @@ POST /v1/apps/dogpark-web/certificates/club.example.org/check
 `dns_records` is what Fly sees in DNS **now**. It is the best thing to show an admin next to what
 the records should be.
 
-**Remove a hostname** (the domain was removed, or the plan ended past its grace period):
+**Remove a hostname** (the domain was removed, or its recheck finally failed):
 
 ```
 DELETE /v1/apps/dogpark-web/certificates/club.example.org
@@ -250,8 +250,9 @@ A wildcard validates **only over DNS** (Let's Encrypt's rule), so the admin adds
 
 For an apex domain (`example.org`), the names are `*` and `_acme-challenge`. The wildcard costs
 **$1 a month** for as long as it is on the app. It is not prorated, and Fly bills it even while
-nobody uses it. So a lapsed plan's wildcard is deleted when its grace period ends (90 days,
-docs/communities.md), at the same time as the handles stop resolving.
+nobody uses it. Any community can have its own domain, so ask for a wildcard only when an admin
+turns member handles on, and delete it when they turn them off, remove the domain, or the domain's
+recheck finally fails (docs/communities.md).
 
 A wildcard covers one level only: `alice.club.example.org`, not `a.b.club.example.org`, and not
 `club.example.org` itself, which keeps its own certificate.

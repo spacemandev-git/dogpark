@@ -18,9 +18,9 @@
  * LEXICON_ACCOUNT_PASSWORD, VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY, SITE_DID_PRIVATE_JWK.
  * Left for the owner: PDS_EMAIL_SMTP_URL (Resend), FLY_ORG, POSTGRES_SUPERUSER_PASSWORD (saved by
  * the deploy's postgres step), GROUP_HOST_ADMINS, the Turnstile keys (required: without them
- * nobody can sign up), the Coinflow values (optional: billing stays off), FLY_CERTS_TOKEN
- * (optional: custom domains get no certificates without it), the off-Fly backup bucket, and the
- * media bucket's credentials if they ever have to be pasted by hand. SERVICE_ACCOUNT_DID and
+ * nobody can sign up), FLY_CERTS_TOKEN (optional: custom domains get no certificates
+ * without it), the off-Fly backup bucket, and the media bucket's credentials if they ever have to
+ * be pasted by hand. SERVICE_ACCOUNT_DID and
  * LEXICON_ACCOUNT_DID are filled in by the deploy's accounts step. The group host has no secrets
  * here: it makes its own keys (host-secrets.json) on its volume the first time it starts
  * (infra/groups/README.md).
@@ -142,23 +142,8 @@ async function sections(): Promise<Array<{ title: string; entries: Entry[] }>> {
 					name: 'FLY_CERTS_TOKEN',
 					value: '',
 					comment:
-						"Optional, fill in: `fly tokens create deploy -a dogpark-web --name custom-domains --expiry 8760h`. The app adds paid communities' own domains as certificates on itself (docs/custom-domains.md). Empty: custom domains stay pending."
+						"Optional, fill in: `fly tokens create deploy -a dogpark-web --name custom-domains --expiry 8760h`. The app adds communities' own domains as certificates on itself (docs/custom-domains.md). Empty: custom domains stay pending."
 				}
-			]
-		},
-		{
-			title: 'dogpark-web, billing through Coinflow (fly secrets on the web app; all optional)',
-			entries: [
-				{
-					name: 'COINFLOW_ENV',
-					value: '',
-					comment: 'sandbox or prod. With any of these six empty, billing is off and everything else works (docs/communities.md has the Coinflow set-up list).'
-				},
-				{ name: 'COINFLOW_MERCHANT_ID', value: '', comment: 'Optional: the merchant id from the Coinflow dashboard.' },
-				{ name: 'COINFLOW_API_KEY', value: '', comment: 'Optional: the API key from the Coinflow dashboard.' },
-				{ name: 'COINFLOW_WEBHOOK_KEYS', value: '', comment: 'Optional: webhook validation keys, comma separated (more than one while rotating).' },
-				{ name: 'COINFLOW_PLAN_MONTH', value: '', comment: 'Optional: the Coinflow subscription plan for Plus, monthly.' },
-				{ name: 'COINFLOW_PLAN_YEAR', value: '', comment: 'Optional: the Coinflow subscription plan for Plus, yearly.' }
 			]
 		},
 		{

@@ -1,6 +1,6 @@
 # dogpark-web: this app (SvelteKit + adapter-bun). It answers for the platform site at
 # dogpark.space (www.dogpark.space is sent there), for every community at <slug>.dogpark.space
-# through one wildcard certificate, and for paid communities' own domains, each with a certificate
+# through one wildcard certificate, and for communities' own domains, each with a certificate
 # the app adds itself (docs/custom-domains.md). Which of these a request is for is decided from its
 # Host header, once, in hooks.server.ts (CLAUDE.md, "Which community a request is for").
 # Deploy from the repository root (docs/deploy.md; `bun scripts/deploy.ts web` prints the commands):
@@ -18,8 +18,6 @@
 #   TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY   the Cloudflare Turnstile widget on that form; the
 #                      deploy stops without both, because nobody could sign up
 #   SITE_ADMIN_DIDS    the operators' DIDs (site admins), once their new accounts exist
-#   COINFLOW_ENV, COINFLOW_MERCHANT_ID, COINFLOW_API_KEY, COINFLOW_WEBHOOK_KEYS,
-#   COINFLOW_PLAN_MONTH, COINFLOW_PLAN_YEAR    billing for Plus; with any unset, billing is off
 #   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY   Web Push keys; leaving both unset turns push off
 #   BUCKET_NAME, AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
 #                      the media bucket (private); `fly storage create -a dogpark-web` sets them

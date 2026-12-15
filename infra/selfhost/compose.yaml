@@ -76,8 +76,8 @@ services:
       HOST: 0.0.0.0
       DATABASE_URL: postgres://dogpark:${POSTGRES_PASSWORD}@postgres:5432/dogpark
       PUBLIC_URL: https://${DOMAIN}
-      # One community, no limits, nothing for sale (packages/communities/src/plans.ts).
-      DEFAULT_PLAN: selfhost
+      # No limits (packages/communities/src/limits.ts).
+      SELF_HOSTED: "1"
       # No ORIGIN: the app serves several hosts (fly.toml says why). Caddy says the scheme and the
       # visitor's address.
       PROTOCOL_HEADER: x-forwarded-proto

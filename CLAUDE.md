@@ -1,12 +1,12 @@
 # Dog Park
 
-Dog Park hosts communities. A community gets an installable web app at `<slug>.dogpark.space`, or on
-its own domain on a paid plan, with groups, posts, polls, channels, events with tickets, and
+Dog Park hosts communities, free. A community gets an installable web app at `<slug>.dogpark.space`,
+or on its own domain, with groups, posts, polls, channels, events with tickets, and
 end-to-end encrypted chat. People can add groups from other communities to the app they already use.
 The same software runs a single community on its own server.
 
-`dogpark.space` itself is the platform's site: what Dog Park is, pricing, starting a community,
-accounts and billing. The first community is **Bonfire** (`bonfire.dogpark.space`).
+`dogpark.space` itself is the platform's site: what Dog Park is, starting and running a
+community, and accounts. The first community is **Bonfire** (`bonfire.dogpark.space`).
 
 This file is the working agreement for anyone, human or agent, changing this repository. The README
 is for setting it up and running it.
@@ -15,7 +15,7 @@ is for setting it up and running it.
 
 | Decision | Choice |
 | --- | --- |
-| What it is | A hosted platform with a free plan on `*.dogpark.space` and paid plans with custom domains and higher limits. The software can also be self-hosted. |
+| What it is | A hosted platform, **free for every community with every feature**: own domain, member handles, unlimited members and groups. No plans, no billing, no payment code (decided 2026-12-15; what had been built is in git at `845e9ef`). The software can also be self-hosted. |
 | Clients | **The web app only, a PWA.** The phone apps were deleted in December 2026. No NativeScript, FCM, APNs, bearer sign-in or app links. |
 | Code base | The social code from `../oniondao-webapp` (which began as Dog Park's). Same root layout, so fixes can be carried between the two. |
 | Runtime and UI | Bun 1.4+, SvelteKit 3, Svelte 5 runes, TypeScript strict |
@@ -24,7 +24,6 @@ is for setting it up and running it.
 | Record names | `space.dogpark.*`, permanent, and neutral: every deployment of this software writes them. |
 | Chats | End-to-end encrypted. The server stores ciphertext and wrapped keys only. Group channels are not encrypted, so they can be moderated. |
 | Design | Flat, modern, pastel. No drop shadows, no gradients. The logo is the dog in `scripts/brand/dog.png`. |
-| Payments | **Coinflow** (coinflow.cash) subscriptions for Plus. Not Stripe. Payment code sits behind `Billing` in `packages/communities`. |
 | Bot check at sign-up | **Cloudflare Turnstile**, on our own sign-up form. Not hCaptcha. |
 | Hosting | Fly.io. Deploys are run by the owner, or by an agent only when the owner asked for exactly that. |
 
@@ -34,13 +33,13 @@ is for setting it up and running it.
 | --- | --- |
 | `dogpark.space` | The platform's site, the one OAuth client and its callback, the site's DID document |
 | `<slug>.dogpark.space` | A community's app. Also serves the community's DID at `/.well-known/atproto-did` |
-| A paid community's own domain | The same app |
+| A community's own domain | The same app |
 | `pds.dogpark.space`, `*.pack.dogpark.space` | The account server. New accounts are `name.pack.dogpark.space` |
 | `groups.dogpark.space`, `*.groups.dogpark.space` | The group host |
 
 Member handles have a level of their own (`.pack.`) so that a person's name and a community's
 address can never be the same host. One shared handle domain also means a new community needs no
-change to, or restart of, the PDS. A paid community with its own domain can give members
+change to, or restart of, the PDS. A community with its own domain can give members
 `name.their.domain`: the account is made under `.pack.` and the handle is changed after, which the
 PDS allows for any name that resolves to the account.
 
@@ -52,7 +51,7 @@ roles are the community's roles (`manageGroup` in the home group = runs the comm
 policy is the community's, and its board is the community's front page. There is no second
 membership system, and a community can move to another host the way a group can.
 
-Around the home group, the app's database keeps what is not atproto's: slug, hosts, look, plan,
+Around the home group, the app's database keeps what is not atproto's: slug, hosts, look,
 usage, and which other groups belong to the community (`packages/communities`).
 
 - A group belongs to at most one community. Membership of a community does not make someone a
@@ -110,14 +109,14 @@ install), the form asks for an invite code instead; sign-up is never open with n
 ## Layout
 
 ```
-migrations/             Numbered SQL: 0001-0099 accounts and sign-in, 0100-0199 social, 0200-0299 communities and billing
+migrations/             Numbered SQL: 0001-0099 accounts and sign-in, 0100-0199 social, 0200-0299 communities
 packages/
   shared/                 Types, limits, the API contract, the OAuth scope, theme tokens
   crypto/                 Chat encryption
   index/                  The two contracts (ServiceIndex, RealtimeClient) and the browser's live transport
   client/                 Client logic with no UI
   api/                    The HTTP API (Hono), the atproto gateway, media, push, the reconciler
-  communities/            Communities, hosts, plans, usage and limits
+  communities/            Communities, hosts, domains, usage and limits
 infra/                  pds/, groups/, postgres/: the other Fly apps. Dockerfile and fly.toml at the root are this app's
 lexicons/space/dogpark/ The record types
 scripts/                migrate, dev-db, deploy, secrets, lexicons, browser checks; atproto-dev/ is a local network
@@ -155,21 +154,24 @@ Dependency direction: `shared` <- `crypto`, `index` <- `client`; `shared`, `inde
 - **One machine.** The index's memory, the hub, push, the reconciler and the OAuth refresh lock all
   assume one process.
 
-## Plans and limits
+## Limits
 
-Plans are data, in `packages/communities/src/plans.ts`, and nowhere else. Code asks
-`Communities.limits`, never "is this community on the paid plan".
+Every community has the same limits, in `packages/communities/src/limits.ts` and nowhere else.
+Members and groups have none. Media storage and upload size do, because they cost the operator
+money, and a site admin can change any limit for one community. Code asks `Communities.limits`.
 
 - A limit stops something **new**. It never hides, deletes or locks what people already have, and
-  leaving (export, moving a group) is never a paid feature.
-- Going over through a downgrade or a lapsed card keeps everything readable.
+  leaving (export, moving a group) is never limited.
+- A person can make three communities, and a site admin can allow more: an address is never reused,
+  so this is what stops squatting.
+- A self-hosted install (`SELF_HOSTED=1`) has no limits.
 
 ## Rules for code here
 
 - SQL is Postgres.js tagged templates. Never concatenate a value into SQL.
 - A new migration is a new numbered file in its area. Until Dog Park's new database first exists in
   production, the files may still be edited; after that, never.
-- Validate at the boundary: anything from a client, a PDS, the group host, Coinflow, Turnstile or a `Host` header.
+- Validate at the boundary: anything from a client, a PDS, the group host, Turnstile or a `Host` header.
 - Never log tokens, cookies, emails, keys, passphrases, message text or anyone's location.
 - Never commit a secret. `.env` and `infra/.secrets.env` are git-ignored.
 - Svelte 5 runes only. Run the Svelte MCP autofixer on new components. SvelteKit 3 differs from 2:
@@ -198,5 +200,4 @@ bun run typecheck:packages   # tsc in each package
 bun run --bun build          # production build
 ```
 
-Never deploy, create Fly resources, change DNS, or take a payment for real unless the owner asked for
-exactly that.
+Never deploy, create Fly resources or change DNS unless the owner asked for exactly that.

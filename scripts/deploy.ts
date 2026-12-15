@@ -133,7 +133,6 @@ const PDS_TUNNEL_PORT = 13000;
 const BUCKET_SECRETS = ['BUCKET_NAME', 'AWS_ENDPOINT_URL_S3', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'];
 const VAPID_SECRETS = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'];
 const TURNSTILE_SECRETS = ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'];
-const COINFLOW_SECRETS = ['COINFLOW_ENV', 'COINFLOW_MERCHANT_ID', 'COINFLOW_API_KEY', 'COINFLOW_WEBHOOK_KEYS', 'COINFLOW_PLAN_MONTH', 'COINFLOW_PLAN_YEAR'];
 
 const SECRETS: Record<Step, { required: string[]; optional: string[] }> = {
 	postgres: { required: ['FLY_ORG'], optional: [] },
@@ -146,7 +145,6 @@ const SECRETS: Record<Step, { required: string[]; optional: string[] }> = {
 			'SITE_DID_PRIVATE_JWK',
 			'SITE_ADMIN_DIDS',
 			'FLY_CERTS_TOKEN',
-			...COINFLOW_SECRETS,
 			...VAPID_SECRETS,
 			...BUCKET_SECRETS
 		]
@@ -411,8 +409,6 @@ function checkSecrets(step: Step, values: Map<string, string>): string[] {
 		if (VAPID_SECRETS.filter((n) => values.get(n)).length === 1) problems.push('give both VAPID keys or neither');
 		const bucket = BUCKET_SECRETS.filter((n) => values.get(n));
 		if (bucket.length && bucket.length !== BUCKET_SECRETS.length) problems.push(`give all four of ${BUCKET_SECRETS.join(', ')} or none (fly storage create sets them on the app)`);
-		const env = values.get('COINFLOW_ENV');
-		if (env && env !== 'sandbox' && env !== 'prod') problems.push('COINFLOW_ENV must be sandbox or prod');
 		const admins = (values.get('SITE_ADMIN_DIDS') ?? '').split(',').map((d) => d.trim()).filter(Boolean);
 		if (admins.some((d) => !/^did:(plc|web):[a-z0-9._%:-]+$/i.test(d))) problems.push('SITE_ADMIN_DIDS is not a comma-separated list of DIDs');
 	}
@@ -573,8 +569,6 @@ async function preflight(steps: Step[], values: Map<string, string>): Promise<Fl
 		if (missing.length) note(`names not in the file at all (bun scripts/secrets.ts --add puts them there): ${missing.join(', ')}`);
 		if (steps.includes('web')) {
 			if (!values.get('SITE_DID_PRIVATE_JWK')) note('SITE_DID_PRIVATE_JWK is empty: the site cannot vouch for members, so only the group host operators can start groups.');
-			const coinflow = COINFLOW_SECRETS.filter((n) => values.get(n));
-			if (coinflow.length < COINFLOW_SECRETS.length) note(`Coinflow: ${coinflow.length} of ${COINFLOW_SECRETS.length} values set, so billing is off (everything else works).`);
 			if (!values.get('FLY_CERTS_TOKEN')) note("FLY_CERTS_TOKEN is empty: communities' own domains stay pending (docs/custom-domains.md).");
 		}
 	}
