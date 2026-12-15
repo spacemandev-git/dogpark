@@ -3,7 +3,7 @@
  * for our PDS. The browser then makes the account at the PDS itself, so the password never comes
  * here; a body that carries one is refused outright rather than ignored.
  *
- * Order matters: the body and the name are checked, and the name looked up, before the Turnstile
+ * Order matters: the body, the agreement to the terms and the name are checked, and the name looked up, before the Turnstile
  * token is spent, and the token before a code is minted. Nothing here touches SvelteKit.
  */
 
@@ -20,6 +20,7 @@ export function validName(name: string): boolean {
 export type CodeRefusal =
 	| 'bad-request'
 	| 'password'
+	| 'terms'
 	| 'invalid-name'
 	| 'name-taken'
 	| 'too-many'
@@ -32,13 +33,15 @@ export interface CodeDeps {
 	handleDomain: string;
 	turnstileSecret: string;
 	platformHost: string;
+	/** The terms the person must have agreed to, or null where there are none. */
+	terms: string | null;
 	pdsAdmin: Pick<PdsAdmin, 'createInviteCode'>;
 	limiter: RateLimiter;
 	fetch?: typeof fetch;
 }
 
-/** Reads the body: a JSON object of exactly `name` and `token`, both strings. */
-export function parseCodeRequest(text: string): { name: string; token: string } | { refused: 'bad-request' | 'password' } {
+/** Reads the body: a JSON object of `name`, `token` and, where there are terms, `terms`: strings, and nothing else. */
+export function parseCodeRequest(text: string): { name: string; token: string; terms: string | null } | { refused: 'bad-request' | 'password' } {
 	if (text.length > 4096) return { refused: 'bad-request' };
 	let body: unknown;
 	try {
@@ -49,11 +52,11 @@ export function parseCodeRequest(text: string): { name: string; token: string } 
 	if (!body || typeof body !== 'object' || Array.isArray(body)) return { refused: 'bad-request' };
 	const keys = Object.keys(body);
 	if (keys.some((k) => /pass/i.test(k))) return { refused: 'password' };
-	const { name, token } = body as Record<string, unknown>;
-	if (keys.some((k) => k !== 'name' && k !== 'token') || typeof name !== 'string' || typeof token !== 'string') {
+	const { name, token, terms = null } = body as Record<string, unknown>;
+	if (keys.some((k) => k !== 'name' && k !== 'token' && k !== 'terms') || typeof name !== 'string' || typeof token !== 'string' || (terms !== null && typeof terms !== 'string')) {
 		return { refused: 'bad-request' };
 	}
-	return { name: name.trim().toLowerCase(), token };
+	return { name: name.trim().toLowerCase(), token, terms };
 }
 
 /** Whether the handle already points at an account on our PDS. Unreachable is thrown. */
@@ -75,6 +78,7 @@ export async function mintSignupCode(
 	const parsed = parseCodeRequest(bodyText);
 	if ('refused' in parsed) return { ok: false, reason: parsed.refused };
 	if (!deps.limiter.take(remoteIp ?? 'unknown')) return { ok: false, reason: 'too-many' };
+	if (deps.terms !== null && parsed.terms !== deps.terms) return { ok: false, reason: 'terms' };
 	if (!validName(parsed.name)) return { ok: false, reason: 'invalid-name' };
 	const handle = `${parsed.name}${deps.handleDomain}`;
 

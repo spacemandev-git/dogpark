@@ -2,7 +2,8 @@
  * Where the PDS sends the browser back, on the platform only. Checks the sign-in belongs to this
  * browser, exchanges the code, reads the account's email from its PDS, and runs `completeSignIn`.
  * Then the platform session, and either back to where the person was going or, when a community
- * sent them, on to that community's host with a hand-off code.
+ * sent them, on to that community's host with a hand-off code. Someone who has not accepted the
+ * terms is asked in between.
  *
  * With the social space on, it also records what the sign-in was granted for it, so the person's
  * social access is read afresh.
@@ -21,6 +22,7 @@ import { safeReturnTo } from '#lib/server/guards.ts';
 import { finishSignIn, forgetSession, SignInError } from '#lib/server/atproto/flow.ts';
 import { getOAuth } from '#lib/server/atproto/index.ts';
 import { handOff, handoffTarget, startSession } from '#lib/server/signing-in.ts';
+import { acceptPath, acceptTerms, isCurrentTerms, needsTerms } from '#lib/server/terms.ts';
 import { countSignUp } from '#lib/server/platform/signups.ts';
 import { recordSocialGrant } from '#lib/server/social/identity/access.ts';
 import type { PageServerLoad } from './$types';
@@ -41,8 +43,9 @@ export const load: PageServerLoad = async (event) => {
 
 	const returnTo = safeReturnTo(finished.appState.returnTo);
 	const result = await completeSignIn(sql, finished.identity, signInPolicy);
+	const account = result.account;
 	try {
-		await startSession(event, result.account);
+		await startSession(event, account);
 	} catch (err) {
 		if (!(err instanceof SuspendedError)) throw err;
 		// No use keeping tokens for someone who cannot sign in.
@@ -58,16 +61,22 @@ export const load: PageServerLoad = async (event) => {
 		console.warn('[auth] could not record what a sign-in granted:', err instanceof Error ? err.message : String(err));
 	}
 
+	// Agreed to on /signup, minutes ago: not asked twice, unless the terms changed since.
+	const agreed = finished.appState.terms;
+	if (isCurrentTerms(agreed)) {
+		await acceptTerms(sql, account.id, agreed);
+		account.termsVersion = agreed;
+	}
+
 	const asked = finished.appState.handoff;
 	// Checked again: the community may have gone, or changed hosts, while the person signed in.
 	const target = asked ? handoffTarget(asked.host, asked.binding) : null;
 	if (target && result.created) countSignUp(target.host);
-	if (target) redirect(303, await handOff(result.account.id, target, returnTo), { external: true });
+	if (target) redirect(303, await handOff(account, target, returnTo), { external: true });
 	if (asked) redirect(303, '/login?error=unknown-community');
 
-	if (finished.appState.intent === 'new' && !finished.facts.emailConfirmed) {
-		// A brand-new account on our PDS starts with an unconfirmed email. Offer to confirm it now.
-		redirect(303, `/auth/verify-email?returnTo=${encodeURIComponent(returnTo)}`);
-	}
-	redirect(303, returnTo);
+	// A brand-new account on our PDS starts with an unconfirmed email. Offer to confirm it now.
+	const confirm = finished.appState.intent === 'new' && !finished.facts.emailConfirmed;
+	const next = confirm ? `/auth/verify-email?returnTo=${encodeURIComponent(returnTo)}` : returnTo;
+	redirect(303, needsTerms(account) ? acceptPath({ returnTo: next }) : next);
 };

@@ -1,7 +1,7 @@
 /**
  * Who may see a page. Call one of these at the top of a `load`, an action or an endpoint:
  *
- *   const user = requireUser(event);       // signed in, or off to /login and back
+ *   const user = requireUser(event);       // signed in, or off to /login (or /terms/accept) and back
  *   const admin = requireSiteAdmin(event); // a site admin on the platform, or a 404
  *   requirePlatform(event);                // the platform's host, or a 404
  *
@@ -12,13 +12,26 @@
 
 import { error, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { SessionUser } from './core/types.ts';
+import { acceptPath, needsTerms } from './terms.ts';
+
+export { safeReturnTo } from './core/return-to.ts';
 
 type Event = Pick<RequestEvent, 'locals' | 'url'>;
 
 export function requireUser(event: Event): SessionUser {
 	const user = event.locals.user;
-	if (!user) redirect(303, `/login?returnTo=${encodeURIComponent(event.url.pathname + event.url.search)}`);
+	const here = event.url.pathname + event.url.search;
+	if (!user) redirect(303, `/login?returnTo=${encodeURIComponent(here)}`);
+	// On a community's host the hand-off has already asked.
+	if (event.locals.site.kind === 'platform' && needsTerms(user) && !withoutTerms(event.url.pathname)) {
+		redirect(303, acceptPath({ returnTo: here }));
+	}
 	return user;
+}
+
+/** Open to someone who has not accepted the terms: the question itself, and deleting their data or signing out. */
+function withoutTerms(path: string): boolean {
+	return path === '/terms/accept' || path === '/account' || path.startsWith('/account/');
 }
 
 export function requirePlatform(event: Pick<RequestEvent, 'locals'>): void {
@@ -30,21 +43,4 @@ export function requireSiteAdmin(event: Event): SessionUser {
 	const user = event.locals.user;
 	if (!user?.isSiteAdmin) error(404, 'Not found');
 	return user;
-}
-
-/**
- * A path on this host to send someone back to, from a `returnTo` they handed us. Anything that
- * could leave the host (`//evil.example`, `https://…`, a backslash trick) gives `fallback`.
- */
-export function safeReturnTo(value: string | null | undefined, fallback = '/'): string {
-	if (!value || value.length > 2000 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
-		return fallback;
-	}
-	try {
-		const url = new URL(value, 'http://site.invalid');
-		if (url.origin !== 'http://site.invalid') return fallback;
-		return url.pathname + url.search;
-	} catch {
-		return fallback;
-	}
 }

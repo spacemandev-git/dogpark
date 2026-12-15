@@ -9,6 +9,7 @@ import { CommunityError } from '@dogpark/communities';
 import { ACCENTS, slugMessage, suggestSlug } from '#lib/platform/start.ts';
 import { platformHost, selfHosted } from '#lib/server/config.ts';
 import { requirePlatform, requireUser } from '#lib/server/guards.ts';
+import { askWhom } from '#lib/server/operator.ts';
 import { communities } from '#lib/server/site.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -56,7 +57,7 @@ export const actions: Actions = {
 			if (!(err instanceof CommunityError)) throw err;
 			if (err.code === 'slug-taken') errors.slug = slugMessage(values.slug, { ok: false, reason: 'taken' })!;
 			else if (err.code === 'slug-invalid') errors.slug = slugMessage(values.slug, { ok: false, reason: 'invalid' })!;
-			else if (err.code === 'limit') errors.form = 'You have started as many communities as one person can. To start another, ask Dog Park.';
+			else if (err.code === 'limit') errors.form = `You have started as many communities as one person can. To start another, ${askWhom}.`;
 			else if (err.code === 'invalid' && /name/i.test(err.message)) errors.name = 'Give it a name of up to 60 characters.';
 			else if (err.code === 'invalid' && /description/i.test(err.message)) errors.description = 'Keep the description to 300 characters.';
 			else if (err.code === 'invalid' && /accent/i.test(err.message)) errors.accent = 'Pick a color.';

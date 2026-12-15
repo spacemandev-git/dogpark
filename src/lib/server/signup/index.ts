@@ -9,6 +9,7 @@
 
 import { PDS_ADMIN_PASSWORD, PDS_HANDLE_DOMAIN, PDS_URL, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY } from '$app/env/private';
 import { platformHost } from '../config.ts';
+import { operator } from '../operator.ts';
 import { pdsAdmin } from '../pds.ts';
 import { createRateLimiter, mintSignupCode } from './code.ts';
 
@@ -36,7 +37,7 @@ const limiter = createRateLimiter({ max: 10, windowMs: 10 * 60_000 });
 
 export function mintCode(bodyText: string, remoteIp: string | null) {
 	return mintSignupCode(
-		{ pdsUrl: PDS_URL, handleDomain: PDS_HANDLE_DOMAIN, turnstileSecret: TURNSTILE_SECRET_KEY, platformHost, pdsAdmin, limiter },
+		{ pdsUrl: PDS_URL, handleDomain: PDS_HANDLE_DOMAIN, turnstileSecret: TURNSTILE_SECRET_KEY, platformHost, terms: operator?.terms ?? null, pdsAdmin, limiter },
 		bodyText,
 		remoteIp
 	);

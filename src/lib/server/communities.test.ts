@@ -8,7 +8,7 @@ import { cookieName, cookieOptions } from './core/cookie-rules.ts';
 import type { Community, Site } from '@dogpark/communities';
 import { resolveSite } from './communities.ts';
 import { extendCsp } from './csp.ts';
-import { safeReturnTo } from './guards.ts';
+import { safeReturnTo } from './core/return-to.ts';
 
 /** What `packages/communities` answers for a host that is already lowercase and without a port. */
 const sites: Record<string, Site> = {

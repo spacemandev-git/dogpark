@@ -34,7 +34,7 @@ ones that are decisions:
 | `HOST_ADMINS` | secret, from `GROUP_HOST_ADMINS` | The operators' DIDs. They may read the host's logs and usage, make invite codes and name founders, and are always founders themselves. |
 | `RESERVED_ADDRESSES` | `www,api,app,admin,help,support,official,dogpark,dog-park,groups,pds,pack,mail,status,docs,billing` | Group addresses nobody may take (new in 0.15.0). Add to it before the names are wanted; it does not take back a name already used. |
 | `SIGNUP_PDS` | `https://pds.dogpark.space` | Where the console sends someone with no atproto account. |
-| `SERVICE_NAME`, `HOME_URL`, `CONTACT_EMAIL`, `PRIMARY_COLOR`, `PRIMARY_COLOR_DARK`, `PALETTE`, `LOGO_URL` | Dog Park Groups, dogpark.space, hello@dogpark.space, `#2F8F65`, `#8FD9B3`, `sage`, the dog icon | The console's look. The host fetches the logo at start; if dogpark.space is not up yet it starts without it, so deploy the host again once the web app answers. |
+| `SERVICE_NAME`, `HOME_URL`, `CONTACT_EMAIL`, `PRIVACY_POLICY_URL`, `TERMS_OF_SERVICE_URL`, `PRIMARY_COLOR`, `PRIMARY_COLOR_DARK`, `PALETTE`, `LOGO_URL` | Dog Park Groups, dogpark.space, support@oniondao.dev, dogpark.space/privacy, dogpark.space/terms, `#2F8F65`, `#8FD9B3`, `sage`, the dog icon | The console's look. The host fetches the logo at start; if dogpark.space is not up yet it starts without it, so deploy the host again once the web app answers. |
 | `BLOB_UPLOAD_LIMIT` | 5 MB | A group's avatar and banner. Members' media goes to the site's bucket, not here. |
 | `PROVISIONING_CLIENTS` | unset | `provisionGroup` would let the site start a group for someone, but the person must still be a founder; vouching covers it. |
 

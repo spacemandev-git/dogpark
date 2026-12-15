@@ -3,13 +3,12 @@
   `main` come from the root layout.
 -->
 <script lang="ts">
-	import { page } from '$app/state';
 	import Footer from '#lib/platform/Footer.svelte';
 	import type { LayoutProps } from './$types';
 
-	let { children }: LayoutProps = $props();
+	let { data, children }: LayoutProps = $props();
 </script>
 
 {@render children()}
 
-<Footer signedIn={Boolean(page.data.user)} />
+<Footer signedIn={Boolean(data.user)} operator={data.operator} />

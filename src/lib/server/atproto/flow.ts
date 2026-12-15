@@ -73,6 +73,8 @@ export interface StartInput {
 	social?: boolean;
 	/** The community host to hand the person to afterwards, and its browser binding hash. */
 	handoff?: AppState['handoff'];
+	/** The terms agreed to on /signup. */
+	terms?: string;
 }
 
 /** The URL to send the browser to: the PDS's sign-in page. Accounts are made at /signup, never with `prompt=create`. */
@@ -84,6 +86,7 @@ export async function startSignIn(oauth: AppOAuth, input: StartInput): Promise<U
 			returnTo: input.returnTo,
 			intent: input.intent,
 			...(input.handoff ? { handoff: input.handoff } : {}),
+			...(input.terms ? { terms: input.terms } : {}),
 			// Left out entirely with the social space off, so the state is what it always was.
 			...(rung.social === 'off' ? {} : { social: rung.social })
 		});

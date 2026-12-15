@@ -32,6 +32,7 @@ function deps(siteverify: Record<string, unknown>, extra: Partial<CodeDeps> = {}
 		handleDomain: '.pack.dogpark.space',
 		turnstileSecret: REAL_SECRET,
 		platformHost: 'dogpark.space',
+		terms: null,
 		pdsAdmin: { createInviteCode: async (n) => (minted.push(n), 'pds-code-1') },
 		limiter: createRateLimiter({ max: 100, windowMs: 60_000 }),
 		fetch: fake,
@@ -65,6 +66,15 @@ describe('a sign-up code', () => {
 		const { d, minted } = deps(answer);
 		expect(await mintSignupCode(d, body({ name: 'rex', token: 'tok' }), null)).toEqual({ ok: false, reason });
 		expect(minted).toEqual([]);
+	});
+
+	test('needs the terms now in force, before the token is spent', async () => {
+		const { d, minted } = deps(GOOD, { terms: '2026-12-15' });
+		for (const terms of [undefined, '2025-01-01']) {
+			expect(await mintSignupCode(d, body({ name: 'rex', token: 'tok', terms }), null)).toEqual({ ok: false, reason: 'terms' });
+		}
+		expect(minted).toEqual([]);
+		expect((await mintSignupCode(d, body({ name: 'rex', token: 'tok', terms: '2026-12-15' }), null)).ok).toBe(true);
 	});
 
 	test("Cloudflare's always-pass test secret is accepted with the answer it gives", async () => {

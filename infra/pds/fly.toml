@@ -58,7 +58,7 @@ kill_timeout = 30
 
   # Email confirmation and password reset. The SMTP URL is a secret (README.md, "Email").
   PDS_EMAIL_FROM_ADDRESS = "noreply@dogpark.space"
-  PDS_CONTACT_EMAIL_ADDRESS = "hello@dogpark.space"
+  PDS_CONTACT_EMAIL_ADDRESS = "support@oniondao.dev"
 
   # The one OAuth client (CLAUDE.md, "Signing in"), shown as first-party on the consent screen.
   # Communities and custom domains sign in through it, so nothing else is ever listed here.
@@ -69,14 +69,16 @@ kill_timeout = 30
   # take primaryStrong, danger, warning, success and focus from its light palette.
   PDS_SERVICE_NAME = "Dog Park"
   PDS_HOME_URL = "https://dogpark.space"
-  PDS_LOGO_URL = "https://dogpark.space/icon-512.png"
+  PDS_LOGO_URL = "https://dogpark.space/icons/512.png"
   PDS_PRIMARY_COLOR = "#2F8F65"
   PDS_ERROR_COLOR = "#C8455C"
   PDS_WARNING_COLOR = "#A8770B"
   PDS_SUCCESS_COLOR = "#2F8F65"
   PDS_INFO_COLOR = "#8E6FD1"
-  # PDS_PRIVACY_POLICY_URL, PDS_TERMS_OF_SERVICE_URL and PDS_SUPPORT_URL stay unset until those
-  # pages exist on dogpark.space (https only). Open sign-up should not wait long for them.
+  PDS_PRIVACY_POLICY_URL = "https://dogpark.space/privacy"
+  PDS_TERMS_OF_SERVICE_URL = "https://dogpark.space/terms"
+  # PDS_SUPPORT_URL stays unset: it takes a web page only, and support is an email address
+  # (PDS_CONTACT_EMAIL_ADDRESS above).
 
   # Already the image's default; kept explicit because the migration runs at boot.
   PDS_SPACES_MIGRATION_JITTER_WINDOW_MS = "0"

@@ -93,7 +93,7 @@ kill_timeout = 30
   FFMPEG_PATH = "/usr/bin/ffmpeg"
   FFPROBE_PATH = "/usr/bin/ffprobe"
   HEIF_DEC_PATH = "/usr/bin/heif-dec"
-  VAPID_SUBJECT = "mailto:hello@dogpark.space"
+  VAPID_SUBJECT = "mailto:support@oniondao.dev"
 
   # Custom domains (docs/custom-domains.md): the app adds certificates to itself through Fly's
   # Machines API with FLY_CERTS_TOKEN; FLY_APP_NAME is set by Fly on every machine. What an admin

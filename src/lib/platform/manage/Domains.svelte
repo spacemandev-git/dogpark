@@ -5,6 +5,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import type { CertificateState, DnsRecord } from '@dogpark/communities';
+	import Ask from '../Ask.svelte';
 	import DnsRecords from './DnsRecords.svelte';
 
 	interface DomainView {
@@ -168,7 +169,7 @@
 	{#if !enabled && domains.length === 0}
 		<p class="muted">Custom domains are not available on this server.</p>
 	{:else if allowed === 0}
-		<p class="muted">This community cannot add a domain of its own. Ask Dog Park if it should.</p>
+		<p class="muted">This community cannot add a domain of its own. If it should, <Ask />.</p>
 	{:else if canAdd}
 		{#if domains.length === 0}
 			<p>

@@ -1,6 +1,6 @@
 <!--
   The bar at the top of every page on the platform's host (the root layout renders it there only).
-  Dog Park, the site's pages, then Sign in, or Account (and Admin for a site admin). Below 760px the
+  Dog Park by Onion DAO, the site's pages, then Sign in, or Account (and Admin for a site admin). Below 760px the
   page links fold into a menu built on <details>, so it opens before any script has run.
 -->
 <script lang="ts">
@@ -46,7 +46,7 @@
 <nav class="nav" aria-label={siteName}>
 	<a class="brand" href="/">
 		<img src="/icons/192.png" width="32" height="32" alt="" />
-		<span class="name">{siteName}</span>
+		<span class="name">{siteName}{#if page.data.operator}<small>by {page.data.operator.name}</small>{/if}</span>
 	</a>
 
 	<div class="wide">
@@ -110,6 +110,15 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		line-height: 1.15;
+	}
+
+	.name small {
+		display: block;
+		color: var(--ink-soft);
+		font-size: 0.72rem;
+		font-weight: 600;
+		letter-spacing: 0;
 	}
 
 	.wide {

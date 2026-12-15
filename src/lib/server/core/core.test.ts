@@ -10,6 +10,7 @@ import { hashBinding, bindingToken } from '../atproto/binding.ts';
 import { issueHandoff, redeemHandoff } from './handoff.ts';
 import { createSession, getSessionUser, SuspendedError } from './sessions.ts';
 import { completeSignIn } from './signin.ts';
+import { acceptTerms } from './terms.ts';
 import type { SignInIdentity, SignInPolicy } from './types.ts';
 
 let t: TestDb;
@@ -88,6 +89,20 @@ test('a hand-off code works once, for a minute, at its host, in the browser that
 	const custom = await issue('bonfire.example.org');
 	expect((await redeemHandoff(t.sql, { code: custom, host: 'bonfire.example.org', bindingToken: browser })).ok).toBe(true);
 	expect(await redeemHandoff(t.sql, { code: 'x'.repeat(43), host: BONFIRE, bindingToken: browser })).toEqual({ ok: false, reason: 'unknown' });
+});
+
+test('accepting the terms is recorded with its first date, kept by later sign-ins, and seen by the next request', async () => {
+	const who = identity();
+	const { account } = await completeSignIn(t.sql, who, policy);
+	const { token } = await createSession(t.sql, account, { host: 'dogpark.space' });
+	expect((await getSessionUser(t.sql, token, 'dogpark.space'))?.termsVersion).toBeNull();
+
+	await acceptTerms(t.sql, account.id, '2026-12-15');
+	expect((await getSessionUser(t.sql, token, 'dogpark.space'))?.termsVersion).toBe('2026-12-15');
+	const first = (await completeSignIn(t.sql, who, policy)).account;
+	expect(first.termsVersion).toBe('2026-12-15');
+	await acceptTerms(t.sql, account.id, '2026-12-15');
+	expect((await completeSignIn(t.sql, who, policy)).account.termsAcceptedAt).toEqual(first.termsAcceptedAt);
 });
 
 test('a suspended account is out at once: its sessions stop working and no new one starts', async () => {

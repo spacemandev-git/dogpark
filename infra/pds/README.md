@@ -224,8 +224,9 @@ answers a cross-origin preflight (the table under Sign-up).
 `PDS_SERVICE_NAME`, `PDS_HOME_URL`, `PDS_LOGO_URL` (the 512 px icon on dogpark.space) and the five
 colours style the sign-up, sign-in and consent pages. `PDS_OAUTH_TRUSTED_CLIENTS` names the one
 OAuth client, dogpark.space's, which makes the consent screen treat it as first-party; every
-community signs in through it, so nothing else is ever added. Privacy and terms links
-(`PDS_PRIVACY_POLICY_URL`, `PDS_TERMS_OF_SERVICE_URL`) wait for those pages.
+community signs in through it, so nothing else is ever added. `PDS_PRIVACY_POLICY_URL` and
+`PDS_TERMS_OF_SERVICE_URL` link to dogpark.space's own pages, and `PDS_CONTACT_EMAIL_ADDRESS` is
+the support address, support@oniondao.dev.
 
 ## When it is down
 

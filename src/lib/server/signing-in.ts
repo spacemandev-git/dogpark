@@ -14,6 +14,7 @@ import type { Account } from './core/types.ts';
 import { sql } from './db/index.ts';
 import { communities } from './site.ts';
 import { signedOut } from './social/identity/signed-out.ts';
+import { acceptPath, needsTerms } from './terms.ts';
 
 /** Where a community's /login asked to be sent back to, checked: a community host here, and a binding hash. */
 export interface HandoffTarget {
@@ -43,9 +44,17 @@ export function sendToPlatform(cookies: Cookies, host: string, path: '/login' | 
 	redirect(303, `${publicUrl}${path}?${new URLSearchParams({ host, bind: hashBinding(token), returnTo })}`, { external: true });
 }
 
-/** Makes the code and answers where to send the browser with it. */
-export async function handOff(accountId: string, target: Pick<HandoffTarget, 'host' | 'binding'>, returnTo: string): Promise<string> {
-	const code = await issueHandoff(sql, { accountId, host: target.host, bindingHash: target.binding, returnTo });
+/**
+ * Where to send the browser so it ends up signed in on the community's host: there, with a code
+ * made for it, or first to /terms/accept, which comes back here once the person has agreed.
+ */
+export async function handOff(
+	account: Pick<Account, 'id' | 'termsVersion'>,
+	target: Pick<HandoffTarget, 'host' | 'binding'>,
+	returnTo: string
+): Promise<string> {
+	if (needsTerms(account)) return acceptPath({ host: target.host, bind: target.binding, returnTo });
+	const code = await issueHandoff(sql, { accountId: account.id, host: target.host, bindingHash: target.binding, returnTo });
 	return `${originOfHost(target.host)}/auth/handoff?code=${encodeURIComponent(code)}`;
 }
 

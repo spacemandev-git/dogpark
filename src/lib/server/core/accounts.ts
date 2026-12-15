@@ -24,6 +24,7 @@ export function toSessionUser(account: Account, sessionId: string): SessionUser 
 		emailVerified: account.emailVerified,
 		isSiteAdmin: account.isSiteAdmin,
 		avatarVersion: account.avatarVersion,
+		termsVersion: account.termsVersion,
 		sessionId
 	};
 }

@@ -16,6 +16,8 @@ is for setting it up and running it.
 | Decision | Choice |
 | --- | --- |
 | What it is | A hosted platform, **free for every community with every feature**: own domain, member handles, unlimited members and groups. No plans, no billing, no payment code (decided 2026-12-15; what had been built is in git at `845e9ef`). The software can also be self-hosted. |
+| Who provides it | **Onion DAO**, an Illinois 501(c)(3). The platform's pages say "by Onion DAO"; a community's app shows the community's name. Support is **support@oniondao.dev**. Both come from `src/lib/platform/operator.ts` and are null on a self-hosted install. |
+| License | **MIT**, copyright Onion DAO. Names and logos are not covered. |
 | Clients | **The web app only, a PWA.** The phone apps were deleted in December 2026. No NativeScript, FCM, APNs, bearer sign-in or app links. |
 | Code base | The social code from `../oniondao-webapp` (which began as Dog Park's). Same root layout, so fixes can be carried between the two. |
 | Runtime and UI | Bun 1.4+, SvelteKit 3, Svelte 5 runes, TypeScript strict |
@@ -105,6 +107,13 @@ mints a single-use invite code, and **the browser sends the new account straight
 (`com.atproto.server.createAccount`). The password never reaches our app's server. The person then
 signs in the ordinary way, with their new name filled in. With no Turnstile keys (a self-hosted
 install), the form asks for an invite code instead; sign-up is never open with no check at all.
+
+**The terms** (`/terms`, `/privacy`) are accepted before anyone gets in: with a box on `/signup`, or
+at `/terms/accept` for an account made elsewhere. `handOff` and `requireUser` both check
+(`src/lib/server/terms.ts`), so no page has to. The version is a date in `operator.ts`; changing it
+asks everyone again at their next sign-in, so change it only when the meaning changed. The privacy
+notice says what the code does: change what is stored, or who it goes to, and change the notice in
+the same commit.
 
 ## Layout
 

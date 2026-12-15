@@ -10,11 +10,12 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import TermsCheck from '#lib/platform/TermsCheck.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
-	type Field = 'name' | 'email' | 'password' | 'invite' | 'form';
+	type Field = 'name' | 'email' | 'password' | 'invite' | 'terms' | 'form';
 	interface Turnstile {
 		render(el: HTMLElement, options: Record<string, unknown>): string;
 		reset(id: string): void;
@@ -24,6 +25,7 @@
 	const CODE_ERRORS: Record<string, [Field, string]> = {
 		'invalid-name': ['name', 'Use 3 to 18 letters, numbers or hyphens, not starting or ending with a hyphen.'],
 		'name-taken': ['name', 'That name is taken. Try another.'],
+		terms: ['form', 'Our terms changed while this page was open. Reload the page and try again.'],
 		'too-many': ['form', 'Too many tries from here. Wait ten minutes and try again.'],
 		'pds-unreachable': ['form', 'We could not reach our account server. Try again in a minute.']
 	};
@@ -32,6 +34,7 @@
 	let email = $state('');
 	let password = $state('');
 	let inviteCode = $state('');
+	let agreed = $state(false);
 	/** The minted (or typed) code, kept for a retry until the PDS has used it. */
 	let code = $state<string | null>(null);
 	let token = $state('');
@@ -89,7 +92,7 @@
 		const res = await fetch('/signup/code', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ name: name.trim().toLowerCase(), token })
+			body: JSON.stringify({ name: name.trim().toLowerCase(), token, ...(data.operator ? { terms: data.operator.terms } : {}) })
 		}).catch(() => null);
 		const body = (await res?.json().catch(() => null)) as { code?: string; error?: string } | null;
 		if (res?.ok && body?.code) return (code = body.code);
@@ -123,6 +126,7 @@
 		if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) wanted.email = 'Enter the email you want to use for this account.';
 		if (password.length < 8) wanted.password = 'Use at least 8 characters.';
 		if (data.mode === 'invite' && !inviteCode.trim()) wanted.invite = 'Enter your invite code.';
+		if (data.operator && !agreed) wanted.terms = 'Check this box to create an account.';
 		if (data.mode === 'turnstile' && !code && !token) wanted.form = 'Finish the check that you are a person first.';
 		errors = wanted;
 		if (Object.keys(wanted).length) return;
@@ -169,6 +173,7 @@
 		<form method="POST" action="/login?/signin" class="panel stack">
 			<input type="hidden" name="handle" value={created.handle} />
 			<input type="hidden" name="new" value="1" />
+			{#if data.operator}<input type="hidden" name="terms" value={data.operator.terms} />{/if}
 			{#each Object.entries(carried) as [key, value] (key)}
 				<input type="hidden" name={key} value={value} />
 			{/each}
@@ -245,11 +250,18 @@
 					<div class="turnstile" {@attach turnstileWidget}></div>
 				{/if}
 
+				{#if data.operator}
+					<TermsCheck bind:checked={agreed} error={errors.terms} onchange={() => (errors = { ...errors, terms: undefined })} />
+				{/if}
+
 				{#if errors.form}<div class="alert danger" role="alert">{errors.form}</div>{/if}
 
 				<button class="btn block" type="submit" disabled={!hydrated || busy}>{busy ? 'Creating your account…' : 'Create account'}</button>
 			</form>
-			<p class="muted">Already have an account? <a href="/login?{new URLSearchParams(carried)}">Sign in</a>.</p>
+			<p class="muted">
+				Already have an account? <a href="/login?{new URLSearchParams(carried)}">Sign in</a>.
+				{#if data.operator}Need a hand? Write to <a href="mailto:{data.operator.support}">{data.operator.support}</a>.{/if}
+			</p>
 		{/if}
 	{/if}
 </div>

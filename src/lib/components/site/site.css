@@ -109,6 +109,7 @@ p { margin: 0; text-wrap: pretty; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .muted { color: var(--ink-soft); }
 .small { font-size: 0.875rem; }
+.nowrap { white-space: nowrap; }
 .mono { font-family: var(--mono); font-size: 0.9em; overflow-wrap: anywhere; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }

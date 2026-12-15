@@ -75,13 +75,15 @@
 
 	<form method="POST" action="?/signin" class="panel stack" onsubmit={() => (pending = 'signin')} novalidate>
 		{@render carried()}
+		<!-- defaultValue, not value: pressing the button re-renders this form (pending), and a bound
+		     `value` would write the server's empty one over what was typed before the form is sent. -->
 		<label class="field">
 			<span class="label">Your handle</span>
 			<input
 				class="input"
 				type="text"
 				name="handle"
-				value={form?.handle ?? ''}
+				defaultValue={form?.handle ?? ''}
 				placeholder="alice.{data.handleDomain}"
 				autocomplete="username"
 				autocapitalize="none"
@@ -107,6 +109,13 @@
 		</p>
 		<a class="btn ghost block" href="/signup?{carriedQuery}">Create an account</a>
 	</section>
+
+	{#if data.operator}
+		<p class="muted">
+			The first time you sign in, we ask you to agree to our <a href="/terms">terms</a>. Trouble signing in? Write to
+			<a href="mailto:{data.operator.support}">{data.operator.support}</a>.
+		</p>
+	{/if}
 
 	{#if data.devAuth}
 		<p class="muted">

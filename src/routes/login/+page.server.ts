@@ -5,7 +5,7 @@
  *
  * On the platform: sign in with an atproto account. This leaves for the person's PDS and comes
  * back to /auth/callback. A new account is made at /signup first, which then posts here with
- * `new=1` and the new handle. When a community sent the person here (`host`, `bind`),
+ * `new=1`, the new handle and the terms the person agreed to there. When a community sent the person here (`host`, `bind`),
  * that rides along, and someone already signed in on the platform is offered "Continue to <name>"
  * instead: one click, a POST from this page, never an automatic redirect, so no other page can
  * sign anyone in to a community behind their back.
@@ -21,6 +21,7 @@ import { SignInError, startSignIn } from '#lib/server/atproto/flow.ts';
 import { getOAuth, signInOriginFor } from '#lib/server/atproto/index.ts';
 import { parseIdentifier } from '#lib/server/atproto/input.ts';
 import { handOff, handoffTarget, sendToPlatform, type HandoffTarget } from '#lib/server/signing-in.ts';
+import { isCurrentTerms } from '#lib/server/terms.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 const ERROR_CODES = new Set([
@@ -73,6 +74,7 @@ async function begin(event: RequestEvent) {
 	const returnTo = safeReturnTo(String(form.get('returnTo') ?? ''));
 	const rawHandle = String(form.get('handle') ?? '').slice(0, 300);
 	const target = targetOf(form);
+	const terms = form.get('terms');
 
 	const oauth = await getOAuth();
 	const identifier = parseIdentifier(rawHandle, oauth.allowTestHandles);
@@ -87,7 +89,8 @@ async function begin(event: RequestEvent) {
 			returnTo,
 			bindingHash: hashBinding(token),
 			social: socialEnabled,
-			...(target ? { handoff: { host: target.host, binding: target.binding } } : {})
+			...(target ? { handoff: { host: target.host, binding: target.binding } } : {}),
+			...(intent === 'new' && isCurrentTerms(terms) ? { terms } : {})
 		});
 	} catch (err) {
 		if (err instanceof SignInError) return fail(err.code === 'unknown-handle' ? 400 : 502, { error: err.code, handle: rawHandle });
@@ -105,6 +108,6 @@ export const actions: Actions = {
 		const form = await event.request.formData();
 		const target = targetOf(form);
 		if (event.locals.site.kind !== 'platform' || !user || !target) return fail(400, { error: 'unknown-community', handle: '' });
-		redirect(303, await handOff(user.id, target, safeReturnTo(String(form.get('returnTo') ?? ''))), { external: true });
+		redirect(303, await handOff(user, target, safeReturnTo(String(form.get('returnTo') ?? ''))), { external: true });
 	}
 };

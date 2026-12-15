@@ -31,6 +31,7 @@ describe('browser binding', () => {
 		expect(decodeAppState('not json')).toBeNull();
 		expect(decodeAppState(encodeAppState({ binding, returnTo: '/', intent: 'signin', handoff: { host: 'bonfire.dogpark.space', binding: 'nope' } }))).toBeNull();
 		expect(decodeAppState(encodeAppState({ binding, returnTo: '/', intent: 'signin', handoff: { host: 'bonfire.dogpark.space', binding } }))?.handoff?.host).toBe('bonfire.dogpark.space');
+		expect(decodeAppState(encodeAppState({ binding, returnTo: '/', intent: 'new', terms: '2026-12-15' }))?.terms).toBe('2026-12-15');
 	});
 });
 

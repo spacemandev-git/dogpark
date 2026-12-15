@@ -71,15 +71,17 @@ kill_timeout = 40
   # from packages/shared/src/theme.ts: primaryStrong in light and dark, on the green-tinted palette.
   SERVICE_NAME = "Dog Park Groups"
   HOME_URL = "https://dogpark.space"
-  CONTACT_EMAIL = "hello@dogpark.space"
+  CONTACT_EMAIL = "support@oniondao.dev"
+  PRIVACY_POLICY_URL = "https://dogpark.space/privacy"
+  TERMS_OF_SERVICE_URL = "https://dogpark.space/terms"
   PRIMARY_COLOR = "#2F8F65"
   PRIMARY_COLOR_DARK = "#8FD9B3"
   PALETTE = "sage"
   # The dog (scripts/brand/dog.png), as the PWA icon dogpark.space serves. The host fetches it at
   # start (a PNG of at most 256 KiB, drawn 28 px high beside the name); if the web app is not up
-  # yet, the host starts without it. PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL and SUPPORT_URL stay
-  # unset until those pages exist on dogpark.space.
-  LOGO_URL = "https://dogpark.space/icon-192.png"
+  # yet, the host starts without it. SUPPORT_URL stays unset: it takes a web page only, and support
+  # is the address in CONTACT_EMAIL.
+  LOGO_URL = "https://dogpark.space/icons/192.png"
 
 [deploy]
   strategy = "rolling"

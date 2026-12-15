@@ -5,6 +5,9 @@ Dog Park hosts communities. Each community gets an installable web app at
 events with tickets, and end-to-end encrypted chat. Accounts and groups are atproto: people sign
 in with any atproto account, or make one on Dog Park's PDS (`name.pack.dogpark.space`).
 
+dogpark.space is provided by [Onion DAO](https://oniondao.dev), a 501(c)(3) nonprofit. For help
+with it, write to support@oniondao.dev.
+
 This file is for whoever runs or deploys Dog Park. [CLAUDE.md](CLAUDE.md) is the working agreement
 for whoever changes the code: decisions, layout, rules.
 
@@ -60,3 +63,9 @@ The owner deploys, by hand, with `bun scripts/deploy.ts`. It is a dry run unless
 `--execute <step>`. Steps that destroy something also need `--wipe` and a typed confirmation.
 `bun scripts/secrets.ts` makes the secrets file it reads. Off-Fly backups are
 `bun scripts/backup.ts`. All of this is in [docs/deploy.md](docs/deploy.md).
+
+## License
+
+[MIT](LICENSE), copyright Onion DAO. The license covers the code, not the Dog Park and Onion DAO
+names and logos. If you run your own server, use your own name, terms and support address:
+`SELF_HOSTED=1` takes Onion DAO's off its pages.

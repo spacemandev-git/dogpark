@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import Ask from '#lib/platform/Ask.svelte';
 	import { initials, inkOn } from '#lib/platform/brand.ts';
 	import { slugMessage, suggestSlug, type SlugAnswer } from '#lib/platform/start.ts';
 	import type { PageProps } from './$types';
@@ -73,7 +74,7 @@
 	{#if data.atAllowance}
 		<div class="alert" role="note">
 			<strong>You have started {data.atAllowance.length === 1 ? 'one community' : `${data.atAllowance.length} communities`}</strong> ({data.atAllowance.join(', ')}), and one person can
-			start {data.perPerson}. One you deleted counts for another 30 days. To start more, ask Dog Park. Addresses are
+			start {data.perPerson}. One you deleted counts for another 30 days. To start more, <Ask />. Addresses are
 			never reused, so this keeps them from being taken up.
 		</div>
 	{/if}

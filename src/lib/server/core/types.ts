@@ -20,6 +20,9 @@ export interface Account {
 	suspendedAt: Date | null;
 	suspendedBy: string | null;
 	suspendReason: string | null;
+	/** The version of the operator's terms the person accepted (`terms.ts`), and when. */
+	termsVersion: string | null;
+	termsAcceptedAt: Date | null;
 	createdAt: Date;
 	updatedAt: Date;
 	lastLoginAt: Date | null;
@@ -35,6 +38,7 @@ export interface SessionUser {
 	emailVerified: boolean;
 	isSiteAdmin: boolean;
 	avatarVersion: number;
+	termsVersion: string | null;
 	/**
 	 * The `sessions` row this request came with: tells one browser from another (the social API's
 	 * viewer carries it). An ID, not the cookie's token, so it is no credential.

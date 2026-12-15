@@ -17,7 +17,10 @@ is in `infra/selfhost/`:
 | `pds` | Accounts: people's identities, posts and keys. Handles are `name.pack.<domain>` | `pds_data` |
 | `groups` | The group host: the community's groups, at `<name>.groups.<domain>` | `groups_data` |
 
-The install runs with `SELF_HOSTED=1`: no limits.
+The install runs with `SELF_HOSTED=1`: no limits, and no mention of Onion DAO, which runs
+dogpark.space and not your server. Its terms, privacy notice and support address are not shown
+either, and sign-up asks for no agreement. If the people on your server need terms, they are yours to
+write and publish.
 Sign-up is by invite code, which a site admin makes, unless you add Turnstile keys.
 
 ## What you need

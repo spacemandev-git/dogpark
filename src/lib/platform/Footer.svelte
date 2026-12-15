@@ -1,6 +1,8 @@
-<!-- The foot of the platform's pages: where else to go, and one line about what Dog Park is. -->
+<!-- The foot of the platform's pages: what Dog Park is, who provides it, and where else to go. -->
 <script lang="ts">
-	let { signedIn }: { signedIn: boolean } = $props();
+	import { SOURCE_URL, type Operator } from './operator.ts';
+
+	let { signedIn, operator }: { signedIn: boolean; operator: Operator | null } = $props();
 </script>
 
 <footer class="footer">
@@ -10,7 +12,10 @@
 				<img src="/icons/192.png" width="28" height="28" alt="" />
 				Dog Park
 			</p>
-			<p class="muted small">A home for communities, starting in Chicago. Open software you can also run on your own server.</p>
+			<p class="muted small">A home for communities, starting in Chicago. Open source, and you can also run it on your own server.</p>
+			{#if operator}
+				<p class="muted small">Dog Park is provided by <a href={operator.url}>{operator.name}</a>, a <span class="nowrap">501(c)(3)</span> nonprofit.</p>
+			{/if}
 		</div>
 		<nav aria-label="Dog Park" class="links">
 			<a href="/communities">Communities</a>
@@ -21,6 +26,12 @@
 				<a href="/login">Sign in</a>
 				<a href="/signup">Create an account</a>
 			{/if}
+			{#if operator}
+				<a href="/terms">Terms</a>
+				<a href="/privacy">Privacy</a>
+				<a href="mailto:{operator.support}">Help</a>
+			{/if}
+			<a href={SOURCE_URL}>Source code</a>
 		</nav>
 	</div>
 </footer>
@@ -63,7 +74,8 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0 4px;
-		align-items: center;
+		align-content: flex-start;
+		max-width: 32rem;
 		margin-left: -10px;
 	}
 

@@ -14,6 +14,7 @@ import { IconError, processIcon } from '#lib/platform/icon.server.ts';
 import { communityLimits } from '#lib/platform/limits.server.ts';
 import { ACCENTS } from '#lib/platform/start.ts';
 import { platformHost } from '#lib/server/config.ts';
+import { askWhom } from '#lib/server/operator.ts';
 import { afterCommunityChange, domains, domainsEnabled, provisioner } from '#lib/server/platform/index.ts';
 import { communities } from '#lib/server/site.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -37,7 +38,7 @@ function refusal(err: CommunityError): string {
 		case 'domains-disabled':
 			return 'Custom domains are not available on this server.';
 		case 'limit':
-			return 'This community already has as many domains as it can. Remove one first, or ask Dog Park for more.';
+			return `This community already has as many domains as it can. Remove one first, or ${askWhom} for more.`;
 		default:
 			return 'That did not work. Try again.';
 	}

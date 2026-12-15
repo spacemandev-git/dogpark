@@ -37,6 +37,8 @@ export interface AppState {
 	social?: 'requested' | 'refused';
 	/** Set when the sign-in was for a community: hand the person back to `host` afterwards. */
 	handoff?: { host: string; binding: string };
+	/** The version of the terms agreed to on /signup, for the account the callback is about to make. */
+	terms?: string;
 }
 
 const appStateSchema = v.object({
@@ -49,7 +51,8 @@ const appStateSchema = v.object({
 			host: v.pipe(v.string(), v.maxLength(260)),
 			binding: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/))
 		})
-	)
+	),
+	terms: v.optional(v.pipe(v.string(), v.maxLength(40)))
 });
 
 export function hashBinding(token: string): string {

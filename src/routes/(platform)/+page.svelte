@@ -5,9 +5,11 @@
 -->
 <script lang="ts">
 	import AddressForm from '#lib/platform/AddressForm.svelte';
+	import Ask from '#lib/platform/Ask.svelte';
 	import AppMock from '#lib/platform/home/AppMock.svelte';
 	import Qr from '#lib/platform/home/Qr.svelte';
 	import { limitText, NEVER_LIMITED_TEXT } from '#lib/platform/limits.ts';
+	import { SOURCE_URL } from '#lib/platform/operator.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -46,7 +48,7 @@
 			<h1 id="hero-heading">Your community gets its own app.</h1>
 			<p class="lead">
 				Groups, posts, polls, events with tickets, and private chat, at an address of your own. Members install it from
-				the browser. It is free.
+				the browser. It is free{#if data.operator}, from <a href={data.operator.url}>{data.operator.name}</a>, a nonprofit{/if}.
 			</p>
 			<p class="address big" aria-label="Your address: yourclub.{host}">
 				<span class="muted">https://</span><b>yourclub</b>.{host}
@@ -244,16 +246,22 @@
 		</div>
 		<p class="muted">
 			A limit only stops something new. If a community fills its storage, nothing is hidden or deleted; new uploads wait
-			until there is room, and you can ask us for more.
+			until there is room. To get more, <Ask />.
 		</p>
 	</section>
 
 	<section class="wrap open" aria-labelledby="open-heading">
 		<div class="stack" style="--gap: 10px">
-			<h2 id="open-heading">Open software</h2>
+			<h2 id="open-heading">{data.operator ? 'Run by a nonprofit, open to everyone' : 'Open source'}</h2>
+			{#if data.operator}
+				<p>
+					Dog Park is provided by <a href={data.operator.url}>{data.operator.name}</a>, a <span class="nowrap">501(c)(3)</span> nonprofit in Illinois.
+					It is not a business: there are no ads, and nothing about your members is sold.
+				</p>
+			{/if}
 			<p>
-				Dog Park is open software built on atproto, the same network as Bluesky. The same software runs on your own
-				server, for a community that wants one.
+				It is <a href={SOURCE_URL}>open source</a> under the MIT license, and built on atproto, the same network as
+				Bluesky. A community that wants to can run the same software on its own server.
 			</p>
 		</div>
 	</section>

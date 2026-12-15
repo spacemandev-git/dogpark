@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import type { LimitName, Limits, Usage } from '@dogpark/communities';
+	import Ask from '../Ask.svelte';
 	import { bytes, limitText } from '../limits.ts';
 
 	let { limits, usage, warningRatio }: { limits: Limits; usage: Usage; warningRatio: number } = $props();
@@ -18,7 +19,7 @@
 			used: usage.storageBytes,
 			limit: limits.storageBytes,
 			show: bytes,
-			full: 'Storage is full. Nothing is lost and everything stays visible; only new uploads wait until there is room. Ask Dog Park for more.'
+			full: 'Storage is full. Nothing is lost and everything stays visible; only new uploads wait until there is room.'
 		},
 		{
 			name: 'members',
@@ -26,7 +27,7 @@
 			used: usage.members,
 			limit: limits.members,
 			show: (n) => n.toLocaleString('en-US'),
-			full: 'No one new can join until there is room. Everyone already in keeps everything. Ask Dog Park for more.'
+			full: 'No one new can join until there is room. Everyone already in keeps everything.'
 		},
 		{
 			name: 'groups',
@@ -34,7 +35,7 @@
 			used: usage.groups,
 			limit: limits.groups,
 			show: (n) => n.toLocaleString('en-US'),
-			full: 'No new group can start until there is room. Every group already here keeps going. Ask Dog Park for more.'
+			full: 'No new group can start until there is room. Every group already here keeps going.'
 		}
 	]);
 </script>
@@ -62,7 +63,7 @@
 				</div>
 			{/if}
 			{#if state === 'full'}
-				<p class="note">{row.full}</p>
+				<p class="note">{row.full} To get more, <Ask />.</p>
 			{:else if state === 'warn'}
 				<p class="note">{Math.round(share * 100)}% used. Nothing changes until it is full; then only new {row.name === 'storageBytes' ? 'uploads stop' : row.name === 'members' ? 'joins stop' : 'groups stop'}.</p>
 			{/if}
