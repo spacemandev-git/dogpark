@@ -1,32 +1,10 @@
-/** The rules for a poll's options, and reading the poll and its tally back from the index. */
+/** Reading a poll and its tally back from the index. */
 
 import { describe, expect, test } from 'bun:test';
-import { checkPollOptions, parsePoll, parseTally, pollFromRecord, pollOpen, POLL_DURATION_MS, samePoll } from './poll.ts';
+import { parsePoll, parseTally, pollOpen, samePoll } from './poll.ts';
 
-describe('checkPollOptions', () => {
-  test('trims, and takes 2 to 6 distinct options', () => {
-    expect(checkPollOptions([' Yes ', 'No'])).toEqual({ options: ['Yes', 'No'] });
-    expect(checkPollOptions(['a', 'b', 'c', 'd', 'e', 'f'])).toEqual({ options: ['a', 'b', 'c', 'd', 'e', 'f'] });
-  });
-
-  test('refuses too few, too many, empty, too long, repeated and non-lists', () => {
-    for (const bad of [['one'], ['1', '2', '3', '4', '5', '6', '7'], ['Yes', ' '], ['Yes', 'x'.repeat(101)], ['Yes', 'YES'], ['Yes', 3], 'Yes,No', null]) {
-      expect('error' in checkPollOptions(bad)).toBe(true);
-    }
-  });
-});
-
-describe('pollFromRecord', () => {
-  test('closes a day after the post, whatever the record says', () => {
-    expect(pollFromRecord({ options: ['A', 'B'], endsAt: '2099-01-01T00:00:00.000Z' }, 1000)).toEqual({ options: ['A', 'B'], endsAt: 1000 + POLL_DURATION_MS });
-  });
-
-  test('a malformed poll is none', () => {
-    expect(pollFromRecord({ options: ['A'] }, 0)).toBeNull();
-    expect(pollFromRecord('A,B', 0)).toBeNull();
-    expect(pollFromRecord(undefined, 0)).toBeNull();
-  });
-});
+// The option rules and the closing time are proved where they apply: routes/content.test.ts and
+// sync/reconciler.test.ts in packages/api.
 
 describe('reading the index', () => {
   test('parsePoll and parseTally survive bad JSON', () => {

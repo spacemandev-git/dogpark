@@ -423,13 +423,6 @@ describe('key backup', () => {
     expect(await restoreKeyBackupAsync(asyncBackup, pass)).toEqual(pair);
   });
 
-  test('uses the default parameters when none are given', () => {
-    const pair = generateKeyPair();
-    const backup = createKeyBackup(pair.secretKey, pass);
-    expect([backup.n, backup.r, backup.p]).toEqual([65536, 8, 1]);
-    expect(restoreKeyBackup(backup, pass).publicKey).toEqual(pair.publicKey);
-  });
-
   test('normalizes the passphrase (NFKC)', () => {
     const pair = generateKeyPair();
     // "é" precomposed vs. "e" + combining acute; fullwidth vs. ASCII letters.

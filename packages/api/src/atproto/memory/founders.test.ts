@@ -47,14 +47,6 @@ describe('a closed group host that believes the site', () => {
     expect((await h.request('POST', '/api/groups', { token: bob.token, body: newGroup('bobs') })).status).toBe(200);
     expect(h.gateway.redeemed).toEqual([ann.did, bob.did]);
   });
-
-  test('an operator, or someone admitted before, is never vouched for', async () => {
-    const h = await createHarness({ env: { SITE_DID_PRIVATE_JWK: await siteKey() } });
-    const ann = await h.user('ann');
-    h.gateway.addFounder(ann.did);
-    expect((await h.request('POST', '/api/groups', { token: ann.token, body: newGroup('anns') })).status).toBe(200);
-    expect(h.gateway.redeemed).toEqual([]);
-  });
 });
 
 describe('without the site key', () => {

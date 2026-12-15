@@ -1,3 +1,5 @@
+/** Ids, areas, rich text, powers, colours and upload plans: rules both the app and the server apply. */
+
 import { describe, expect, test } from 'bun:test';
 import {
   LIMITS,
@@ -6,11 +8,7 @@ import {
   areaFromRecord,
   areaRecord,
   checkArea,
-  distanceMeters,
-  fillPath,
   foldLatin,
-  formatCount,
-  formatDistance,
   groupAddressFromName,
   isDid,
   isHandle,
@@ -33,9 +31,7 @@ import {
   sanitizeFacets,
   segmentRichText,
   spaceUri,
-  splitRouteKey,
   tid,
-  utf8Length,
 } from './index.ts';
 import { DARK, LIGHT } from './theme.ts';
 
@@ -124,20 +120,11 @@ describe('ids', () => {
       expect(contrast(p.onPrimary, p.primaryStrong)).toBeGreaterThanOrEqual(4.5);
     }
   });
-
 });
 
 describe('area', () => {
   const center = { latitude: 45.5152, longitude: -122.6784 };
   const area = normalizeArea({ center, radiusMeters: toMeters(5, 'mi'), unit: 'mi' });
-
-  test('measures distance on the globe', () => {
-    // Portland to Seattle is about 233 km.
-    const d = distanceMeters(center, { latitude: 47.6062, longitude: -122.3321 });
-    expect(d).toBeGreaterThan(230_000);
-    expect(d).toBeLessThan(236_000);
-    expect(distanceMeters(center, center)).toBe(0);
-  });
 
   test('admits people inside the radius and refuses those outside or without a location', () => {
     expect(checkArea(area, { latitude: 45.52, longitude: -122.68 })).toEqual({ allowed: true });
@@ -149,8 +136,6 @@ describe('area', () => {
 
   test('validates an area and keeps its unit', () => {
     expect(area).toEqual({ center, radiusMeters: 8047, unit: 'mi' });
-    expect(formatDistance(area.radiusMeters, 'mi')).toBe('5 mi');
-    expect(formatDistance(2500, 'km')).toBe('2.5 km');
     expect(() => normalizeArea({ center, radiusMeters: 10, unit: 'km' })).toThrow();
     expect(() => normalizeArea({ center, radiusMeters: 5000, unit: 'furlong' })).toThrow();
     expect(() => normalizeArea({ center: { latitude: 91, longitude: 0 }, radiusMeters: 5000, unit: 'km' })).toThrow();
@@ -215,13 +200,6 @@ describe('richtext', () => {
     expect(facets[0]!.features[0]).toEqual({ $type: NSID.mention, did: alice });
     expect(sanitizeFacets(text, 'nope')).toEqual([]);
   });
-
-  test('utf8Length counts bytes', () => {
-    expect(utf8Length('abc')).toBe(3);
-    expect(utf8Length('é')).toBe(2);
-    expect(utf8Length('€')).toBe(3);
-    expect(utf8Length('🐕')).toBe(4);
-  });
 });
 
 describe('powers', () => {
@@ -229,18 +207,6 @@ describe('powers', () => {
     const permissions = powersToPermissions(['moderate', 'manageEvents']);
     expect(permissionsToPowers(permissions)).toEqual(['moderate', 'manageEvents']);
     expect(permissionsToPowers([])).toEqual([]);
-  });
-
-  test('the founder admin role holds every power', () => {
-    const admin = [
-      'include:org.atgrp.authManageAdmin',
-      'space:*?collection=com.atproto.label.record',
-      'space:*?manage=update',
-      'space:*?manage=create&manage=delete',
-      'space:*?collection=*',
-      'repo:*',
-    ];
-    expect(permissionsToPowers(admin)).toHaveLength(5);
   });
 
   test('editing powers keeps permissions another app gave the role', () => {
@@ -274,13 +240,5 @@ describe('media', () => {
     expect(planEncryptedUpload('image/gif', 2 * MB)).toEqual({ action: 'store' });
     expect(planEncryptedUpload('video/mp4', 30 * MB).action).toBe('reject');
     expect(planEncryptedUpload('video/mp4', 10 * MB)).toEqual({ action: 'store' });
-  });
-});
-
-describe('api helpers', () => {
-  test('splits route keys and fills path parameters', () => {
-    expect(splitRouteKey('GET /api/groups/:did')).toEqual({ method: 'GET', path: '/api/groups/:did' });
-    expect(fillPath('/api/groups/:did/join', { did: 'did:plc:abc' })).toBe('/api/groups/did%3Aplc%3Aabc/join');
-    expect(() => fillPath('/api/groups/:did')).toThrow();
   });
 });

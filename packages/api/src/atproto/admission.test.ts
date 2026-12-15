@@ -129,32 +129,8 @@ describe('asFounder', () => {
   const notAllowed = Object.assign(new Error('NotAllowed'), { error: 'NotAllowed' });
   const isNotAllowed = (e: unknown) => (e as { error?: string }).error === 'NotAllowed';
 
-  test('a founder already: one attempt, no vouching', async () => {
-    const calls: string[] = [];
-    const out = await asFounder(async () => (calls.push('attempt'), 'made'), isNotAllowed, async () => void calls.push('vouch'));
-    expect(out).toBe('made');
-    expect(calls).toEqual(['attempt']);
-  });
-
-  test('not a founder: vouch once, then try once more', async () => {
-    const calls: string[] = [];
-    let founder = false;
-    const out = await asFounder(
-      async () => {
-        calls.push('attempt');
-        if (!founder) throw notAllowed;
-        return 'made';
-      },
-      isNotAllowed,
-      async () => {
-        calls.push('vouch');
-        founder = true;
-      },
-    );
-    expect(out).toBe('made');
-    expect(calls).toEqual(['attempt', 'vouch', 'attempt']);
-  });
-
+  // That a member is vouched for once and then founds groups is proved through the API in
+  // memory/founders.test.ts.
   test('still refused after vouching, any other refusal, or a site that cannot vouch: the refusal stands', async () => {
     const calls: string[] = [];
     const always = async () => {

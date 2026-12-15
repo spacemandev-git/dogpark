@@ -1,6 +1,6 @@
 /**
  * Many communities in one API: what each community's app lists, outside groups, the home group,
- * plan limits, and deleting a group as its admin or as its community's. Runs on the in-memory and
+ * limits, and deleting a group as its admin or as its community's. Runs on the in-memory and
  * the Postgres index (`bun run test:social-pg`).
  *
  * Scoping decides only what is listed. Every test that checks a list also checks that reading

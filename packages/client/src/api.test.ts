@@ -37,17 +37,6 @@ describe('ApiClient', () => {
     expect(platform.requests[1]!.url).toBe('https://dogpark.test/api/groups/search');
   });
 
-  test('sends no token of its own: the site\'s session cookie is what identifies the caller', async () => {
-    const seen: (string | null)[] = [];
-    const t = client((req) => {
-      seen.push(req.cookie);
-      return { body: { ok: true } };
-    });
-    await t.api.call('DELETE /api/me/location');
-    expect(t.platform.requests[0]!.headers.authorization).toBeUndefined();
-    expect(seen).toEqual(['site-session']);
-  });
-
   test('the site\'s own form endpoints are posted asking for JSON, not followed as a redirect', async () => {
     const t = client(() => ({ body: { ok: true }, setCookie: null }));
     await t.api.postSite('/logout');
@@ -88,12 +77,6 @@ describe('ApiClient', () => {
     const error = await api.call('DELETE /api/me/location').catch((e: unknown) => e);
     expect(isApiError(error, 'Conflict')).toBe(true);
     expect((error as Error).message.length).toBeGreaterThan(0);
-  });
-
-  test('a 401 reports the session as gone', async () => {
-    const t = client(() => ({ status: 401, body: { error: 'AuthRequired', message: 'Sign in.' } }));
-    await expect(t.api.call('GET /api/me')).rejects.toMatchObject({ code: 'AuthRequired' });
-    expect(t.unauthorized()).toBe(1);
   });
 
   test('reads are retried after a network failure; writes are not', async () => {

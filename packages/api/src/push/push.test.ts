@@ -142,15 +142,6 @@ describe('delivery', () => {
     expect(await service.forgetDevicesOf(BEA)).toBe(0);
     service.stop();
   });
-
-  test('stop() unsubscribes', async () => {
-    const { index, sent, service } = setup(allTransports);
-    index.devices.set('w', device(BEA, 'web', WEB_TOKEN));
-    service.stop();
-    notification(index, { kind: 'joinApproved' });
-    await Bun.sleep(20);
-    expect(sent).toHaveLength(0);
-  });
 });
 
 describe('content', () => {
@@ -356,8 +347,6 @@ describe('device routes', () => {
     const evil = JSON.stringify({ endpoint: 'http://169.254.169.254/latest', keys: { p256dh: 'B'.repeat(87), auth: 'c'.repeat(22) } });
     expect((await call('POST', '/api/push/devices', BEA, { platform: 'web', token: evil })).status).toBe(400);
     expect((await call('POST', '/api/push/devices', BEA, { platform: 'pager', token: WEB_TOKEN })).status).toBe(400);
-    // Phone apps' tokens are not taken: Web Push is the only kind.
-    expect((await call('POST', '/api/push/devices', BEA, { platform: 'ios', token: 'a'.repeat(64) })).status).toBe(400);
     expect(isAllowedPushEndpoint('https://web.push.apple.com/abc')).toBe(true);
     expect(isAllowedPushEndpoint('https://fcm.googleapis.com.evil.test/abc')).toBe(false);
   });

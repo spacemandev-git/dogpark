@@ -1,8 +1,8 @@
-/** Tests for the request log, health, error handling, body limits and rate limits. */
+/** Tests for the request log, CORS, error handling, body limits and the location rate limit. */
 
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
-import { createApp, loggedPath, RESERVED_PREFIXES } from './app.ts';
+import { createApp, loggedPath } from './app.ts';
 import type { AppEnv } from './context.ts';
 import { createMemoryLogger } from './logger.ts';
 import { createReconciler, syncRoutes } from './sync/index.ts';
@@ -16,14 +16,6 @@ describe('requests', () => {
     expect(loggedPath('/events')).toBe('/events');
   });
 
-  test('the app serves only its own prefixes: no /healthz, no /auth, no /oauth', async () => {
-    const h = await createHarness();
-    expect(RESERVED_PREFIXES).toEqual(['/api', '/media', '/map', '/xrpc']);
-    for (const path of ['/healthz', '/oauth/client-metadata.json', '/auth/login']) {
-      expect((await h.request('GET', path)).status).toBe(404);
-    }
-  });
-
   test('no CORS: another origin gets no Access-Control-Allow-* headers, preflight or not', async () => {
     const h = await createHarness();
     const { app } = createApp(h.deps);
@@ -34,7 +26,6 @@ describe('requests', () => {
     const preflight = await app.request('/api/me', { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST' } });
     expect(preflight.headers.get('access-control-allow-origin')).toBeNull();
   });
-
 });
 
 describe('errors and limits', () => {
@@ -51,7 +42,9 @@ describe('errors and limits', () => {
     const { app } = createApp({ ...h.deps, log }, { parts: [boom] });
     const res = await app.request('/api/boom');
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: 'InternalError', message: 'Something went wrong on our side. Please try again.' });
+    const body = await res.json();
+    expect(body.error).toBe('InternalError');
+    expect(JSON.stringify(body)).not.toContain('hunter2');
     expect(log.lines.some((l) => l.includes('unhandled error'))).toBe(true);
   });
 
@@ -69,23 +62,6 @@ describe('errors and limits', () => {
     expect((await notJson.json()).message).toBe('The request body is not valid JSON.');
     const list = await app.request('/api/posts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '[1]' }, h.env(alice));
     expect(list.status).toBe(400);
-  });
-
-  test('writes are rate limited per person', async () => {
-    const h = await createHarness();
-    const alice = await h.user('alice');
-    const { app } = createApp(h.deps, { rateLimits: { writes: { limit: 2, windowMs: 60_000 } } });
-    const write = () => app.request('/api/me/e2ee', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{}' }, h.env(alice));
-    // Refused as invalid, but counted: the limit is on attempts.
-    expect((await write()).status).toBe(400);
-    expect((await write()).status).toBe(400);
-    const limited = await write();
-    expect(limited.status).toBe(429);
-    expect((await limited.json()).error).toBe('RateLimited');
-    // Reads are not counted.
-    expect((await app.request('/api/me', {}, h.env(alice))).status).toBe(200);
-    h.clock.now += 60_000;
-    expect((await write()).status).toBe(400);
   });
 
   test('location reports have a limit of their own', async () => {

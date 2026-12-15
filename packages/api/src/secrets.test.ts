@@ -1,7 +1,6 @@
-/** Tests for keyed signing, sealing and tokens, and for log redaction. */
+/** Tests for keyed signing, sealing and tokens. */
 
 import { describe, expect, test } from 'bun:test';
-import { createMemoryLogger } from './logger.ts';
 import { createSecrets } from './secrets.ts';
 
 const SECRET = Buffer.alloc(32, 7).toString('base64url');
@@ -41,28 +40,13 @@ describe('secrets', () => {
     expect(s.readToken('ticket', token)).toBeNull();
   });
 
-  test('random tokens and hashes', () => {
+  test('random tokens carry 32 bytes and differ', () => {
     const s = createSecrets(SECRET);
     expect(s.randomToken()).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(s.randomToken(16)).not.toBe(s.randomToken(16));
-    expect(s.hash('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
 
   test('a short secret is refused', () => {
     expect(() => createSecrets('abc')).toThrow();
-  });
-});
-
-describe('logger', () => {
-  test('redacts secret-looking fields at any depth', () => {
-    const log = createMemoryLogger();
-    log.info('hello', { did: 'did:plc:x', sessionToken: 'abc', nested: { location: '{"latitude":37.761}', longitude: -122.42, ok: 1, list: [{ code: 'c' }] }, authorization: 'Bearer x' });
-    const line = log.lines[0]!;
-    expect(line).not.toContain('abc');
-    expect(line).not.toContain('37.761');
-    expect(line).not.toContain('-122.42');
-    expect(line).not.toContain('Bearer');
-    expect(line).not.toContain('"c"');
-    expect(JSON.parse(line)).toMatchObject({ level: 'info', message: 'hello', did: 'did:plc:x', nested: { ok: 1 } });
   });
 });

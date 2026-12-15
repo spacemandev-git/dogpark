@@ -32,6 +32,11 @@ describe('logger', () => {
     log.info('request', { method: 'GET', path: '/api/groups/did:plc:abc?limit=20', sessionToken: 'opaque', ms: 3 });
     const out = JSON.parse(log.lines[0]!) as Record<string, unknown>;
     expect(out).toMatchObject({ method: 'GET', path: '/api/groups/did:plc:abc?limit=20', sessionToken: '[redacted]', ms: 3 });
+    // At any depth, and a location in any shape.
+    log.info('hello', { nested: { location: '{"latitude":37.761}', longitude: -122.42, ok: 1, list: [{ code: 'c' }] }, authorization: 'Bearer x' });
+    const line = log.lines[1]!;
+    for (const secret of ['37.761', '-122.42', 'Bearer', '"c"']) expect(line).not.toContain(secret);
+    expect(JSON.parse(line)).toMatchObject({ nested: { ok: 1 } });
     expect(scrubText('That page could not be found. Try again in a few seconds.')).toBe('That page could not be found. Try again in a few seconds.');
   });
 });

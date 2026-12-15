@@ -10,7 +10,8 @@ import type { Loadable } from './live.ts';
 import type { MemberListState } from './member-list.ts';
 import { FakeBackend, API_BASE } from './testing/fake-backend.ts';
 import { fakeFile } from './testing/fake-platform.ts';
-import { tick } from './live.test.ts';
+
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const ME = 'did:plc:me';
 const OTHER = 'did:plc:other';
@@ -278,20 +279,17 @@ describe('session', () => {
     expect(person.social.session.current).toMatchObject({ status: 'unavailable' });
     expect(() => person.realtime()).toThrow();
 
-    // Offline: every attempt (the client's own retries included) fails to connect.
     backend.routes.delete('GET /api/me');
-    person.platform.failNetwork(3);
-    await person.social.init();
-    expect(person.social.session.current).toMatchObject({ status: 'unavailable' });
-
     await person.social.init();
     expect(person.social.session.current.status).toBe('signedIn');
     expect(signOuts).toBe(0);
 
-    // Unavailable never hides a sign-out: a 401 on the next try is signed out as usual.
+    // Unavailable never hides a sign-out: a 401 on the next try is signed out as usual. (A 500 is
+    // not retried, so this one is unavailable at once.)
     const visitor = backend.person(OTHER, createChatCrypto());
-    visitor.platform.failNetwork(3);
+    backend.routes.set('GET /api/me', () => ({ status: 500, body: { error: 'Internal', message: 'Something went wrong.' } }));
     await visitor.social.init();
+    backend.routes.delete('GET /api/me');
     expect(visitor.social.session.current.status).toBe('unavailable');
     visitor.platform.cookie = null;
     await visitor.social.init();

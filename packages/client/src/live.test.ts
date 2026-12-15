@@ -7,7 +7,7 @@ import { People } from './people.ts';
 import { FakeServer } from './testing/fake-realtime.ts';
 import type { PostRow } from '@dogpark/index';
 
-export const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const G = 'did:plc:group1';
 const ME = 'did:plc:me';

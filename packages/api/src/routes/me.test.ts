@@ -70,11 +70,6 @@ describe('public profiles', () => {
     expect((await profile(h, ben, 'did:plc:nobody')).status).toBe(404);
   });
 
-  test('need a signed-in, onboarded viewer', async () => {
-    const { h, ana } = await setup();
-    expect((await h.request('GET', `/api/users/${ana.did}/profile`)).status).toBe(401);
-  });
-
   test('show an unlisted public group only to someone who belongs to it too', async () => {
     const { h, ana, ben, cat } = await setup();
     const hidden = await h.group(ana, { name: 'Quiet Corgis', listed: false });

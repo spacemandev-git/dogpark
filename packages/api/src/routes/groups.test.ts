@@ -91,17 +91,15 @@ describe('creating and managing a group', () => {
     expect(h.index.getGroup(did)!.memberCount).toBe(1);
   });
 
-  test('only holders of manageGroup can change settings or delete', async () => {
+  // Who may delete a group is in community.test.ts.
+  test('only holders of manageGroup can change settings', async () => {
     const { h, owner, member } = await setup();
     const did = await h.group(owner);
     await h.join(member, did);
     expect((await h.request('PATCH', `/api/groups/${did}`, { token: member.token, body: { name: 'Mine now' } })).status).toBe(403);
-    expect((await h.request('DELETE', `/api/groups/${did}`, { token: member.token })).status).toBe(403);
     const ok = await h.request('PATCH', `/api/groups/${did}`, { token: owner.token, body: { name: 'Renamed', listed: false } });
     expect(ok.status).toBe(200);
     expect(h.index.getGroup(did)).toMatchObject({ name: 'Renamed', listed: false, area: '' });
-    expect((await h.request('DELETE', `/api/groups/${did}`, { token: owner.token })).status).toBe(200);
-    expect(h.index.getGroup(did)).toBeUndefined();
   });
 
   test('the area goes into the group row and the settings record, and null removes it', async () => {

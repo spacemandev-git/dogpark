@@ -33,14 +33,18 @@ function watch<T>(store: Readable<T>): { get: () => T; off: () => void } {
   return { get: () => value, off };
 }
 
-async function setUp(options: { leak?: boolean } = {}) {
+/**
+ * Alice and Bob, and Carol and Dave when `people` says so, each signed in with a key. Each key
+ * costs a scrypt run, so a test sets up only the people it needs.
+ */
+async function setUp(options: { leak?: boolean; people?: 2 | 3 | 4 } = {}) {
   const backend = new FakeBackend({ leakChatMessages: !!options.leak });
   backend.addUser(ALICE, 'alice.test', 'Alice');
   backend.addUser(BOB, 'bob.test', 'Bob');
   backend.addUser(CAROL, 'carol.test', 'Carol');
   backend.addUser(DAVE, 'dave.test', 'Dave');
   const people: Record<string, FakePerson> = {};
-  for (const did of [ALICE, BOB, CAROL, DAVE]) {
+  for (const did of [ALICE, BOB, CAROL, DAVE].slice(0, options.people ?? 2)) {
     const p = backend.person(did, crypto());
     await p.social.init();
     await waitFor(p.social.e2ee.state, (s) => s.status !== 'loading');
@@ -188,7 +192,7 @@ describe('chat engine', () => {
   });
 
   test('group chat: an added member cannot read older messages; a removed member cannot read newer ones', async () => {
-    const { backend, alice, bob, carol } = await setUp({ leak: true });
+    const { backend, alice, bob, carol } = await setUp({ leak: true, people: 3 });
     const chatId = await alice.social.chats.createGroup('Morning walkers', [BOB]);
     await alice.social.chats.send(chatId, { text: 'before carol' });
 
@@ -218,7 +222,7 @@ describe('chat engine', () => {
   });
 
   test('an honest server shows an added member nothing from before they joined', async () => {
-    const { alice, bob, carol } = await setUp();
+    const { alice, bob, carol } = await setUp({ people: 3 });
     const chatId = await alice.social.chats.createGroup('Park cleanup', [BOB]);
     await alice.social.chats.send(chatId, { text: 'old news' });
     await alice.social.chats.addMembers(chatId, [CAROL]);
@@ -230,7 +234,7 @@ describe('chat engine', () => {
   });
 
   test('two membership changes at once: the second is rebuilt on top of the first', async () => {
-    const { backend, alice, bob, carol, dave } = await setUp();
+    const { backend, alice, bob, carol, dave } = await setUp({ people: 4 });
     const chatId = await alice.social.chats.createGroup('Dog walkers', [BOB, CAROL]);
     // Make sure both have loaded the chat before racing.
     await chatOf(carol, chatId, (c) => c.titleStatus === 'ok');
@@ -557,7 +561,7 @@ describe('what the server cannot do', () => {
   });
 
   test('a chat is never taken back to a key a removed member holds', async () => {
-    const { backend, alice, bob, carol } = await setUp();
+    const { backend, alice, bob, carol } = await setUp({ people: 4 });
     const chatId = await alice.social.chats.createGroup('Morning walkers', [BOB, CAROL]);
     await alice.social.chats.send(chatId, { text: 'epoch 1' });
     await messagesOf(carol, chatId, (m) => m.length === 1);
@@ -578,7 +582,7 @@ describe('what the server cannot do', () => {
   });
 
   test('someone leaving chooses no key: a member who remains supplies the next one', async () => {
-    const { backend, alice, bob, carol } = await setUp();
+    const { backend, alice, bob, carol } = await setUp({ people: 3 });
     const chatId = await alice.social.chats.createGroup('Trail crew', [BOB, CAROL]);
     // Both apps have their chat lists on screen, as an open app does.
     const lists = [watch(alice.social.chats.chats), watch(bob.social.chats.chats)];
@@ -609,7 +613,7 @@ describe('what the server cannot do', () => {
   });
 
   test('sending straight after someone leaves supplies the key first', async () => {
-    const { backend, alice, bob } = await setUp();
+    const { backend, alice, bob } = await setUp({ people: 3 });
     const chatId = await alice.social.chats.createGroup('Trail crew', [BOB, CAROL]);
     for (const person of [alice, bob]) await chatOf(person, chatId, (c) => c.titleStatus === 'ok');
     // Carol leaves from a device that is not this test's (no client of hers is open to re-key).
@@ -627,7 +631,7 @@ describe('what the server cannot do', () => {
   });
 
   test('a changed encryption key is flagged, refused for new keys, and used once accepted', async () => {
-    const { backend, alice, bob } = await setUp();
+    const { backend, alice, bob } = await setUp({ people: 3 });
     const chatId = await alice.social.chats.openDm(BOB);
     await alice.social.chats.send(chatId, { text: 'one' });
     await messagesOf(bob, chatId, (m) => m.length === 1);
@@ -669,7 +673,7 @@ describe('what the server cannot do', () => {
   });
 
   test('a key forged for an old epoch by someone who had left by then opens nothing', async () => {
-    const { backend, alice, bob, carol, dave } = await setUp();
+    const { backend, alice, bob, carol, dave } = await setUp({ people: 4 });
     const chatId = await alice.social.chats.createGroup('Morning walkers', [BOB, CAROL]);
     await alice.social.chats.send(chatId, { text: 'one' });
     await messagesOf(carol, chatId, (m) => m.length === 1);

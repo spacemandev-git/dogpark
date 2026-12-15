@@ -9,7 +9,8 @@ import { isApiError } from './api.ts';
 import type { Paged } from './live.ts';
 import { createChatCrypto } from './chat/crypto-adapter.ts';
 import { FakeBackend } from './testing/fake-backend.ts';
-import { tick } from './live.test.ts';
+
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 const ME = 'did:plc:me';
 const A = 'did:plc:groupa';

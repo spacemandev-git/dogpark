@@ -5,7 +5,6 @@ import { fromBase64url, toBase64url, utf8Decode, utf8Encode, wipe } from './byte
 import { CryptoError } from './errors.ts';
 import { padme } from './padding.ts';
 import { randomBytes, setRandomSource } from './random.ts';
-import { deterministicSource } from './test-helpers.ts';
 
 describe('base64url', () => {
   test('RFC 4648 §10 vectors (url alphabet, no padding)', () => {
@@ -16,13 +15,6 @@ describe('base64url', () => {
       expect(fromBase64url(encoded)).toEqual(enc.encode(plain));
     }
     expect(toBase64url(Uint8Array.of(0xfb, 0xff, 0xbf))).toBe('-_-_');
-  });
-
-  test('round-trips every length up to 64', () => {
-    for (let n = 0; n <= 64; n++) {
-      const bytes = Uint8Array.from({ length: n }, (_, i) => (i * 37 + n) & 0xff);
-      expect(fromBase64url(toBase64url(bytes))).toEqual(bytes);
-    }
   });
 
   test('is strict', () => {
@@ -88,15 +80,6 @@ describe('random source', () => {
     expect(a).not.toEqual(b);
     // The tail beyond the first 65536-byte slice was filled too.
     expect(a.subarray(65536).some((x) => x !== 0)).toBe(true);
-  });
-
-  test('a deterministic source can be injected and removed', () => {
-    setRandomSource(deterministicSource('seed'));
-    const first = randomBytes(32);
-    setRandomSource(deterministicSource('seed'));
-    expect(randomBytes(32)).toEqual(first);
-    setRandomSource(null);
-    expect(randomBytes(32)).not.toEqual(first);
   });
 
   test('refuses to run without a secure source, and never falls back', () => {

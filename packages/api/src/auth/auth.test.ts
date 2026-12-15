@@ -20,7 +20,7 @@ describe('the viewer comes from the site', () => {
   test('nothing the browser sends makes someone a viewer: no cookie, no bearer token', async () => {
     const h = await createHarness();
     const alice = await h.user('alice');
-    const attempts: Record<string, string>[] = [{ authorization: `Bearer ${alice.token}` }, { cookie: `dp_session=${alice.token}` }, { cookie: `dp_session=${alice.token}` }];
+    const attempts: Record<string, string>[] = [{ authorization: `Bearer ${alice.token}` }, { cookie: `dp_session=${alice.token}` }];
     for (const headers of attempts) {
       expect((await h.request('GET', '/api/me', { headers })).status).toBe(401);
     }
@@ -85,9 +85,10 @@ describe('the viewer comes from the site', () => {
     const alice = await h.user('alice');
     const bob = await h.user('bob');
     const { app } = createApp(h.deps, { rateLimits: { writes: { limit: 2, windowMs: 60_000 } } });
-    const write = (who = alice) =>
-      app.request('/api/me/location', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"latitude":37.76,"longitude":-122.42}' }, h.env(who));
-    expect((await write()).status).toBe(200);
+    const write = (who = alice, body = '{"latitude":37.76,"longitude":-122.42}') =>
+      app.request('/api/me/location', { method: 'PUT', headers: { 'content-type': 'application/json' }, body }, h.env(who));
+    // Refused as invalid, but counted: the limit is on attempts.
+    expect((await write(alice, '{}')).status).toBe(400);
     expect((await write()).status).toBe(200);
     const limited = await write();
     expect(limited.status).toBe(429);
@@ -288,10 +289,9 @@ describe('the profile record', () => {
     expect(writes.at(-1)).toEqual({ put: identity.did, displayName: 'Dana Scully', bio: 'Truth seeker' });
   });
 
-  test('there is no route to change a name: the member edits it on the site', async () => {
+  test('onboarding cannot change a name: the member edits it on the site', async () => {
     const h = await createHarness();
     const alice = await h.user('alice');
-    expect((await h.request('PATCH', '/api/me/profile', { token: alice.token, body: { displayName: 'Mallory' } })).status).toBe(404);
     const again = await h.request('POST', '/api/me/onboarding', { token: alice.token, body: { displayName: 'Mallory' } });
     expect(again.status).toBe(200);
     expect(again.body.displayName).toBe('alice');
@@ -311,7 +311,6 @@ describe('onboarding', () => {
     expect(done.status).toBe(200);
     // Kept to about 100 metres.
     expect(done.body).toMatchObject({ onboarded: true, location: { latitude: 37.761, longitude: -122.42, at: h.clock.now }, displayName: 'alice' });
-    expect(done.body.map).toEqual({ tileUrl: '/map/tiles/{z}/{x}/{y}.png', attribution: '© OpenStreetMap contributors', maxZoom: 19 });
     expect((await h.request('GET', '/api/groups/search', { token: alice.token })).status).toBe(200);
   });
 
