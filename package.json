@@ -25,6 +25,7 @@
 		"db:migrate": "bun scripts/migrate.ts",
 		"secrets:generate": "bun scripts/secrets.ts",
 		"deploy": "bun scripts/deploy.ts",
+		"backup": "bun scripts/backup.ts",
 		"icons": "bun scripts/icons.ts",
 		"pwa:check": "bun scripts/pwa-check.ts",
 		"social:check": "bun scripts/social-check.ts",

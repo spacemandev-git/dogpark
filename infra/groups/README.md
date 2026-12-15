@@ -195,8 +195,9 @@ fly volumes snapshots create <volume id> -a dogpark-groups
 **Off Fly:** `bun scripts/backup.ts` (docs/deploy.md, "Backups off Fly") runs `backup.mjs` in the
 machine (each SQLite database copied with `VACUUM INTO`, files as they are; logs, stats and
 `host-secrets.json` left out of the archive), copies it off, and sends it to the backup bucket
-encrypted; it sends `host-secrets.json` apart, under `keys/`, encrypted to its own key when one is
-given. Right after the first deploy, also copy `host-secrets.json` into the password manager:
+encrypted. It sends `host-secrets.json` as a piece of its own (`--only groups-keys`), under
+`keys/`, so the bucket can keep it longer than the rest. Right after the first deploy, also copy
+`host-secrets.json` into the password manager:
 
 ```sh
 fly ssh sftp get /data/host-secrets.json ./host-secrets.json -a dogpark-groups   # then delete the local copy
@@ -227,9 +228,10 @@ fly ssh console -a dogpark-groups -C "sh -c 'find /data -mindepth 1 -maxdepth 1 
 fly apps restart dogpark-groups
 ```
 
-The archive path was rehearsed locally on 2026-12-15 with `scripts/backup.ts` against this image
-in `infra/selfhost/compose.yaml` (docs/deploy.md, "Backups off Fly"): the restored host served the
-same `did:web` key and the same groups. The snapshot path has not been run on Fly.
+The archive and the key file were rehearsed locally on 2026-12-15 with `scripts/backup.ts`
+against this image in `infra/selfhost/compose.yaml` (docs/deploy.md, "Backups off Fly"): after a
+wipe, the restored host served the same `did:web` key. No group existed in that rehearsal, and
+neither these Fly commands nor the snapshot path have been run on Fly.
 
 ## One machine
 

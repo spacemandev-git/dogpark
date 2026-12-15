@@ -76,6 +76,8 @@ services:
       HOST: 0.0.0.0
       DATABASE_URL: postgres://dogpark:${POSTGRES_PASSWORD}@postgres:5432/dogpark
       PUBLIC_URL: https://${DOMAIN}
+      # One community, no limits, nothing for sale (packages/communities/src/plans.ts).
+      DEFAULT_PLAN: selfhost
       # No ORIGIN: the app serves several hosts (fly.toml says why). Caddy says the scheme and the
       # visitor's address.
       PROTOCOL_HEADER: x-forwarded-proto
@@ -113,8 +115,7 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      # With the site's own Host: the app answers an unknown host with 404 before any route.
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz', { headers: { host: new URL(process.env.PUBLIC_URL).host } }).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5

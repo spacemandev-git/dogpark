@@ -179,6 +179,12 @@ dry run, one deleted without tombstone (its DID still resolved), two deleted wit
 (their DIDs answered 404 "DID not available"); afterwards the sequencer held only the three
 `#account` events and `listRepos` was empty.
 
+`node retire.mjs tombstone --key-file <json with rotationKey> --endpoint <url> <did>... [--yes]`
+tombstones DIDs that another server signs for, such as the old group host's groups (its
+`host-secrets.json`), with no PDS involved. The changeover runs it in the old PDS machine
+(docs/deploy.md). Rehearsed the same day: a dry run, a refusal when the endpoint did not match, a
+tombstone (the PLC directory then answered 404), and a second run that skipped it.
+
 ## Replacing a PDS at the same name
 
 Relays remember, per hostname, the last firehose number they read: `bsky.network` said

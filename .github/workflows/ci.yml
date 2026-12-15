@@ -1,0 +1,64 @@
+# Checks every push and pull request: install, type checks, the tests (against a real Postgres, as
+# CLAUDE.md asks), and the production build. It never deploys: deploys are the owner's, by hand
+# (docs/deploy.md), and no Fly token is given to CI.
+name: CI
+
+on:
+  push:
+    branches: [main, platform]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # The same database, user and port as the local one (docker-compose.yml), so the tests'
+      # defaults work unchanged; TEST_DATABASE_URL says it anyway.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dogpark
+          POSTGRES_PASSWORD: dogpark_dev
+          POSTGRES_DB: dogpark
+        ports:
+          - 54339:5432
+        options: >-
+          --health-cmd "pg_isready -U dogpark -d dogpark"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://dogpark:dogpark_dev@127.0.0.1:54339/dogpark
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version the image builds with (Dockerfile); adapter-bun needs 1.4 or newer.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Type check (svelte-check)
+        run: bun run check
+
+      - name: Type check (packages)
+        run: bun run typecheck:packages
+
+      - name: Tests
+        run: bun test
+
+      - name: The API's route suite on the Postgres index
+        run: bun run test:social-pg
+
+      - name: Build
+        run: bun run --bun build

@@ -1,537 +1,422 @@
-# Deploy runbook
+# Running Dog Park on Fly.io
 
-How dogpark.space runs on Fly.io, how to set it up the first time, and how to ship, roll back and
-cut over from the old site. Deploys are run by the owner (CLAUDE.md), with `scripts/deploy.ts`.
+How dogpark.space runs, how to change over from the old Dog Park to it, and how to deploy, back up,
+restore and pay for it. Deploys are run by the owner (CLAUDE.md), from a laptop with `flyctl`,
+`bun`, `gpg` and `pg_dump`, through `scripts/deploy.ts`. Nothing here runs on its own.
 
-| Fly app | What | Config | Details |
-| --- | --- | --- | --- |
-| `dogpark-web` | This app, at the host of `PUBLIC_URL` in `fly.toml` (the apex also gets `www`) | `fly.toml`, `Dockerfile` | below |
-| `dogpark-db` | Postgres, one node, unmanaged (`fly postgres`) | made by `fly postgres create` | `infra/postgres/README.md` |
-| `dogpark-pds` | Our PDS, `pds.dogpark.space`, handles `*.dogpark.space` | `infra/pds/` | `infra/pds/README.md` |
-| `dogpark-groups` | The group host, `groups.dogpark.space`, groups at `*.groups.dogpark.space` (the social space) | `infra/groups/` | `infra/groups/README.md` |
-| Tigris bucket `dogpark-media` | The social space's uploaded media, private, attached to `dogpark-web` | made by `fly storage create` | "The social space" below |
+`bun scripts/deploy.ts` is always a dry run. It runs read-only checks: flyctl and login; secret
+names, never values; the `fly.toml` files and image pins; what Fly has now; what DNS answers. Then
+it prints every command of every step, with what each does. `--execute <step>` runs one step. A
+step that destroys something also needs `--wipe` and asks you to type `wipe dogpark.space`. A step
+skips what already exists, so it is safe to run again.
 
-All four apps are in `iad` and each runs exactly one machine. The web app must stay at one while
-the social space is on (the comment at the top of `fly.toml` says why); the PDS and the group
-host keep their data on one volume and must never run twice.
+## What runs where
 
-`bun scripts/deploy.ts` is a dry run: it runs read-only checks (flyctl logged in, secrets present
-and well-formed, the three `fly.toml` files, the Bun and group host pins, what DNS answers) and
-prints every command a step would run, with what it does. `--execute <step>` runs one step for
-real. Every command that creates something is skipped when the thing exists, so running a step
-again is safe. The steps are `postgres`, `pds`, `accounts`, `lexicons`, `groups`, `bucket` and
-`web`.
+| Fly app | Hostnames | Image | Volume | Machine | $/month |
+| --- | --- | --- | --- | --- | --- |
+| `dogpark-web` | `dogpark.space`, `www.` (redirects), every community at `*.dogpark.space`, paid communities' own domains | `Dockerfile`, `fly.toml` | none | shared-cpu-2x, 2 GB | 13.39 |
+| `dogpark-db` | none (private: `dogpark-db.flycast`) | Fly Postgres, `infra/postgres/README.md` | 5 GB | shared-cpu-1x, 1 GB | 6.70 + 0.75 |
+| `dogpark-pds` | `pds.dogpark.space`, handles at `*.pack.dogpark.space` | PDS 0.4.600 by digest, `infra/pds/` | `pds_data_v2`, 5 GB | shared-cpu-1x, 1 GB | 6.70 + 0.75 |
+| `dogpark-groups` | `groups.dogpark.space`, groups at `*.groups.dogpark.space` | group host 0.15.0 by digest + Caddy, `infra/groups/` | `groups_data_v2`, 5 GB | shared-cpu-1x, 512 MB | 3.69 + 0.75 |
+| Tigris bucket `dogpark-web-media` | none (private) | uploads, attached to dogpark-web | | | ~0 |
 
-## Where things stand
+All four run in `iad`, **one machine each**, and every deploy passes `--ha=false`. The web app keeps
+the index, the hub, push and the reconciler in one process (`fly.toml`). The PDS and the group host
+keep SQLite on their one volume and must never run twice (`infra/groups/single-machine.mjs`
+refuses a second group host). Every volume takes a daily snapshot, kept 30 days.
 
-**The site is at `https://dogpark.space`** since 15 December 2026 (cutover, step 8, steps 4 to 6).
-The apex A/AAAA records point at `dogpark-web`, `www` (a CNAME to the apex) and `test` answer
-with a 308 to the apex (`hooks.server.ts`), and the apex and `www` certificates are issued. The
-PDS's and the group host's home and logo links point at the apex. What is still open:
+Sizes are the smallest that are safe:
 
-- The final legacy import (step 3) was skipped at cutover: anything done on the old site after
-  10 December is not here yet. Run it when ready (`docs/legacy-import.md`); it only writes what
-  changed.
-- Step 7 (the old site read only on a Railway domain, `LEGACY_SITE_URL`) and step 8 (TTLs).
-- Retiring the trial address: once nobody needs the redirect, delete the `test` record,
-  `fly certs remove test.dogpark.space -a dogpark-web`, and take the trial address out of
-  `PDS_OAUTH_TRUSTED_CLIENTS` (`infra/pds/fly.toml`) and `FOUNDER_ISSUERS` (`infra/groups/fly.toml`),
-  then deploy both.
-- `_acme-challenge.dogpark.space` belongs to the PDS's wildcard certificate, so the apex
-  certificate validates over TLS-ALPN only; `_acme-challenge.www` is the web app's.
+- **The web app** needs 2 CPUs and 2 GB for its media work: two ffmpeg jobs and two large image
+  decodes at once (`fly.toml`).
+- **The PDS** used about 243 MiB in a local container. Upstream asks for 1 GB.
+- **The group host** with its console and Caddy used about 179 MiB, under emulation. 512 MB leaves
+  room.
+- **Postgres:** 1 GB is the smallest size Fly's Postgres image is tuned for.
 
-Before that, all three apps were created and deployed on 10 December 2026 as a trial at
-`https://test.dogpark.space` while the old site stayed at `dogpark.space` on Railway:
-- The old site's members and onions were imported once (977 profiles; the report is in
-  `reports/`). The old site is still live, so the import is run again at cutover; it only writes
-  what changed.
-- Fly gave the cluster Postgres 18 (`flyio/postgres-flex:18.1`); local development uses 17.
-- DNS is in (step 4): `test` for the site, and `pds`, `*` and `_acme-challenge` for the PDS. All
-  three certificates are issued. Starting a sign-in was checked against the PDS (the site shows
-  as a trusted client there) and against bsky.social; a whole sign-in, the confirmation email and
-  claiming a profile still need a person with an inbox.
-- The social space (Dog Park's groups, posts, chats and events, now part of this app) was added
-  on 11 December 2026 and is on at the trial address: `SOCIAL_ENABLED` is `1` in `fly.toml`. The
-  group host runs as `dogpark-groups` with both certificates issued; the site's two accounts
-  exist on the PDS (`app.dogpark.space`, `lexicons.dogpark.space`); the 14 lexicons are published;
-  the `_lexicon`, `groups`, `*.groups` and `_acme-challenge.groups` records are in; the bucket
-  `dogpark-media` is attached. Checked that day with nobody signed in: `/healthz` says
-  `social: ready`; the PDS accepts a sign-in that asks for the social permissions and resolves
-  both permission sets; the group host reads the site's DID document; the service account signs
-  in at the PDS; the bucket takes a write, a read and a delete from the web machine. Still to be
-  done by a person on the live site: start a group, post, chat, upload a picture, get a push
-  notification.
+Raise a size in its `fly.toml`, then deploy that step.
 
-"First deploy", "The social space" and "Cutover" below are how that was done, kept for doing it
-again. "Shutting Dog Park down" and the open items above are what is left.
+The details of each server are in its README: `infra/pds/README.md` (sign-up, retiring accounts,
+handles), `infra/groups/README.md` (who may start a group, the site's vouching, the one-machine
+rule), `infra/postgres/README.md`. Paid communities' own domains: `docs/custom-domains.md`. One
+community on your own server: `docs/self-hosting.md`.
 
-## First deploy
+## Secrets
 
-### 0. Prerequisites
+All in `infra/.secrets.env`, git-ignored, made by `bun scripts/secrets.ts` (generated values and
+blanks; `--add` adds new names to an existing file). Keep a copy in a password manager.
 
-- `flyctl` installed and `fly auth login` done, with a payment method on the org.
-- Access to the registrar's DNS for `dogpark.space`.
-- A Resend account with `dogpark.space` verified as a sending domain (the PDS sends sign-up and
-  password-reset mail through it; `infra/pds/README.md` "Email").
-- Docker, only if the Fly builder has trouble (see "If the remote build fails").
-
-### 1. Secrets
-
-```sh
-bun scripts/secrets.ts            # writes infra/.secrets.env (mode 600), refuses to overwrite
-```
-
-It generates `APP_SECRET`, `OAUTH_PRIVATE_JWK`, `PDS_JWT_SECRET`, `PDS_ADMIN_PASSWORD` and
-`PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX`, and leaves blank lines to fill in by hand:
-
-- `FLY_ORG`: the org slug (`fly orgs list`).
-- `PDS_EMAIL_SMTP_URL`: `smtps://resend:<API key>@smtp.resend.com:465/`.
-- `POSTGRES_SUPERUSER_PASSWORD`: leave it; step 3 fills it in.
-- The hCaptcha values: optional, leave blank unless sign-up spam starts.
-
-The file is git-ignored. **Back it up somewhere private now** (a password manager). The PDS keys in
-it cannot be replaced without breaking every account on the PDS; `infra/pds/README.md` says what
-changing each one costs. `DATABASE_URL` is not in it: `fly postgres attach` sets it on the web app.
-
-A file made before the social space lacks its secrets: `bun scripts/secrets.ts --add` appends
-them without touching the rest ("The social space", S1).
-
-### 2. Look before touching anything
-
-```sh
-bun scripts/deploy.ts
-```
-
-Read the whole output. It ends with the list of commands the three steps would run.
-
-### 3. Postgres
-
-```sh
-bun scripts/deploy.ts --execute postgres
-```
-
-Creates `dogpark-db` (one node, shared-cpu-1x, 1 GB, 10 GB volume), turns on 30 days of daily
-volume snapshots, creates the `dogpark-web` app and attaches it, which sets `DATABASE_URL` on
-`dogpark-web` as a secret. Fly prints the postgres password only once: the script hides it (and
-the connection string `attach` prints) and writes it into `infra/.secrets.env` as
-`POSTGRES_SUPERUSER_PASSWORD`. Copy it to your password manager from there. Backups and restore:
-`infra/postgres/README.md`.
-
-### 4. DNS at the registrar (done alongside steps 5 and 6)
-
-The `pds` and `web` steps allocate each app's addresses before anything else; certificates stay
-pending until these records exist, and a step can simply be run again once they do. Read the
-addresses with `fly ips list -a dogpark-pds` and `fly ips list -a dogpark-web`.
-
-| Name | Type | Value | For |
-| --- | --- | --- | --- |
-| `pds` | A, AAAA | dogpark-pds IPv4, IPv6 | the PDS |
-| `*` | A, AAAA | dogpark-pds IPv4, IPv6 | handles (`alice.dogpark.space`) |
-| `_acme-challenge` | CNAME | the target `fly certs setup '*.dogpark.space' -a dogpark-pds` prints | the wildcard certificate |
-| `test` | A, AAAA | dogpark-web IPv4, IPv6 | the site while it is on trial |
-| `@` (apex) | A, AAAA | dogpark-web IPv4, IPv6 | the site, **at cutover** (step 8) |
-| `www` | A, AAAA | dogpark-web IPv4, IPv6 | redirect to the apex, **at cutover** |
-
-Explicit records win over the wildcard, so `www`, `test`, `pds` and the apex are never caught by `*`.
-Mail records (MX, SPF, DKIM) are not touched. Until cutover the apex and www keep pointing at
-Railway (153.52.255.124 today); a week before, lower their TTL to 300.
-
-A handle label must be 3–18 characters and not one of the PDS's ~1000 reserved words. Take
-`dogpark` (and `onion` if wanted) yourself as soon as the PDS is up, before anyone else can.
-The social space needs `app` and `lexicons` for the site's own accounts; see "Names to take
-first" under "The social space".
-
-### 5. The PDS
-
-```sh
-bun scripts/deploy.ts --execute pds
-```
-
-Creates the app, its IPs and the 5 GB `pds_data` volume (snapshots kept 30 days), imports its
-secrets, adds the `pds.dogpark.space` and `*.dogpark.space` certificates, deploys `infra/pds` and
-checks `https://dogpark-pds.fly.dev/xrpc/_health`. Certificates go green only once the DNS from
-step 4 is in; `fly certs show pds.dogpark.space -a dogpark-pds` shows where they are. Then create
-the first account and check email delivery, handle resolution and the OAuth consent screen by hand
-(`infra/pds/README.md`, "Email", "Handles" and "Branding").
-
-### 6. The web app
-
-```sh
-bun scripts/deploy.ts --execute web
-```
-
-Imports `APP_SECRET` and `OAUTH_PRIVATE_JWK`, adds a certificate for the host of `PUBLIC_URL` in
-`fly.toml` (for the apex, also `www`), and runs `fly deploy`. The build happens on Fly's remote builder; the release
-command `bun scripts/migrate.ts` applies migrations before the new machine starts, and a failed
-migration stops the deploy with the old version still serving. The app answers on
-`https://dogpark-web.fly.dev` straight away; check it there (`/healthz`, `/`, sign-in) before
-cutover. Sign-in and every form on the fly.dev name will not work because `ORIGIN` and the OAuth
-client id are `PUBLIC_URL`; that is expected.
-
-Non-secret settings (`PUBLIC_URL`, `ORIGIN`, `PDS_URL`, `ADMIN_EMAILS`, proxy headers) are in
-`[env]` in `fly.toml`. Change them there and deploy. The request body limit is not one of them:
-the build sets the server's ceiling (`vite.config.ts`) and `hooks.server.ts` holds every request
-but the two media upload routes to 6 MB.
-
-### 7. Import the old site's data
-
-Follow `docs/legacy-import.md`: dry runs against the production database through
-`fly proxy 15432:5432 -a dogpark-db`, read the report, then apply at cutover. That runbook's
-"Cutover" section says how to freeze the old site first.
-
-### 8. Cutover from Railway
-
-1. A week before: lower the TTL on the apex and `www` records to 300.
-2. Freeze the old site's onion-moving features (`docs/legacy-import.md`, "Cutover" step 1).
-3. Final import: dry run, read, apply, dry run again (must write nothing).
-4. Move the site from the trial address to the apex: in `fly.toml` set `PUBLIC_URL` and `ORIGIN`
-   to `https://dogpark.space`, in `infra/pds/fly.toml` set `PDS_HOME_URL` and `PDS_LOGO_URL` to the
-   apex, then `bun scripts/deploy.ts --execute web` (adds the apex and `www` certificates and
-   deploys) and `--execute pds`. The OAuth client id changes with the address, so everyone signed
-   in at the trial address signs in again; nothing else is lost. If the social space is deployed:
-   also set `HOME_URL` in `infra/groups/fly.toml` to the apex and run `--execute groups`. The
-   site's DID becomes `did:web:dogpark.space`, which the group host already believes
-   (`FOUNDER_ISSUERS`); check `https://dogpark.space/.well-known/did.json` answers once the apex
-   is live (`infra/groups/README.md`, "At cutover").
-5. Point the apex and `www` A/AAAA records at `dogpark-web`'s addresses. Delete the old ones.
-   The `test` record and `fly certs remove test.dogpark.space -a dogpark-web` can go afterwards.
-6. Wait for `fly certs show dogpark.space -a dogpark-web` and the `www` one to say Issued, then
-   check `https://dogpark.space/healthz`, sign in with a bsky.social account and with a PDS account,
-   and claim an imported profile.
-7. Keep landing-2026 running on Railway, read only, on a Railway domain. Set
-   `LEGACY_SITE_URL` in `fly.toml` `[env]` to that address so admins can find it, and deploy.
-8. Raise the TTLs back after a day.
-
-Going back during cutover means pointing the apex and `www` back at Railway; nothing on the old
-site was deleted.
-
-## The social space
-
-Dog Park's services become Dog Park's: a group host of our own, the site's two accounts on our
-PDS, its lexicons published under `dogpark.space`, a media bucket, and the web app's new secrets.
-Nothing here touches what already runs, and with `SOCIAL_ENABLED=0` the site behaves as today
-until the last step. Each step says what undoing it costs.
-
-### Before: decisions only you can make
-
-- **Who may start groups.** The host is closed, and the site vouches for its own members
-  (`infra/groups/README.md`, "Who may start a group"). The app does this once
-  `SITE_DID_PRIVATE_JWK` is set and the social space is on: it serves `/.well-known/did.json`
-  and vouches for a member the first time they start a group. Without the key only the operators
-  in `GROUP_HOST_ADMINS` can start groups; members can still join them.
-- **`GROUP_HOST_ADMINS`**: your own DID (and anyone else who should operate the host).
-- **`RESERVED_ADDRESSES`** in `infra/groups/fly.toml`: group addresses nobody may take. Today
-  `www,api,app,admin,help,support,official,dogpark,onion,groups`.
-- **`MEDIA_BUCKET`**: the bucket's name, `dogpark-media` unless you want another. Tigris bucket
-  names are global, so it may be taken.
-- **The group host's logo**: `LOGO_URL` in `infra/groups/fly.toml`, unset until there is one.
-- **Fly plan.** Four always-on machines (web, PDS, Postgres, groups) plus the short-lived machine
-  each web deploy runs migrations on. Fly's Free plan allows three machines, refuses a volume over
-  5 GB and has no Tigris; this needs Pay As You Go, which the org already has a card on for the
-  three apps. If the org is on another plan, check its limits first: the `groups` step stops at
-  the first thing it is refused, and can be run again after.
-
-### Names to take first
-
-The site's two accounts on our PDS are `app.dogpark.space` (the service account the index reads
-groups with) and `lexicons.dogpark.space` (where the lexicons are published). A member signing up
-could take a name before you do. What the PDS (0.6.0, `handle/reserved.js`) does:
-
-| Name | Reserved? | So |
+| Name | Goes to | Cost of changing it |
 | --- | --- | --- |
-| `app` | yes | No member can take it. The accounts step creates `dogpark-svc.dogpark.space` and renames it to `app` with the admin password. |
-| `groups` | yes | No member can take it, so `groups.dogpark.space` never collides with a handle. |
-| `lexicon` | yes | (The singular; not used.) |
-| `lexicons` | **no** | A member could register `lexicons.dogpark.space` today. Run the accounts step as soon as you can. |
-| `dogpark-svc` | no | Taken by the accounts step itself, then renamed away. |
+| `APP_SECRET` | web | Everyone signs in again. |
+| `OAUTH_PRIVATE_JWK` | web | The OAuth client's key; rotate by listing the new key first (`src/lib/server/atproto/keys.ts`). |
+| `SITE_DID_PRIVATE_JWK` | web | The key in `did:web:dogpark.space` that vouches for members on the group host; admissions fail until the host refetches the document. |
+| `PDS_ADMIN_PASSWORD` | PDS **and** web | The web app mints a one-use invite code with it for every sign-up: change both together or nobody can sign up. |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | web | **Required.** The web step stops without both: nobody could sign up. Cloudflare's test keys are refused in production by the app itself. |
+| `SERVICE_ACCOUNT_PASSWORD` | web; the accounts step | Run `--execute accounts` (it sets the account's password to match), then `--execute web`. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web | Every push subscription must be made again. |
+| `SITE_ADMIN_DIDS` | web | Not secret. The operators' DIDs, once their accounts exist on the new PDS. |
+| `FLY_CERTS_TOKEN` | web | Optional. Without it communities' own domains stay pending (`docs/custom-domains.md`). |
+| `COINFLOW_ENV`, `_MERCHANT_ID`, `_API_KEY`, `_WEBHOOK_KEYS`, `_PLAN_MONTH`, `_PLAN_YEAR` | web | Optional. With any empty, billing is off and everything else works. |
+| `BUCKET_NAME`, `AWS_*` | web | Set on the app by the bucket step; leave empty in the file. |
+| `PDS_JWT_SECRET` | PDS | Every PDS session ends. |
+| `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` | PDS | **Never casually.** It signs every account's PLC operations. Keep a second copy apart. |
+| `PDS_EMAIL_SMTP_URL` | PDS | Required; `smtps://resend:<API key>@smtp.resend.com:465/` (`infra/pds/README.md`). |
+| `GROUP_HOST_ADMINS` | groups, as `HOST_ADMINS` | Not secret. The operators' DIDs. |
+| `LEXICON_ACCOUNT_PASSWORD`, `*_ACCOUNT_DID`, `FLY_ORG`, `POSTGRES_SUPERUSER_PASSWORD`, `MEDIA_BUCKET` | the deploy only | |
+| `BACKUP_S3_*`, `BACKUP_RECIPIENT_FILE` | `scripts/backup.ts` only | |
 
-If a name is already held by someone else, the accounts step stops and changes nothing (it never
-resets a password on an account it did not make). For `lexicons` the handle is cosmetic: the
-`_lexicon` TXT record names the account's DID, so the account could be made under another name
-(change `ACCOUNTS.lexicons` in `scripts/deploy.ts`). For `app`, `SERVICE_ACCOUNT_HANDLE` in
-`fly.toml` would change with it.
+The group host makes its own keys (`/data/host-secrets.json`) the first time it starts. Back that
+file up apart (`bun scripts/backup.ts --only groups-keys`), right after the groups step.
 
-### S1. Secrets
+Values reach flyctl on stdin (`fly secrets import --stage`), never on a command line. The scripts
+print names only.
+
+## Changeover from the old Dog Park
+
+On 2026-12-15 the old Dog Park was four Fly apps: `dogpark-app` (the site, at dogpark.space and
+www), `dogpark-pds` (pds and `*.dogpark.space`, 9 accounts: the site's two and 7 people),
+`dogpark-groups` (3 groups, on 0.14.0), `dogpark-stdb` (SpacetimeDB at db.dogpark.space). The
+bucket was `dogpark-media`. The owner decided that all of it, people and groups included, is
+wiped. `*.dogpark.space` now means communities, and handles move to `*.pack.dogpark.space`.
+
+**Decision: reuse `dogpark-pds` and `dogpark-groups`, each on a new, empty volume (`_v2`). Make
+`dogpark-web` and `dogpark-db` new.**
+
+- pds., groups. and `*.groups` keep their IP addresses and certificates, so none of those records
+  changes.
+- What relays and the PLC directory remember is tied to **hostnames**, not apps: relays keep a
+  firehose cursor per hostname, and DIDs name `https://pds.dogpark.space`. New apps would escape
+  none of it. They would only add new IPs, DNS edits and certificate gaps.
+- The PDS gets new keys (JWT secret, admin password, PLC rotation key). The old values stay in
+  `infra/.secrets.old.env`.
+- The new servers' firehoses start above 10000 (`seq-floor.mjs`), past the relays' old cursors
+  (pds 317, groups 98), so relays do not miss the first new accounts.
+- Old identities are **ended properly**, not just left with nothing behind them:
+  1. While the old servers still answer at their names, each old account is deleted on the old PDS,
+     which tells relays on the firehose.
+  2. Then its DID is tombstoned in the PLC directory with the old rotation key.
+  3. Old groups are deleted by their managers (`atgrp group delete`), or tombstoned with the old
+     host's key (`infra/pds/retire.mjs`).
+- The lexicon account (`did:plc:a5tkouiottluzdigug44t4z6`, named by `_lexicon.dogpark.space`) is
+  retired with the rest. A new one, `lexicons.pack.dogpark.space`, is made, and the TXT record
+  changes to it.
+
+### Before the day
+
+Nothing here changes what anyone sees.
+
+1. **Tell the 7 people** with accounts on the old PDS (`retire.mjs list` names them; step 2 shows
+   how to run it) the date, and that their accounts end. Anyone who wants to keep theirs can move it to another PDS before
+   then (`goat account migrate`). `retire.mjs` leaves alone any account whose DID points
+   elsewhere. Ask the managers of oniondao, delhi-ncr-charades and chicago-bike to run
+   `atgrp group delete <group>`, or to say they don't mind a tombstone.
+2. **Lower TTLs** at Namecheap to 5 minutes (Automatic is 30) for `@`, `www`, `*`,
+   `_acme-challenge` and `_lexicon`, at least a day ahead.
+3. **Add the handle records now.** They are harmless: `*.pack` already resolves through `*` to
+   the same PDS.
+
+   | Type | Host | Value |
+   | --- | --- | --- |
+   | A | `*.pack` | `66.241.124.199` |
+   | AAAA | `*.pack` | `2a09:8280:1::244:2b05:0` |
+   | CNAME | `_acme-challenge.pack` | `pack.dogpark.space.j9n3zme.flydns.net.` (dogpark-pds's challenge target. The pds step's `fly certs setup` prints it; check that it is the same.) |
+
+4. **Accounts and keys** (the list at the end of this page).
+5. **Secrets:**
+   ```sh
+   mv infra/.secrets.env infra/.secrets.old.env     # the old PDS's rotation key stays in it
+   bun scripts/secrets.ts                             # the new file
+   $EDITOR infra/.secrets.env                         # FLY_ORG, PDS_EMAIL_SMTP_URL, GROUP_HOST_ADMINS, TURNSTILE_*, BACKUP_*
+   bun scripts/deploy.ts                              # the plan; it says what is still missing
+   ```
+
+### 1. Build the new site alongside
+
+Nothing live changes. dogpark.space stays the old site.
 
 ```sh
-bun scripts/secrets.ts --add --dry-run     # names it would add, writes nothing
-bun scripts/secrets.ts --add               # appends them to infra/.secrets.env
+bun scripts/deploy.ts --execute postgres    # dogpark-db, dogpark-web created and attached
+bun scripts/deploy.ts --execute bucket      # dogpark-web-media
+bun scripts/deploy.ts --execute web         # deploys; migrations run as the release command
 ```
 
-`--add` reads only the names already in the file and appends the missing ones in a dated section;
-no existing line changes. It generates `SERVICE_ACCOUNT_PASSWORD`, `LEXICON_ACCOUNT_PASSWORD`,
-`SITE_DID_PRIVATE_JWK` and a `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` pair, sets `MEDIA_BUCKET`,
-and leaves blank `GROUP_HOST_ADMINS` (fill it in), `SERVICE_ACCOUNT_DID` and
-`LEXICON_ACCOUNT_DID` (the accounts step fills them in) and the four bucket values (leave them;
-`fly storage create` sets them on the app). Back the file up again.
+**Check:** `curl https://dogpark-web.fly.dev/healthz` answers `ok`. Sign-in cannot work yet (its
+OAuth client is dogpark.space).
+**Destroys:** nothing.
+**Way back:** `fly apps destroy dogpark-web dogpark-db` and `fly storage destroy dogpark-web-media`.
 
-The group host has no secrets in this file: it makes its own keys (`host-secrets.json`) on its
-volume the first time it starts. Copy that file off after S5 (`infra/groups/README.md`, "What
-must never be lost").
-
-Undo: delete the appended section. Nothing outside the file has changed.
-
-### S2. Look
+### 2. Retire the old accounts and groups (the start of the downtime)
 
 ```sh
-bun scripts/deploy.ts accounts lexicons groups bucket web
+bun scripts/deploy.ts --execute --wipe retire
 ```
 
-### S3. The site's accounts on the PDS
+It refuses to start unless the new site answers at dogpark-web.fly.dev. In order (the dry run prints
+each with its exact command):
+
+1. The old site's machine is **cordoned**: Fly stops routing to it. **dogpark.space is down from
+   here** until step 5. Undo: `fly machine uncordon <id> -a dogpark-app`.
+2. A snapshot of each old volume (pds_data, groups_data, stdb_data).
+3. The old group host's `host-secrets.json` is copied to `infra/.secrets.old-groups-host.json`.
+   Put it in the password manager.
+4. `retire.mjs` goes into the old PDS, and `list` shows every account and where its DID points.
+5. **The step stops and waits.** Check the account list, the groups the old host still has, the
+   snapshots and the saved keys. It goes on only when you type `end them`; Enter stops it with
+   every old account and group still there.
+6. **Point of no return.** The remaining old groups are tombstoned in the PLC directory.
+7. Every old account is deleted on the old PDS (relays see `#account` deleted), then tombstoned
+   with the old rotation key. Accounts that moved away are left alone.
+8. You wait until the relay has read the deletions:
+   `curl 'https://bsky.network/xrpc/com.atproto.sync.getHostStatus?hostname=pds.dogpark.space'`.
+   Its seq rises from 317 by about two per account.
+
+**Check:** `curl https://plc.directory/did:plc:a5tkouiottluzdigug44t4z6` answers 404 "DID not
+available". The other 8 DIDs answer the same.
+**Destroys:** every old account, group and identity. It cannot be undone: a snapshot brings back
+data, not identities.
+**Way back:** before substep 6, uncordon the old site and stop. After it, forward only.
+
+### 3. Free the names
 
 ```sh
-bun scripts/deploy.ts --execute accounts
+bun scripts/deploy.ts --execute --wipe changeover
 ```
 
-Opens `fly proxy` to the PDS (its admin API never goes over the internet), creates
-`lexicons.dogpark.space` and `app.dogpark.space` (as above), saves their DIDs into
-`infra/.secrets.env`, and prints the TXT record for S4. Run again, it finds both and only makes
-sure the passwords match the file. Neither account holds anything yet.
+1. The certificates for dogpark.space and www come off `dogpark-app`, `*.dogpark.space` comes off
+   `dogpark-pds`, and `db.dogpark.space` comes off `dogpark-stdb`. Each hostname can be on only
+   one app.
+2. The old PDS and group host machines are destroyed. Their volumes stay, detached, until
+   cleanup.
+3. The SpacetimeDB machine is stopped.
 
-Undo: delete each with `com.atproto.admin.deleteAccount` and the admin password (through
-`fly proxy 13000:3000 -a dogpark-pds`), before S5 and S9 use them. Then `lexicons` is free for
-anyone again.
+At Namecheap, delete `db` (A and AAAA).
+**Destroys:** the old machines and those four certificates. The old volumes and snapshots stay.
 
-### S4. DNS for the social space
+### 4. The new PDS and group host, on the same names
 
-| Name | Type | Value | For |
+```sh
+bun scripts/deploy.ts --execute pds         # pds_data_v2, new secrets, *.pack cert, deploy, firehose floor 10000, requestCrawl
+bun scripts/deploy.ts --execute accounts    # lexicons.pack.dogpark.space, app.pack.dogpark.space
+bun scripts/deploy.ts --execute lexicons    # publishes lexicons/space/dogpark
+bun scripts/deploy.ts --execute groups      # groups_data_v2, HOST_ADMINS, deploy, firehose floor 10000
+bun scripts/backup.ts --only groups-keys    # the new host-secrets.json, off Fly, now
+```
+
+At Namecheap, set `_lexicon` TXT to `did=<LEXICON_ACCOUNT_DID>` (the accounts step prints it).
+**Checks:**
+
+- `curl https://pds.dogpark.space/xrpc/_health` and `curl https://groups.dogpark.space/xrpc/_health`.
+- `curl https://app.pack.dogpark.space/.well-known/atproto-did` prints the new service DID.
+- The pds step's `fly certs setup '*.pack.dogpark.space'` says Ready.
+
+**Destroys:** nothing more.
+
+### 5. Point dogpark.space at the new site (the end of the downtime)
+
+```sh
+bun scripts/deploy.ts --execute hostnames   # certificates for dogpark.space, www, *.dogpark.space on dogpark-web
+```
+
+Then at Namecheap (Advanced DNS). The step prints dogpark-web's addresses and the challenge target:
+
+| Type | Host | Was | Becomes |
 | --- | --- | --- | --- |
-| `_lexicon` | TXT | `did=<LEXICON_ACCOUNT_DID>` (the accounts step prints it) | PDSs find `space.dogpark.*` lexicons |
-| `groups` | A, AAAA | dogpark-groups IPv4, IPv6 | the group host and its console |
-| `*.groups` | A, AAAA | dogpark-groups IPv4, IPv6 | each group's address (`book-club.groups.dogpark.space`) |
-| `_acme-challenge.groups` | CNAME | the target `fly certs setup '*.groups.dogpark.space' -a dogpark-groups` prints | the wildcard certificate |
+| A | `@` | 66.241.125.231 (dogpark-app) | dogpark-web IPv4 |
+| AAAA | `@` | 2a09:8280:1::244:2b03:0 | dogpark-web IPv6 |
+| A | `www` | 66.241.125.231 | dogpark-web IPv4 |
+| AAAA | `www` | 2a09:8280:1::244:2b03:0 | dogpark-web IPv6 |
+| A | `*` | 66.241.124.199 (dogpark-pds) | dogpark-web IPv4 |
+| AAAA | `*` | 2a09:8280:1::244:2b05:0 | dogpark-web IPv6 |
+| CNAME | `_acme-challenge` | dogpark.space.j9n3zme.flydns.net | what `fly certs setup '*.dogpark.space' -a dogpark-web` prints |
+| A, AAAA | `*.pack` | (added before the day) | unchanged: dogpark-pds |
+| CNAME | `_acme-challenge.pack` | (added before the day) | unchanged |
+| A, AAAA | `db` | 66.241.125.129 / …2b08:0 | deleted (step 3) |
+| TXT | `_lexicon` | did=did:plc:a5tkouiottluzdigug44t4z6 | did=<new LEXICON_ACCOUNT_DID> (step 4) |
+| | `pds`, `groups`, `*.groups`, `_acme-challenge.groups`, MX, SPF, `resend._domainkey`, `send` | | unchanged |
 
-The last three need the app's addresses, so add them after the `groups` step (S6) has allocated
-them (`fly ips list -a dogpark-groups`); the TXT record can go in right away. Today
-`groups.dogpark.space` and everything under it are answered by the `*` record, i.e. by the PDS.
-Once `groups` has records of its own, names under it no longer fall to `*`, which is why
-`*.groups` needs its own records. Do not add a wildcard TXT.
+Change `_acme-challenge` first: the wildcard validates over DNS and is usually ready in a minute or
+two. The apex and www validate over TLS-ALPN once their A/AAAA records point at dogpark-web.
 
-Undo: delete the records. Deleting `_lexicon` makes sign-in fall back as described in S5.
+**Checks:** the step ends with them. Run them again until they pass:
 
-### S5. Publish the lexicons
+- `fly certs setup <name> -a dogpark-web` says Ready for each name.
+- `curl -I https://dogpark.space/healthz` and `curl -I https://www.dogpark.space/` (a 308 to the
+  apex).
+- `bun scripts/deploy.ts` shows every DNS line ✓.
+- Sign in at dogpark.space with a new account from /signup.
 
-```sh
-bun scripts/deploy.ts --execute lexicons
-```
+**Downtime:** from step 2.1 to here, about 45–60 minutes: retire about 10 (mostly waiting for the
+relay), changeover 5, the PDS and group host builds and deploys 15–20, the accounts 2, certificates
+and DNS 10–15 at a 5-minute TTL. Only the old site is affected before step 2.
 
-Checks every file in `lexicons/space/dogpark`, then writes each as a `com.atproto.lexicon.schema`
-record of `lexicons.dogpark.space` (through `fly proxy`). Run it again after any change to a file
-there.
+### 6. Afterwards
 
-**Until the `_lexicon` record and these lexicons both exist, no PDS can resolve
-`include:space.dogpark.authFull`**, the permission set the sign-in asks for when the social space
-is on. Sign-in then falls back to the scopes it asks for today, and the social space is
-unavailable to that session (the member signs in again once it resolves). A PDS remembers a
-failed lookup for about five minutes, so a sign-in tried before the record existed keeps falling
-back for that long. To check: `dig +short TXT _lexicon.dogpark.space`.
+- Make your account at dogpark.space/signup. Put your DID in `SITE_ADMIN_DIDS` and
+  `GROUP_HOST_ADMINS`, then run `--execute web` and `--execute groups`.
+- Make Bonfire. An empty database has no communities, so `bonfire.dogpark.space` is a 404 until it
+  is made.
+- Raise TTLs back to Automatic.
+- **Cleanup**, a week or more later, once nothing more is needed from the old data:
+  `bun scripts/deploy.ts --execute --wipe cleanup`. It destroys `dogpark-app`, `dogpark-stdb` (with
+  stdb_data and its snapshots), the bucket `dogpark-media`, and the detached `pds_data` and
+  `groups_data`. Until then the two old volumes cost $1.50 a month. Keep
+  `infra/.secrets.old.env` and `infra/.secrets.old-groups-host.json` in the password manager: they
+  can still tombstone an old DID that was missed.
 
-Undo: delete the records from the account (`com.atproto.repo.deleteRecord`), or leave them;
-they are harmless.
-
-### S6. The group host
-
-```sh
-bun scripts/deploy.ts --execute groups
-```
-
-Creates `dogpark-groups`, its IPs and its one 5 GB `groups_data` volume (snapshots kept 30
-days), sets `HOST_ADMINS` from `GROUP_HOST_ADMINS`, adds the `groups.dogpark.space` and
-`*.groups.dogpark.space` certificates, deploys `infra/groups` (group host 0.15.0, pinned by
-digest), and checks `https://dogpark-groups.fly.dev/xrpc/_health`. Add the S4 records it needs,
-then `fly certs show groups.dogpark.space -a dogpark-groups` until both are Issued. Then: copy
-`/data/host-secrets.json` into your password manager (`infra/groups/README.md`, "Backups"), and
-check `https://groups.dogpark.space/xrpc/_health` and that the console loads at
-`https://groups.dogpark.space`.
-
-Undo, before any group exists: `fly apps destroy dogpark-groups` (takes the machine, volume and
-certificates; nothing else depends on it while `SOCIAL_ENABLED=0`). After groups exist, there is
-no undo: destroying it destroys those groups. Back up first.
-
-### S7. The media bucket
+## Day to day
 
 ```sh
-bun scripts/deploy.ts --execute bucket
+bun scripts/deploy.ts web                 # read the plan
+bun scripts/deploy.ts --execute web       # build on Fly, migrate, replace the machine (a few seconds down)
 ```
 
-`fly storage create --name dogpark-media --app dogpark-web` makes a private Tigris bucket and
-sets `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` and
-`AWS_SECRET_ACCESS_KEY` on `dogpark-web` itself. Fly applies them at once: the app gets a new
-release and its machine restarts (a few seconds; with `SOCIAL_ENABLED=0` the site does not read
-them). It prints the keys once; the script does not show that output, and the app is where they
-live. If they are ever
-lost, make a new access key in the Tigris dashboard (`fly storage dashboard dogpark-media`),
-paste the four values into `infra/.secrets.env`, and run the web step.
+The PDS and the group host are upgraded on purpose, one version at a time (each README,
+"Upgrades"). Take a snapshot first. If the remote builder fails, add `--local-only` to the printed
+`fly deploy` and build with your own Docker.
 
-Undo: `fly storage destroy dogpark-media` and `fly secrets unset BUCKET_NAME AWS_ENDPOINT_URL_S3
-AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY -a dogpark-web`. Free while it is empty;
-after members upload, it deletes their media.
+**Rollback** of an image: `fly releases -a <app> --image`, then
+`fly deploy --config <its fly.toml> --image <ref> --ha=false`. A release that migrated data, such
+as a database migration (they only go forward) or a PDS or group host upgrade, also needs the
+volume or database restored from before it (below).
 
-### S8. The web app's secrets
+## Backups off Fly
+
+Fly's daily snapshots live with Fly. `scripts/backup.ts` keeps a copy somewhere else:
+
+- `pg_dump` of the database
+- a consistent archive of the PDS and of the group host, made in the running machines by their
+  `backup.mjs` (SQLite copied with `VACUUM INTO`)
+- the group host's `host-secrets.json`, stored apart
+
+Each piece is encrypted with gpg to a public key, then sent to an S3-compatible bucket outside Fly
+with a manifest of sizes and checksums.
 
 ```sh
-bun scripts/deploy.ts --execute web
+bun scripts/backup.ts                       # everything; prints names and sizes
+bun scripts/backup.ts list                  # what the bucket holds
+bun scripts/backup.ts fetch <stamp> --to ./restore    # download, decrypt (your private key), verify checksums
 ```
 
-The same web step as always; it now also stages `SERVICE_ACCOUNT_PASSWORD`,
-`SITE_DID_PRIVATE_JWK`, the VAPID pair and (if pasted) the bucket values, then deploys. With
-`SOCIAL_ENABLED=0` the site does not read them. The step refuses to go on if only one VAPID key
-or some of the bucket values are set, or if the site key is the OAuth key.
+**Set up once:**
 
-Undo: `fly secrets unset <names> -a dogpark-web`. Changing the VAPID pair later drops every push
-subscription; changing `SERVICE_ACCOUNT_PASSWORD` needs `--execute accounts` again, then a deploy.
+1. **A bucket** at another provider, for example Backblaze B2 (the first 10 GB are free, then about
+   $6 per TB a month). Make one key that may write and read that bucket only, with no right to
+   delete, and add lifecycle rules:
+   - `dogpark-fly/`: keep 90 days
+   - `keys/`: keep forever
 
-### S9. Turn it on
+   Put the endpoint, bucket and key in `BACKUP_S3_*`.
+2. **A gpg key that exists only offline:**
+   ```sh
+   gpg --quick-gen-key "Dog Park backups" ed25519 cert never
+   gpg --quick-add-key <fingerprint> cv25519 encr never
+   gpg --armor --export <fingerprint> > infra/backup-recipient.asc
+   ```
+   Commit only the public `.asc`. Back up the private key with `gpg --export-secret-keys`, to paper
+   or a password manager. Without it no backup can be read.
 
-When S3 to S8 are done and the app's social code is ready for production: set
-`SOCIAL_ENABLED = "1"` in `fly.toml` and `bun scripts/deploy.ts --execute web`. `/healthz` says
-on its second line whether the social space started; if a value is missing it answers 503 for
-the social routes only, and the log names the variable. Then sign in again (to grant the new
-scopes), start a group, post in it, upload a picture.
+**Schedule:** run it daily from any machine with flyctl, pg_dump and gpg, with cron or launchd:
 
-Three things to know on the day:
+```
+15 4 * * *  cd ~/dogpark && bun scripts/backup.ts >> ~/dogpark-backup.log 2>&1
+```
 
-- **Keep it to one machine.** With the social space on, the web process keeps part of the index
-  in memory and sends live updates from inside the process (the comment at the top of
-  `fly.toml` lists everything that assumes it is alone). A second machine would serve stale
-  reads and miss updates. Do not scale `dogpark-web` out while `SOCIAL_ENABLED` is 1.
-- **The first ten minutes.** A PDS caches our OAuth client metadata for ten minutes. Until it
-  refetches, it does not know the new scopes, so a member who signs in during that window gets
-  in without them and is asked for one more permission the next time they sign in. Nobody is
-  locked out, and waiting ten minutes before telling people avoids it.
-- **Everyone signs in once more.** Members who were signed in before the switch see "one more
-  permission" on the social pages until they sign in again; the rest of the site is unaffected.
+It needs a Fly token that can SSH into dogpark-pds and dogpark-groups and proxy to dogpark-db. An
+org-scoped deploy token is the narrowest that does all three. A GitHub Actions cron job could run
+it too, with `FLY_API_TOKEN` and the `BACKUP_*` values as repository secrets, but none is set up:
+CI here never touches production.
 
-Undo: `SOCIAL_ENABLED = "0"` and deploy. Groups stay on the host and the index stays in
-Postgres; turning it back on picks up where it was.
-
-### Trying it locally first
-
-The local atproto network runs everything above on this machine: PLC, a PDS with the site's two
-accounts and the lexicons, a mailbox, the https front, and the group host at the same pinned
-version, closed, believing the site's local DID. Needs Node, Bun and Docker (the group host image
-is linux/amd64 only; it runs under emulation on Apple silicon).
+**Restore from an archive:**
 
 ```sh
-./scripts/atproto-dev/start.sh                 # DOGPARK_APP_PORT=5183 to use another dev-server port
-bun scripts/atproto-dev/check.ts               # 12 checks: every service, the accounts, lexicons resolve
-bun scripts/atproto-dev/vouch.ts               # 23 checks: the closed host and the site's vouching
-bun run db:setup                               # a dev database (DATABASE_URL), if not already made
-./scripts/atproto-dev/app-dev.sh               # the dev server with .data/app.env, behind the https front
-bun scripts/atproto-dev/e2e.ts                 # the sign-in end-to-end test (needs DATABASE_URL)
-bun scripts/atproto-dev/social-e2e.ts          # the social space end to end; runs its own dev server (docs/auth.md)
-./scripts/atproto-dev/stop.sh                  # stops all of it, the group host container included
+bun scripts/backup.ts fetch <stamp> --to ./restore
 ```
 
-`app-dev.sh` loads `scripts/atproto-dev/.data/app.env` (PDS, PLC, OAuth key, group host URL and
-DID, service account, site key) and serves on the port the https front forwards to; open
-`https://app.dogpark.internal:2443` (docs/auth.md has the hosts entry and the certificate). To
-run the dev server another way, export that file's variables first. To try the host open
-instead of closed: `GROUP_HOST_INVITE_REQUIRED=false ./scripts/atproto-dev/start.sh`.
+Then put each piece back:
 
-## Shutting Dog Park down
+- **The database:** `fly proxy 15432:5432 -a dogpark-db`, then
+  `pg_restore --clean --if-exists --no-owner -h 127.0.0.1 -p 15432 -U postgres -d dogpark ./restore/db.dump`.
+  Stop dogpark-web first (`fly scale count 0 -a dogpark-web`), then deploy it again.
+- **The PDS:** `infra/pds/README.md`, "Restore".
+- **The group host and `host-secrets.json`:** `infra/groups/README.md`, "Restore".
 
-Once Dog Park's social space is running and anything worth keeping from Dog Park is copied, its
-Fly resources can go. In this order, each after a backup if you want one
-(`../dogpark/infra/README.md`, "Backups": its PDS archive, its group host archive and
-`host-secrets.json`):
+**Rehearsed** on 2026-12-15, locally, against the self-hosted compose (`infra/selfhost`, the same
+images), with an S3-compatible server in Docker:
 
-1. Its apps, four: `dogpark-app`, `dogpark-stdb`, `dogpark-groups`, `dogpark-pds`
-   (`fly apps destroy <app>`). That takes their machines, IPs, certificates (`dogpark.space`,
-   `www.dogpark.space`, `pds.dogpark.space`, `*.dogpark.space`, `groups.dogpark.space`,
-   `*.groups.dogpark.space`, `db.dogpark.space`) and volumes (`pds_data`, `groups_data`,
-   `stdb_data`) with them. Destroying `dogpark-pds` ends every `*.dogpark.space` account,
-   its service account `app.dogpark.space` and lexicon account `lexicons.dogpark.space`
-   included; nothing of Dog Park's depends on them. Check with `fly volumes list -a <app>`
-   before, and `fly apps list` after.
-2. Its bucket: `fly storage destroy dogpark-media` (or whatever its `MEDIA_BUCKET` was). This
-   deletes every file in it.
-3. Its DNS records for `dogpark.space`: the apex and `www`, `pds`, `*`, `_acme-challenge`,
-   `groups`, `*.groups`, `_acme-challenge.groups`, `db`, and the `_lexicon` TXT. Leave mail
-   records if the domain still receives mail.
+1. Seeded: a database row, a person's account with a post, the group host's keys, an uploaded
+   file.
+2. `bun scripts/backup.ts --target compose`. Five pieces were encrypted and sent. The encrypted
+   files did not contain the plain text.
+3. Every volume was wiped, and the services started empty.
+4. `fetch` (in a container holding the private key) verified every checksum.
+5. Restored by the steps in `docs/self-hosting.md`.
 
-Undo: none after step 1; that is what the backups are for. Saved per month: about $44 (Dog Park's
-own estimate in `../dogpark/infra/README.md`, "Costs").
+After the restore:
 
-## Later deploys
+- the row was back
+- the person signed in with their old password, and their post had the same CID
+- the group host served the same `did:web` key
+- the file was back
+- the web app's service account connected
 
-```sh
-bun scripts/deploy.ts web                 # dry run: checks plus what it would do
-bun scripts/deploy.ts --execute web       # ship
-fly logs -a dogpark-web                  # watch it
-```
+The Fly side of the same commands (`fly proxy` + `pg_dump`, `fly ssh` + `sftp get`) has not been
+run.
 
-A deploy replaces the one machine, so there are a few seconds of 502s while the new one starts
-(`kill_timeout` 30 s lets in-flight requests finish). Migrations run first, so a migration must
-work with both the old and the new code: add columns and tables in one deploy, drop them in a later
-one.
+## What it costs
 
-The PDS: change `infra/pds/fly.toml` or the image pin in `infra/pds/Dockerfile`, then
-`bun scripts/deploy.ts --execute pds`. Read the PDS release notes before moving the pin.
-
-The group host: one version at a time, `infra/groups/README.md` "Upgrades". The lexicons: after
-changing a file in `lexicons/space/dogpark`, `bun scripts/deploy.ts --execute lexicons`.
-
-## Rollback
-
-```sh
-fly releases -a dogpark-web --image      # find the last good image
-fly deploy -a dogpark-web --image <registry.fly.io/dogpark-web:deployment-…>
-```
-
-This redeploys the old code; it does **not** undo migrations, and the release command runs again
-(a no-op, everything is applied). That is why migrations must stay backwards compatible. If a
-migration itself destroyed data, restore the database from a snapshot
-(`infra/postgres/README.md`, "Restore") and repoint `DATABASE_URL`.
-
-Secrets: `fly secrets list -a dogpark-web` shows names and digests. Changing `APP_SECRET` signs
-everyone out; changing `OAUTH_PRIVATE_JWK` breaks OAuth sessions in flight. Never change either as
-a rollback.
-
-## If the remote build fails
-
-The Dockerfile pins `oven/bun:1.4.5` by digest and was built and run locally for linux/arm64 and
-linux/amd64. If Fly's builder fails, build on your machine instead:
-
-```sh
-fly deploy -a dogpark-web --local-only   # needs Docker running locally
-```
-
-## The www redirect
-
-`www.dogpark.space` must send people to `https://dogpark.space` with a 308. That needs a few lines at
-the top of `handle` in `src/hooks.server.ts` (proposed alongside this runbook; `ORIGIN` makes
-`event.url` always say `dogpark.space`, so the `Host` header is what tells the two apart).
-Static files under `www` are served before hooks run, so they answer on both names, which is
-harmless.
-
-## What it costs (Fly list prices, per month)
+Fly list prices per month, read 2026-12-15:
 
 | | |
 | --- | --- |
-| dogpark-web, shared-cpu-1x 1 GB, always on | about $5.70 |
-| dogpark-pds, shared-cpu-1x 1 GB + 5 GB volume | about $6.50 |
-| dogpark-db, shared-cpu-1x 1 GB + 10 GB volume | about $8.20 |
-| Snapshots beyond the free allowance, bandwidth | cents at this size |
-| Shared IPv4 and IPv6 addresses, certificates (up to 10 hostnames) | free |
+| dogpark-web, shared-cpu-2x 2 GB | $13.39 |
+| dogpark-db, shared-cpu-1x 1 GB + 5 GB volume | $6.70 + $0.75 = $7.45 |
+| dogpark-pds, shared-cpu-1x 1 GB + 5 GB volume | $6.70 + $0.75 = $7.45 |
+| dogpark-groups, shared-cpu-1x 512 MB + 5 GB volume | $3.69 + $0.75 = $4.44 |
+| Certificates: 4 hostnames (dogpark.space, www, pds, groups) | $0 (the first 10 are free) |
+| Wildcards: `*.dogpark.space`, `*.pack.dogpark.space`, `*.groups.dogpark.space` | 3 × $1 = $3.00 |
+| Snapshots, 30 days of three small volumes | $0 while under 10 GB in all ($0.08/GB after) |
+| IPv4 (shared) and IPv6 | $0 |
+| Tigris media and outbound traffic | about $0 at launch ($0.02/GB stored; $0.02/GB out in North America) |
+| **Total** | **13.39 + 7.45 + 7.45 + 4.44 + 3.00 = $35.73** |
 
-About $20 a month in all, before the social space.
+On top of that:
 
-### What the social space adds (an estimate)
+- **Until cleanup:** the two old detached volumes cost +$1.50, and `dogpark-app` and
+  `dogpark-stdb` cost what they do now (destroyed at cleanup).
+- **Per community's own domain:** +$0.10 after 6 more hostnames, and +$1 each for member handles.
+- **Off Fly:** the backup bucket costs ~$0 under 10 GB at B2. Turnstile, Resend (100 emails a day)
+  and Coinflow have no monthly fee (Coinflow takes its cut per payment).
 
-From the sizes in the `fly.toml` files, at the prices Dog Park read from fly.io/docs/about/pricing
-on 7 December 2026 (`../dogpark/infra/README.md`, "Costs"). Those are higher than the figures
-above for the same machine size ($6.70 against $5.70 for shared-cpu-1x 1 GB), so the table above
-may be out of date too; check the pricing page before relying on either.
+## When something is down
 
-| Change | Per month |
-| --- | --- |
-| dogpark-groups, shared-cpu-1x 1 GB, always on | about $6.70 |
-| its 5 GB volume ($0.15/GB) | about $0.75 |
-| the `*.groups.dogpark.space` wildcard certificate (wildcards are $1 each; `groups.dogpark.space` fits in the free single hostnames) | about $1 |
-| dogpark-web grows from shared-cpu-1x 1 GB to shared-cpu-2x 2 GB (`fly.toml`, for media work) | about +$7.70 (to about $13.40) |
-| Tigris: $0.02 per GB stored, requests by the thousand, no egress charge | cents until members upload a lot |
-| **Total added** | **about $16 a month**, so about $36 in all |
+`fly status -a <app>`, `fly logs -a <app>`, then:
 
-The existing `*.dogpark.space` wildcard is probably also $1 a month already. Shutting Dog Park
-down saves its own (about $44 a month by its estimate).
+- **Everything:** check DNS and certificates. Run `bun scripts/deploy.ts` for the DNS report, and
+  `fly certs setup <name> -a <app>`. Let's Encrypt allows 5 failed validations per hostname an
+  hour, so fix DNS before retrying.
+- **The web app:** `curl https://dogpark.space/healthz` (it answers on any host). The second line
+  says where the social side is. `social: failed` with `createSession` in the logs means the
+  service account's password: run `--execute accounts`, then `--execute web`. If Postgres is
+  unreachable at start, pages answer 503 with Retry-After and recover by themselves:
+  `fly status -a dogpark-db`.
+- **Nobody can sign up:** check that dogpark-web has `PDS_ADMIN_PASSWORD` equal to the PDS's, and
+  the Turnstile keys. The widget must list the hostname dogpark.space.
+- **The PDS, the group host, Postgres:** their READMEs, "When it is down".
+
+## Accounts, keys and money only the owner can provide
+
+1. **Fly:** the org must be on a paid plan (it already runs four machines). Run
+   `fly tokens create deploy -a dogpark-web --name custom-domains --expiry 8760h` into
+   `FLY_CERTS_TOKEN` after the postgres step creates the app.
+2. **Cloudflare Turnstile:** one widget, managed mode, hostname `dogpark.space` only. Community
+   subdomains and custom domains never show it. Its site key and secret key go into
+   `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`.
+3. **Resend:** an API key with sending access for dogpark.space, into `PDS_EMAIL_SMTP_URL`
+   (`infra/pds/README.md`). The domain's records are already there.
+4. **Backups:** the off-Fly bucket and its key, and the offline gpg key (above).
+5. **Coinflow**, when approved: the set-up list is in `docs/communities.md`, "Coinflow dashboard
+   setup (owner)". The webhook URL is `https://dogpark.space/webhooks/coinflow`. Coinflow's
+   source addresses are published, but no allowlist is built: signatures are checked.
+6. **Namecheap:** the DNS edits in "Before the day" and in steps 3, 4 and 5.
+7. **People:** tell the 7 old account holders and the 3 groups' managers (Before the day, 1).

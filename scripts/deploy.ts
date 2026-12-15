@@ -309,6 +309,20 @@ function manual(plan: Plan, what: string, lines: string[] = []) {
 	for (const line of lines) console.log(`      ${line}`);
 }
 
+/**
+ * Stops a running step until you have looked and typed `word`. Anything else (Enter, no terminal)
+ * ends the run with nothing further changed. A dry run only prints that it would stop here.
+ */
+function pauseUntil(plan: Plan, word: string, what: string, lines: string[] = [], wayBack = '') {
+	manual(plan, what, lines);
+	if (!plan.execute) {
+		console.log(`      (a real run stops here until you type "${word}")`);
+		return;
+	}
+	const typed = prompt(`      Type "${word}" to go on, or press Enter to stop:`);
+	if (typed?.trim() !== word) fail(`Stopped before the next command.${wayBack ? ` ${wayBack}` : ''} Run the same step again to continue from here.`);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Background tunnel to the PDS (`fly proxy`), for the two steps that talk to it as its admin
 
@@ -819,14 +833,23 @@ async function stepWeb(plan: Plan, { values, fleet }: Context) {
 }
 
 /** The groups the old group host holds, from its public listRepos (read-only). */
-async function oldGroups(): Promise<string[]> {
+/** The DIDs of the accounts (or groups) a server still lists, or null when it did not answer. */
+async function listedRepos(host: string): Promise<string[] | null> {
 	try {
-		const res = await fetch(`https://groups.${DOMAIN}/xrpc/com.atproto.sync.listRepos?limit=1000`, { signal: AbortSignal.timeout(8000) });
-		if (!res.ok) return [];
+		const res = await fetch(`https://${host}.${DOMAIN}/xrpc/com.atproto.sync.listRepos?limit=1000`, { signal: AbortSignal.timeout(8000) });
+		if (!res.ok) return null;
 		const body = (await res.json()) as { repos?: Array<{ did: string; active?: boolean }> };
-		return (body.repos ?? []).map((r) => r.did);
+		return Array.isArray(body.repos) ? body.repos.map((r) => r.did) : null;
 	} catch {
-		return [];
+		return null;
+	}
+}
+
+async function answersOk(url: string): Promise<boolean> {
+	try {
+		return (await fetch(url, { signal: AbortSignal.timeout(8000) })).ok;
+	} catch {
+		return false;
 	}
 }
 
@@ -846,6 +869,11 @@ async function stepRetire(plan: Plan, { fleet }: Context) {
 	const groupsOld = oldMachine(fleet, APPS.groups);
 	if (fleet.loggedIn && !pdsOld) note('The old PDS machine is gone: this step has already been done, or is not needed.');
 	note(`Relay now, pds.${DOMAIN}: ${await relaySeq(`pds.${DOMAIN}`)}; groups.${DOMAIN}: ${await relaySeq(`groups.${DOMAIN}`)}`);
+
+	// Nothing old is touched until what replaces it is running.
+	const ready = await answersOk(`https://${APPS.web.name}.fly.dev/healthz`);
+	if (plan.execute && !ready) fail(`The new site does not answer at https://${APPS.web.name}.fly.dev/healthz. Run the postgres, bucket and web steps first; nothing was changed.`);
+	if (!ready) note(`The new site does not answer at ${APPS.web.name}.fly.dev yet. A real run stops here until it does.`);
 
 	for (const m of fleet.machines.get(OLD.web) ?? [{ id: '<machine>', state: '?', mounts: [] }]) {
 		await command(
@@ -874,11 +902,21 @@ async function stepRetire(plan: Plan, { fleet }: Context) {
 	await command(plan, 'Copy retire.mjs into the old PDS machine (its image predates the file; /tmp empties on restart).', ['fly', 'ssh', 'sftp', 'put', 'infra/pds/retire.mjs', '/tmp/retire.mjs', '-a', APPS.pds.name], { skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone' });
 	await command(plan, 'List every account on the old PDS and where its DID points (read-only).', ['fly', 'ssh', 'console', '-a', APPS.pds.name, '-C', 'node /tmp/retire.mjs list'], { skip: fleet.loggedIn && !pdsOld && 'the old PDS is gone' });
 
-	const groups = await oldGroups();
-	manual(plan, 'Make sure each old group was ended by its managers, the proper way, while the old host answers:', [
-		'atgrp group delete <group>     (run by a manager of that group)',
-		`Groups the old host still lists: ${groups.length ? groups.join(', ') : 'none (or it did not answer)'}`
-	]);
+	const listed = await listedRepos('groups');
+	if (listed === null && groupsOld && plan.execute) fail(`The old group host did not say which groups it has, so they cannot be ended. Nothing was deleted. Check https://groups.${DOMAIN}/xrpc/_health, then run this step again.`);
+	const groups = listed ?? [];
+	pauseUntil(
+		plan,
+		'end them',
+		'LAST LOOK. Everything after this is for good. Check:',
+		[
+			'1. The account list above is the old Dog Park\'s, and everyone on it has been told.',
+			`2. Groups the old host still lists: ${listed === null ? 'it did not answer' : groups.length ? groups.join(', ') : 'none'}. A manager can still end one the proper way: atgrp group delete <group>`,
+			`3. The three snapshots are there: fly volumes snapshots list <volume id> (one can take a few minutes to finish).`,
+			`4. ${OLD_GROUP_KEYS_FILE} and infra/.secrets.old.env are in your password manager.`
+		],
+		`Every old account and group is still there. To bring the old site back: fly machine uncordon ${fleet.machines.get(OLD.web)?.[0]?.id ?? '<machine>'} -a ${OLD.web}.`
+	);
 	if (groups.length) {
 		// The rotation key goes to the old PDS machine only for this one command, then is removed.
 		await command(plan, "Put the old group host's keys into the old PDS machine for a moment (it has the PLC library).", ['fly', 'ssh', 'sftp', 'put', OLD_GROUP_KEYS_FILE, '/tmp/groups-keys.json', '--mode', '0600', '-a', APPS.pds.name], {
@@ -904,6 +942,13 @@ async function stepRetire(plan: Plan, { fleet }: Context) {
 
 async function stepChangeover(plan: Plan, { fleet }: Context) {
 	heading('Step changeover (WIPE): free the names, and the reused apps, for the new servers');
+	// An account whose server is gone cannot be ended properly, so the old PDS must be empty first.
+	if (fleet.loggedIn && oldMachine(fleet, APPS.pds)) {
+		const left = await listedRepos('pds');
+		const problem = left === null ? 'The old PDS does not answer, so it cannot be checked' : left.length ? `The old PDS still has ${left.length} accounts` : null;
+		if (problem && plan.execute) fail(`${problem}. Run the retire step first; nothing was changed.`);
+		if (problem) note(`${problem}. A real run stops here until the retire step is done.`);
+	}
 	for (const [app, hosts] of Object.entries(OLD.certs)) {
 		for (const host of hosts) {
 			await command(plan, `Take the certificate for ${host} off ${app}, so dogpark-web can have it.`, ['fly', 'certs', 'remove', host, '-a', app, '--yes'], {
