@@ -156,8 +156,8 @@
 				<p>
 					This deletes what Dog Park keeps about you: your name, bio, picture, sessions, notifications,
 					push devices and chat key backup, and signs you out everywhere. Without the backup, your old
-					encrypted chats can never be read on a new device. Your atproto account, and what you posted
-					with it, stay on your account’s server.
+					encrypted chats can never be read on a new device. Your atproto account stays, and the
+					groups you are in keep what you posted: to take that down, delete your posts and leave the groups first.
 				</p>
 				{#if form?.action === 'delete' && 'error' in form}<p class="alert danger" role="alert">{form.error}</p>{/if}
 				<label class="field">

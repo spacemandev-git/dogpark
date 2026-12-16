@@ -135,8 +135,9 @@
 		sessions, notifications, location and chat key backup.
 	</p>
 	<p>
-		Your account and what you posted with it stay on your account’s server. If that is our account server and you want the
-		account itself deleted, write to {@render mail()}. Backups that still hold deleted things are gone within 90 days.
+		Your account stays, and so do your memberships and what you posted, which the groups you were in still show to their
+		members. To take those down, delete your posts and leave the groups first. If your account is on our account server and
+		you want it deleted too, write to {@render mail()}. Backups that still hold deleted things are gone within 90 days.
 	</p>
 
 	<h2>Your choices</h2>

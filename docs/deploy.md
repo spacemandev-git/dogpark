@@ -270,6 +270,10 @@ bun scripts/deploy.ts web                 # read the plan
 bun scripts/deploy.ts --execute web       # build on Fly, migrate, replace the machine (a few seconds down)
 ```
 
+A deploy that changes what the sign-in asks for (`packages/shared/src/oauth-scope.ts`) takes ten minutes
+to reach the PDS, which keeps the old answer that long. Anyone who signs in meanwhile is asked to sign in
+once more.
+
 The PDS and the group host are upgraded on purpose, one version at a time (each README,
 "Upgrades"). Take a snapshot first. If the remote builder fails, add `--local-only` to the printed
 `fly deploy` and build with your own Docker.
