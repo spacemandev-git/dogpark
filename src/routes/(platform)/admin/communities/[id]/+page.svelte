@@ -116,10 +116,10 @@
 			{#each data.limits as l (l.name)}
 				<label class="field">
 					<span class="label">{LIMIT_LABEL[l.name] ?? l.name}{isBytes(l.name) ? ' (MB)' : ''}</span>
-					<input class="input" name={l.name} value={values?.[l.name] ?? typed(l.name, l.override)} autocomplete="off" />
+					<input class="input" name={l.name} defaultValue={values?.[l.name] ?? typed(l.name, l.override)} autocomplete="off" />
 				</label>
 			{/each}
-			<label class="field"><span class="label">Reason (kept in the audit log)</span><input class="input" name="reason" maxlength="500" required value={values?.reason ?? ''} /></label>
+			<label class="field"><span class="label">Reason (kept in the audit log)</span><input class="input" name="reason" maxlength="500" required defaultValue={values?.reason ?? ''} /></label>
 			<div class="row"><button class="btn" type="submit">Save limits</button></div>
 		</form>
 	</Confirm>

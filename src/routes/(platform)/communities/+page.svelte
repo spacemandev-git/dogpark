@@ -39,7 +39,7 @@
 			id="q"
 			type="search"
 			name="q"
-			value={data.q}
+			defaultValue={data.q}
 			placeholder="Search by name or address"
 			autocomplete="off"
 			autocapitalize="none"

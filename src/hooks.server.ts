@@ -11,6 +11,7 @@ import { building } from '$app/env';
 import { originOfHost, platformCsp, SITE_BODY_LIMIT, socialEnabled } from '#lib/server/config.ts';
 import { extendCsp } from '#lib/server/csp.ts';
 import { communitiesReady, siteOf } from '#lib/server/site.ts';
+import { SITE_HEAD, communityHead } from '#lib/server/site-head.ts';
 import { clearCookie, readCookie } from '#lib/server/cookies.ts';
 import { getSessionUser } from '#lib/server/core/sessions.ts';
 import { sql } from '#lib/server/db/index.ts';
@@ -125,7 +126,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 	}
 
-	const response = await resolve(event);
+	const response = await resolve(event, {
+		transformPageChunk: ({ html }) => html.replace(SITE_HEAD, () => (site.kind === 'community' ? communityHead(site.community, originOfHost(host)) : ''))
+	});
 
 	response.headers.set('X-Content-Type-Options', 'nosniff');
 	response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');

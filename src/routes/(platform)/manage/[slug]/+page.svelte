@@ -27,7 +27,8 @@
 	const deleteError = $derived(form?.action === 'delete' && 'error' in form ? form.error : null);
 	const advance = $derived(form?.action === 'advance' ? form.result : null);
 
-	let customAccent = $state(false);
+	/** Which color is chosen: one of ours, or `custom` for the picker's. Back to the saved one whenever that changes. */
+	let picked = $derived((data.accents ?? []).some((a) => a.value === details.accent) ? details.accent : 'custom');
 </script>
 
 <svelte:head>
@@ -76,7 +77,7 @@
 						{#if detailsForm && 'saved' in detailsForm}<p class="alert ok" role="status">Saved. The app shows it on its next load.</p>{/if}
 						<label class="field">
 							<span class="label">Name</span>
-							<input class="input" name="name" value={details.name} maxlength="60" required aria-invalid={Boolean(detailErrors.name)} />
+							<input class="input" name="name" defaultValue={details.name} maxlength="60" required aria-invalid={Boolean(detailErrors.name)} />
 							{#if detailErrors.name}<span class="error-text">{detailErrors.name}</span>{/if}
 						</label>
 						<label class="field">
@@ -89,7 +90,7 @@
 							<div class="swatches">
 								{#each data.accents as option (option.value)}
 									<label class="swatch" style:--c={option.value}>
-										<input type="radio" name="accent" value={option.value} checked={!customAccent && details.accent === option.value} onchange={() => (customAccent = false)} />
+										<input type="radio" name="accent" value={option.value} checked={picked === option.value} onchange={() => (picked = option.value)} />
 										<span class="sr-only">{option.name}</span>
 									</label>
 								{/each}
@@ -99,17 +100,17 @@
 										name="accent"
 										value="custom"
 										class="sr-only"
-										checked={customAccent || !data.accents.some((a) => a.value === details.accent)}
-										onchange={() => (customAccent = true)}
+										checked={picked === 'custom'}
+										onchange={() => (picked = 'custom')}
 									/>
-									<input type="color" name="custom" value={details.accent} aria-label="Another color" oninput={() => (customAccent = true)} />
+									<input type="color" name="custom" defaultValue={details.accent} aria-label="Another color" oninput={() => (picked = 'custom')} />
 									<span>Other</span>
 								</label>
 							</div>
 							{#if detailErrors.accent}<span class="error-text">{detailErrors.accent}</span>{/if}
 						</fieldset>
 						<label class="check">
-							<input type="checkbox" name="listed" checked={details.listed} />
+							<input type="checkbox" name="listed" defaultChecked={details.listed} />
 							<span>
 								<strong>Show it in the directory</strong><br />
 								<span class="help">Listed communities appear at Communities on Dog Park, and publish their name and listed groups for other apps to find.</span>

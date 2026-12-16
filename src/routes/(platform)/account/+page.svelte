@@ -75,7 +75,7 @@
 			{/if}
 			<label class="field">
 				<span class="label">Name</span>
-				<input class="input" name="name" value={values.name} maxlength={data.limits.name} required aria-invalid={Boolean(errors.name)} />
+				<input class="input" name="name" defaultValue={values.name} maxlength={data.limits.name} required aria-invalid={Boolean(errors.name)} />
 				{#if errors.name}<span class="error-text">{errors.name}</span>{/if}
 			</label>
 			<label class="field">

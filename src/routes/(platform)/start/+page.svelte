@@ -26,7 +26,8 @@
 	let accent = $state<string>(sent?.accent ?? data.accents[0].value);
 	// svelte-ignore state_referenced_locally
 	let custom = $state<string>(data.accents.some((a) => a.value === sent?.accent) ? '#4f8fbf' : (sent?.accent ?? '#4f8fbf'));
-	let usingCustom = $state(false);
+	// svelte-ignore state_referenced_locally
+	let usingCustom = $state(Boolean(sent?.accent) && !data.accents.some((a) => a.value === sent?.accent));
 	let busy = $state(false);
 
 	const colour = $derived(usingCustom ? custom : accent);
@@ -179,7 +180,7 @@
 			</fieldset>
 
 			<label class="check">
-				<input type="checkbox" name="listed" checked={sent?.listed ?? false} />
+				<input type="checkbox" name="listed" defaultChecked={sent?.listed ?? false} />
 				<span>
 					<strong>Show it in the directory</strong><br />
 					<span class="help">Anyone can then find it at Communities. Unlisted, it opens only for people who have the address.</span>

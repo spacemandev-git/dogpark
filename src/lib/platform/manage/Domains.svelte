@@ -186,7 +186,7 @@
 				<input
 					class="input mono"
 					name="host"
-					value={result?.field === 'host' ? (result.host ?? '') : ''}
+					defaultValue={result?.field === 'host' ? (result.host ?? '') : ''}
 					placeholder="club.example.com"
 					autocomplete="off"
 					autocapitalize="none"

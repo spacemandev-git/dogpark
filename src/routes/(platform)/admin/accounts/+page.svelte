@@ -24,9 +24,9 @@
 <form method="GET" class="panel stack" role="search">
 	<label class="field">
 		<span class="label">Find an account</span>
-		<input class="input" type="search" name="q" value={data.q} placeholder="Name, handle, email or DID" autocomplete="off" />
+		<input class="input" type="search" name="q" defaultValue={data.q} placeholder="Name, handle, email or DID" autocomplete="off" />
 	</label>
-	<label class="row"><input type="checkbox" name="suspended" value="1" checked={data.suspended} /> Only suspended accounts</label>
+	<label class="row"><input type="checkbox" name="suspended" value="1" defaultChecked={data.suspended} /> Only suspended accounts</label>
 	<div class="row"><button class="btn" type="submit">Search</button></div>
 </form>
 

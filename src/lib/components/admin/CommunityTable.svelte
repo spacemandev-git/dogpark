@@ -96,7 +96,7 @@
 		<input type="hidden" name="dir" value={table.dir} />
 		<label class="field grow">
 			<span class="label">Find a community</span>
-			<input class="input" type="search" name="q" value={table.q} placeholder="Name or address" autocomplete="off" />
+			<input class="input" type="search" name="q" defaultValue={table.q} placeholder="Name or address" autocomplete="off" />
 		</label>
 		<button class="btn" type="submit">Search</button>
 		{#if table.q}<a class="btn ghost" href={href({})}>Show all</a>{/if}

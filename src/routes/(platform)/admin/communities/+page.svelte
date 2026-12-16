@@ -45,7 +45,7 @@
 <form method="GET" class="panel stack" role="search">
 	<label class="field">
 		<span class="label">Find a community</span>
-		<input class="input" type="search" name="q" value={data.q} placeholder="Name, address, domain, or the maker's DID" autocomplete="off" />
+		<input class="input" type="search" name="q" defaultValue={data.q} placeholder="Name, address, domain, or the maker's DID" autocomplete="off" />
 	</label>
 	<label class="field">
 		<span class="label">Status</span>
@@ -87,9 +87,9 @@
 	<ActionMessage {form} action="allowance" />
 	<Confirm label="Let someone make more communities" open={form?.action === 'allowance' && !form.ok}>
 		<form method="POST" action="?/allowance" class="stack">
-			<label class="field"><span class="label">Their DID</span><input class="input mono" name="did" required maxlength="200" value={values?.did ?? ''} autocomplete="off" /></label>
-			<label class="field"><span class="label">How many more than everyone (0 takes the extra away)</span><input class="input" name="extra" inputmode="numeric" required value={values?.extra ?? '1'} /></label>
-			<label class="field"><span class="label">Reason (kept in the audit log)</span><input class="input" name="reason" maxlength="500" required value={values?.reason ?? ''} /></label>
+			<label class="field"><span class="label">Their DID</span><input class="input mono" name="did" required maxlength="200" defaultValue={values?.did ?? ''} autocomplete="off" /></label>
+			<label class="field"><span class="label">How many more than everyone (0 takes the extra away)</span><input class="input" name="extra" inputmode="numeric" required defaultValue={values?.extra ?? '1'} /></label>
+			<label class="field"><span class="label">Reason (kept in the audit log)</span><input class="input" name="reason" maxlength="500" required defaultValue={values?.reason ?? ''} /></label>
 			<div class="row"><button class="btn" type="submit">Save</button></div>
 		</form>
 	</Confirm>

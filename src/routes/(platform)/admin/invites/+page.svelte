@@ -20,12 +20,12 @@
 	<ActionMessage {form} action="create" />
 	<label class="field">
 		<span class="label">How many accounts it can make</span>
-		<input class="input" name="uses" inputmode="numeric" value={values.uses} />
+		<input class="input" name="uses" inputmode="numeric" defaultValue={values.uses} />
 		<span class="help">1 to {data.limits.maxUses}.</span>
 	</label>
 	<label class="field">
 		<span class="label">Note (who it is for)</span>
-		<input class="input" name="note" maxlength={data.limits.note} value={values.note} />
+		<input class="input" name="note" maxlength={data.limits.note} defaultValue={values.note} />
 	</label>
 	<div class="row"><button class="btn" type="submit">Make a code</button></div>
 </form>

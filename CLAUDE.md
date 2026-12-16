@@ -190,6 +190,9 @@ money, and a site admin can change any limit for one community. Code asks `Commu
 - Comments say why, not what. Each file starts with a short comment saying what it is for.
 - Text people read is plain and specific, and names the community, not Dog Park, inside a
   community's app. No placeholder screens.
+- A form field a page renders on the server and does not control takes `defaultValue` or
+  `defaultChecked`, never `value` or `checked`: the first re-render after hydration writes those
+  back over what someone typed.
 - Every page works at 360px wide, touch targets are at least 44px, form fields are 16px text.
 - Do not add a dependency for something a few lines do.
 - Tests sit beside the code as `*.test.ts`. Anything that touches the database is tested against a
