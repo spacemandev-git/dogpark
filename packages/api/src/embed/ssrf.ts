@@ -187,7 +187,15 @@ export async function vetUrl(url: URL, guard: FetchGuard = {}): Promise<string> 
  * the atproto libraries ask for themselves on most requests. `trusted` are the hosts of our own
  * configuration (`host` or `host:port`), which may be private and are called as they are.
  */
-export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {}): typeof fetch {
+export interface GuardedFetchOptions {
+  /**
+   * Send a request body as the stream it is instead of reading it first. For the one caller that
+   * passes a member's upload on to another deployment (`federation/app/`), which bounds it itself.
+   */
+  streamBody?: boolean;
+}
+
+export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {}, options: GuardedFetchOptions = {}): typeof fetch {
   const guarded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -203,13 +211,15 @@ export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {
     target.hostname = isIP(address) === 6 ? `[${address}]` : address;
     const headers = new Headers(request.headers);
     headers.set('host', url.host);
-    // What is sent to another person's server is a small JSON or form body, never a stream.
-    const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
+    // What is sent to another person's server is a small JSON or form body, unless the caller streams an upload.
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const body = !hasBody ? undefined : options.streamBody ? request.body : await request.arrayBuffer();
     const hangUp = new AbortController();
     const res = await fetch(target.href, {
       method: request.method,
       headers,
       body,
+      ...(options.streamBody && body ? { duplex: 'half' } : {}),
       redirect: 'manual',
       signal: AbortSignal.any([request.signal, hangUp.signal]),
       tls: { serverName: url.hostname.replace(/^\[|\]$/g, '') },

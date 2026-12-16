@@ -34,11 +34,13 @@ import {
 import type { GatewayDeps } from '../../context.ts';
 import { CONSENT_MESSAGE } from '../../auth/middleware.ts';
 import { guardedFetch } from '../../embed/ssrf.ts';
+import { localNetworkGuard } from '../../federation/local-network.ts';
 import { ApiError, forbidden, invalid, notFound } from '../../errors.ts';
 import { ADMISSION_LXM, asFounder, parseSiteKey, signAdmission, siteDidFor } from '../admission.ts';
 import type { Gateway, GroupState, ModQueueItem, SpaceRecord, WrittenRecord } from '../gateway.ts';
 import type { PersonSessions } from '../people.ts';
 import { passwordAgent, type ActorAgent } from './agents.ts';
+import { createGroupHosts } from './group-hosts.ts';
 import { GroupHost, type GroupWriter } from './host.ts';
 import { boardPolicy, channelPolicy, eventsPolicy, readRolesOf, samePolicy, type RolePermissions, type SpacePolicy } from './policies.ts';
 import { createSpaceReading, readGroupView, type GroupView } from './read.ts';
@@ -90,11 +92,21 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
   const allowHttp = config.env !== 'production' && a.plcUrl.startsWith('http:');
   // Our own servers are called as configured, wherever they are. Every other server is one that a
   // handle or a DID document named, and is refused unless it is on the public internet.
-  const outward = options.outward ?? guardedFetch(new Set([a.pdsUrl, a.groupHostUrl, a.plcUrl].map((url) => new URL(url).host)));
+  const outward =
+    options.outward ?? guardedFetch(new Set([a.pdsUrl, a.groupHostUrl, a.plcUrl].map((url) => new URL(url).host)), localNetworkGuard(config.env !== 'production'));
   const host = new GroupHost(a.groupHostUrl, a.groupHostDid, now);
   const service = options.serviceAgent ?? (await passwordAgent(a.pdsUrl, a.serviceHandle, a.servicePassword));
   const reading = createSpaceReading(service, a.plcUrl, allowHttp, outward);
   const didResolver = createDidResolver({ plcDirectoryUrl: a.plcUrl, allowHttp, fetch: outward });
+  // Groups of other deployments may live on other hosts; ours are found in the index, unasked.
+  const groupHosts = createGroupHosts({
+    own: host,
+    isOwn: (groupDid) => base.index.getGroup(groupDid) !== undefined,
+    resolveDid: (did) => didResolver.resolve(did as Parameters<typeof didResolver.resolve>[0]),
+    fetch: outward,
+    now,
+  });
+  const hostOf = (groupDid: string) => groupHosts.hostOf(groupDid);
   const pds = originHandler(a.pdsUrl);
   const notifyEndpoint = options.notifyEndpoint ?? config.atproto.notifyUrl;
   // The site's word for its members on the closed host, when it has a key to give it with.
@@ -279,6 +291,20 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
 
     resolveHandle,
     handleOf,
+
+    async serviceAuth({ actor, aud, lxm }) {
+      return guard('ask your server to vouch for you', async () => {
+        const out = await xrpcQuery((await agentFor(actor)).fetchHandler, 'com.atproto.server.getServiceAuth', {
+          aud,
+          lxm,
+          exp: Math.floor(now() / 1000) + 60,
+        });
+        if (typeof out.token !== 'string') throw new ApiError('UpstreamFailure', 'Your server did not vouch for you just now. Try again.');
+        return out.token;
+      });
+    },
+
+    deploymentOf: (groupDid) => groupHosts.deploymentOf(groupDid),
 
     // ----- A person's own records --------------------------------------------------------------
 
@@ -541,7 +567,7 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
     async requestJoin({ actor, groupDid, message }) {
       return guard('ask to join', async () => {
         const agent = await agentFor(actor);
-        const out = await host.procedure(agent, 'org.atgrp.requestJoin', { group: groupDid, ...(message ? { message } : {}) });
+        const out = await (await hostOf(groupDid)).procedure(agent, 'org.atgrp.requestJoin', { group: groupDid, ...(message ? { message } : {}) });
         if (out.status !== 'admitted') return 'pending';
         await confirm(agent, groupDid);
         return 'admitted';
@@ -550,15 +576,16 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
 
     async cancelJoinRequest({ actor, groupDid }) {
       return guard('cancel your request', async () => {
-        await host.procedure(await agentFor(actor), 'org.atgrp.cancelJoinRequest', { group: groupDid });
+        await (await hostOf(groupDid)).procedure(await agentFor(actor), 'org.atgrp.cancelJoinRequest', { group: groupDid });
       });
     },
 
     async leaveGroup({ actor, groupDid }) {
       return guard('leave the group', async () => {
         const agent = await agentFor(actor);
-        await host.procedure(agent, 'org.atgrp.leaveGroup', { group: groupDid });
-        host.forget(actor);
+        const at = await hostOf(groupDid);
+        await at.procedure(agent, 'org.atgrp.leaveGroup', { group: groupDid });
+        at.forget(actor);
         // Their confirmation is theirs to clear; it no longer means anything once they have left.
         await xrpcProcedure(agent.fetchHandler, 'com.atproto.space.deleteRecord', {
           space: spaceUri(membersOf(groupDid)),
@@ -645,15 +672,16 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
     async respondToInvite({ actor, groupDid, accept }) {
       return guard(accept ? 'accept the invitation' : 'decline the invitation', async () => {
         const agent = await agentFor(actor);
+        const at = await hostOf(groupDid);
         if (!accept) {
-          await host.procedure(agent, 'org.atgrp.internal.declineInvite', { group: groupDid });
+          await at.procedure(agent, 'org.atgrp.internal.declineInvite', { group: groupDid });
           return 'declined';
         }
         // A waiting invite admits its invitee whatever the join policy.
-        const out = await host.procedure(agent, 'org.atgrp.requestJoin', { group: groupDid });
+        const out = await at.procedure(agent, 'org.atgrp.requestJoin', { group: groupDid });
         if (out.status !== 'admitted') {
           // No invite was waiting after all, and the request just made would wait for approval.
-          await host.procedure(agent, 'org.atgrp.cancelJoinRequest', { group: groupDid }).catch(() => undefined);
+          await at.procedure(agent, 'org.atgrp.cancelJoinRequest', { group: groupDid }).catch(() => undefined);
           throw notFound('That invitation');
         }
         await confirm(agent, groupDid);
@@ -850,7 +878,7 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
 
     async submitReport({ actor, groupDid, subject, reason, text }) {
       return guard('send the report', async () => {
-        await host.procedure(await agentFor(actor), 'org.atgrp.mod.submitReport', {
+        await (await hostOf(groupDid)).procedure(await agentFor(actor), 'org.atgrp.mod.submitReport', {
           group: groupDid,
           subject,
           reasonType: REASONS[reason] ?? REASONS.other,

@@ -297,5 +297,16 @@ export const variables = defineEnvVars({
 	MAP_ATTRIBUTION: {
 		description: 'The credit shown on every map for those tiles. Default © OpenStreetMap contributors.',
 		schema: optional()
+	},
+	// --- Other deployments (docs/federation.md) -----------------------------------------------
+	FEDERATION: {
+		description:
+			'0 turns off groups across deployments: members here cannot add groups of other deployments, and theirs cannot join groups here. Anything else, or empty, leaves it on.',
+		schema: optional()
+	},
+	FEDERATION_PEERS: {
+		description:
+			'Hosts of the deployments whose communities are listed to members here, separated by commas (dogpark.space). Any other deployment’s groups can still be added by address.',
+		schema: optional()
 	}
 });

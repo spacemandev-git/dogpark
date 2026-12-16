@@ -65,6 +65,11 @@ export interface PeopleDirectory {
   /** Whether people search may show them. */
   findable(did: string): boolean;
   /**
+   * Set on a site that is one community with no home group (oniondao.dev): people search covers
+   * everyone there. Never on a platform, where it would show one community's people in another's app.
+   */
+  everyone?: true;
+  /**
    * The path of their public member page (`/members/<slug>`) when the directory lists them, else
    * null: a hidden member's address is never given out. Absent where there is no member directory
    * (route tests), which is the same as null for everyone.

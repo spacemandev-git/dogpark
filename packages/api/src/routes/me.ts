@@ -209,7 +209,8 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     if (!q) return c.json({ users: [] });
     // Within a group the viewer can read, its members, whichever community it belongs to;
     // otherwise the community's own members. Matched and ranked by the index, a page at a time.
-    const pool = groupDid ? [groupDid] : peopleGroupsOf(requestCommunity(c)?.id ?? null);
+    const community = requestCommunity(c);
+    const pool = groupDid ? [groupDid] : community && directory.everyone ? null : peopleGroupsOf(community?.id ?? null);
     const found: string[] = [];
     const batch = limit + 10;
     for (let offset = 0, round = 0; found.length < limit && round < SEARCH_ROUNDS; offset += batch, round++) {

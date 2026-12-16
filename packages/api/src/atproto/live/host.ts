@@ -37,8 +37,10 @@ export class GroupHost {
     readonly url: string,
     readonly did: string,
     private readonly now: () => number,
+    /** For a host another deployment's group names: the guarded fetch. Our own is called as configured. */
+    fetchImpl: typeof fetch = fetch,
   ) {
-    this.direct = originHandler(url);
+    this.direct = originHandler(url, fetchImpl);
   }
 
   private get proxy() {

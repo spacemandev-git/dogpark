@@ -2,9 +2,11 @@
 # Starts the local atproto network (network.mjs: PLC, PDS, mailbox, https front, group host in
 # Docker) in the background and waits until it is ready. Needs Node, Bun and Docker.
 # Its log is .data/network.log, its state .data/network.json, the app's settings .data/app.env.
+# ATPROTO_DEV_NET=2 starts a second deployment beside it, with its state in .data/onion.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-data="${ATPROTO_DEV_DATA:-$here/.data}"
+[ "${ATPROTO_DEV_NET:-1}" = 2 ] && own="$here/.data/onion" || own="$here/.data"
+data="${ATPROTO_DEV_DATA:-$own}"
 mkdir -p "$data"; export ATPROTO_DEV_DATA="$data"
 if [ -f "$data/network.pid" ] && kill -0 "$(cat "$data/network.pid")" 2>/dev/null; then
   echo "The network is already running (pid $(cat "$data/network.pid"))."

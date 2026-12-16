@@ -15,6 +15,8 @@ export const NSID = {
   message: 'space.dogpark.message',
   event: 'space.dogpark.event',
   profile: 'space.dogpark.profile',
+  /** Public, in a group's own repo: the deployment it lives on (docs/federation.md). */
+  groupHome: 'space.dogpark.home',
   // Rich text facet features.
   mention: 'space.dogpark.richtext#mention',
   link: 'space.dogpark.richtext#link',

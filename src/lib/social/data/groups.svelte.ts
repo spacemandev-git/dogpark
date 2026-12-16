@@ -1,7 +1,8 @@
 /**
  * Groups as the web app addresses them. Pages are at `/g/<handle>`, but the social client works by DID, so
  * a handle is resolved from the person's own groups and invites, else by asking the server for the
- * group's preview, which takes a handle and finds unlisted public groups too. A DID also works in
+ * group's preview, which takes a handle and finds unlisted public groups too. Groups the person added
+ * from other deployments are looked for after their own, before the server is asked. A DID also works in
  * place of a handle. One live group detail is kept per DID and shared by every
  * page that shows the group.
  */
@@ -13,6 +14,7 @@ import { flairsFor } from '../rows.ts';
 import type { GroupView } from '../types.ts';
 import { groupViewOf, roleRow } from './adapt.ts';
 import { social, live } from './client.ts';
+import { clientFor, remoteGroups } from './remote.svelte.ts';
 
 const mine = live(social.groups.mine);
 const invites = live(social.groups.invites);
@@ -60,6 +62,9 @@ export function resolveGroup(handle: string): Resolution {
   if (known) return { status: 'found', did: known };
   // Wait for the person's own groups before asking the server about a group they are likely in.
   if (mine.current.status === 'loading') return { status: 'resolving' };
+  if (remoteGroups.status === 'loading') return { status: 'resolving' };
+  const remote = remoteGroups.byHandle(handle);
+  if (remote) return { status: 'found', did: remote.did };
   const answer = searched[handle];
   if (answer) return answer;
   if (!asked.has(handle)) {
@@ -78,7 +83,7 @@ export function resolveGroup(handle: string): Resolution {
   return { status: 'resolving' };
 }
 
-const details = new Map<string, { readonly current: Loadable<GroupDetail> }>();
+const details = new Map<string, { client: unknown; entry: { readonly current: Loadable<GroupDetail> } }>();
 // Bumped once after a detail store is created. A store made while a `$derived` runs is not tracked
 // by that derived, so the bump makes it run again and pick the store up.
 const created = $state({ n: 0 });
@@ -86,13 +91,15 @@ const created = $state({ n: 0 });
 /** The live detail of one group: its row, roles, members and the viewer's standing. */
 export function groupDetail(did: string): Loadable<GroupDetail> {
   void created.n;
-  let entry = details.get(did);
-  if (!entry) {
-    entry = live(social.groups.group(did));
-    details.set(did, entry);
+  const client = clientFor(did);
+  let kept = details.get(did);
+  // A group's home client is made anew after it was dropped, and its stores with it.
+  if (!kept || kept.client !== client) {
+    kept = { client, entry: live(client.groups.group(did)) };
+    details.set(did, kept);
     queueMicrotask(() => created.n++);
   }
-  return entry.current;
+  return kept.entry.current;
 }
 
 /** The web's view of a group, or null while it loads or when it is not visible. */
@@ -115,5 +122,5 @@ export function flairsIn(did: string): (memberDid: string) => RoleRow[] {
 
 /** The handle to put in a link to a group, falling back to its DID (which `/g/` also accepts). */
 export function handleOf(did: string): string {
-  return mine.current.data.find((g) => g.group.did === did)?.group.handle ?? did;
+  return mine.current.data.find((g) => g.group.did === did)?.group.handle ?? remoteGroups.byDid(did)?.handle ?? did;
 }

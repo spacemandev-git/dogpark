@@ -305,10 +305,11 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     },
     async searchPeople(groupDids, { query, limit, offset = 0, notMemberOf }) {
       const q = query.trim().toLowerCase();
-      if (!q || groupDids.length === 0 || limit <= 0) return [];
+      if (!q || groupDids?.length === 0 || limit <= 0) return [];
       const pool = new Set<string>();
-      for (const m of memberships.values()) {
-        if (groupDids.includes(m.groupDid) && rankOf(m) < 9 && searchTextOf(m.memberDid).includes(q)) pool.add(m.memberDid);
+      if (!groupDids) for (const did of users.keys()) if (searchTextOf(did).includes(q)) pool.add(did);
+      for (const m of groupDids ? memberships.values() : []) {
+        if (groupDids!.includes(m.groupDid) && rankOf(m) < 9 && searchTextOf(m.memberDid).includes(q)) pool.add(m.memberDid);
       }
       const scored: { did: string; score: number }[] = [];
       for (const did of pool) {

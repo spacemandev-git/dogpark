@@ -93,6 +93,8 @@ services:
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       SIGNUP_COUNTRIES: ${SIGNUP_COUNTRIES:-}
+      SIGNUPS_PER_DAY: ${SIGNUPS_PER_DAY:-}
+      SIGNUP_INVITE_ONLY: ${SIGNUP_INVITE_ONLY:-}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       SITE_ADMIN_DIDS: ${SITE_ADMIN_DIDS:-}
       SOCIAL_ENABLED: "1"
@@ -107,6 +109,8 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: mailto:${ACME_EMAIL}
+      FEDERATION: ${FEDERATION:-1}
+      FEDERATION_PEERS: ${FEDERATION_PEERS:-dogpark.space}
       FFMPEG_PATH: /usr/bin/ffmpeg
       FFPROBE_PATH: /usr/bin/ffprobe
       HEIF_DEC_PATH: /usr/bin/heif-dec
@@ -143,7 +147,8 @@ services:
       PDS_REPORT_SERVICE_URL: https://mod.bsky.app
       PDS_REPORT_SERVICE_DID: did:plc:ar7c4by46qjdydhdevvrndac
       PDS_CRAWLERS: ${PDS_CRAWLERS-https://bsky.network}
-      # Always by invite: the web app mints a code per sign-up (infra/pds/README.md, "Sign-up").
+      # Never turn this off: spammers look for account servers anyone can join (docs/self-hosting.md,
+      # "Keep sign-up closed"). With Turnstile set, the web app makes a code for each sign-up.
       PDS_INVITE_REQUIRED: "true"
       PDS_RATE_LIMITS_ENABLED: "true"
       # Both or neither: the PDS refuses to start with a from-address and no SMTP URL.

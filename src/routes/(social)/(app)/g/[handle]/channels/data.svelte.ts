@@ -4,7 +4,8 @@ import type { UserRow } from '@dogpark/index';
 import { goto } from '$app/navigation';
 import { act } from '#lib/social/data/act.ts';
 import { addPeople, channelMessageRow, channelRow } from '#lib/social/data/adapt.ts';
-import { social, live } from '#lib/social/data/client.ts';
+import { live } from '#lib/social/data/client.ts';
+import { clientFor, perClient } from '#lib/social/data/remote.svelte.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
 import { groupComposer } from '#lib/social/data/composer.svelte.ts';
 import { report, setHidden } from '#lib/social/data/content.ts';
@@ -16,13 +17,17 @@ import { channelPath, groupPath } from '#lib/social/paths.ts';
 import type { ChannelDraft } from '#lib/social/screens/drafts.ts';
 import type { ComposerSubmit, GroupView } from '#lib/social/types.ts';
 
-const mine = live(social.channels.mine);
+const channelsOf = (did: string) => {
+  const client = clientFor(did);
+  return perClient(client, 'channels', () => live(client.channels.mine));
+};
 
 export type ChannelLookup = { state: 'loading' } | { state: 'notFound' } | { state: 'ready'; channel: ReturnType<typeof channelRow>; lastReadSeq: number };
 
 /** A channel of a group by the space key in its URL, among the channels the viewer may use. Reactive. */
 export function channelBySkey(did: string, skey: string): ChannelLookup {
   const id = spaceUri({ authority: did, type: NSID.channelSpace, skey });
+  const mine = channelsOf(did);
   const found = mine.current.data.find((g) => g.groupDid === did)?.channels.find((c) => c.id === id);
   if (found) return { state: 'ready', channel: channelRow(found), lastReadSeq: found.lastReadSeq };
   return mine.current.status === 'loading' ? { state: 'loading' } : { state: 'notFound' };
@@ -33,11 +38,13 @@ export function channelBySkey(did: string, skey: string): ChannelLookup {
  * read marker itself follows the newest message on screen (`markRead`).
  */
 export function channelData(did: string, getView: () => GroupView, channelId: string, lastReadAtOpen: number) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const feed = social.channels.messages(channelId);
   const messages = live(feed.messages);
   const composer = groupComposer({ groupDid: did });
   const list = () => messages.current.data?.messages ?? [];
-  const channel = () => mine.current.data.find((g) => g.groupDid === did)?.channels.find((c) => c.id === channelId);
+  const channel = () => channelsOf(did).current.data.find((g) => g.groupDid === did)?.channels.find((c) => c.id === channelId);
 
   return {
     get group() {
@@ -95,6 +102,8 @@ export function channelData(did: string, getView: () => GroupView, channelId: st
 }
 
 export function channelEditorData(did: string, getHandle: () => string, channelId?: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const state = $state({ saving: false, error: null as string | null });
   const run = async (work: () => Promise<string>) => {
     state.saving = true;

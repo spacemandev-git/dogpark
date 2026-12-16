@@ -7,6 +7,7 @@
 
 import {
   API_ERROR_CODES,
+  FEDERATION_ERRORS,
   fillPath,
   splitRouteKey,
   type ApiBody,
@@ -22,8 +23,11 @@ import {
 } from '@dogpark/shared';
 import type { CancelToken, HttpResponse, MultipartBody, PickedFile, Platform } from './platform.ts';
 
-/** Codes a call can fail with: the server's, plus two that never reach the server. */
-export type ClientErrorCode = ApiErrorCode | 'NetworkError' | 'Cancelled';
+/**
+ * Codes a call can fail with: the server's, plus two that never reach the server, plus the one a
+ * group's home elsewhere adds: its terms must be accepted first.
+ */
+export type ClientErrorCode = ApiErrorCode | 'NetworkError' | 'Cancelled' | typeof FEDERATION_ERRORS.terms;
 
 export class ApiClientError extends Error {
   override readonly name = 'ApiClientError';
@@ -78,6 +82,8 @@ export interface ApiClientOptions {
    * signed in to the site, but their account has not given (or cannot give) what groups need.
    */
   onBlocked?: (reason: BlockedReason, message: string) => void;
+  /** Rewrites every JSON answer before it is returned: a client of another deployment rebases its paths. */
+  transform?: (value: unknown) => unknown;
 }
 
 /** Why a signed-in member cannot use the social space: see `SessionState`'s `blocked`. */
@@ -114,6 +120,7 @@ const FALLBACK_MESSAGES: Record<ClientErrorCode, string> = {
   InternalError: 'Something went wrong on our side. Please try again.',
   LimitReached: 'This community cannot take that right now. Ask the people who run it.',
   NetworkError: 'Could not reach the server. Check your connection.',
+  TermsRequired: 'Agree to the terms of the community this group is on first.',
   Cancelled: 'Cancelled.',
 };
 
@@ -298,15 +305,17 @@ export class ApiClient {
     if (parsed === undefined) {
       throw new ApiClientError('InternalError', 'The server sent an answer the app could not read.', response.status);
     }
-    return parsed;
+    return this.options.transform ? this.options.transform(parsed) : parsed;
   }
 }
 
 function errorFromResponse(status: number, body: unknown): ApiClientError {
   const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   const rawCode = record.error;
-  const code: ApiErrorCode =
-    typeof rawCode === 'string' && (API_ERROR_CODES as readonly string[]).includes(rawCode)
+  const code: ClientErrorCode =
+    rawCode === FEDERATION_ERRORS.terms
+      ? FEDERATION_ERRORS.terms
+      : typeof rawCode === 'string' && (API_ERROR_CODES as readonly string[]).includes(rawCode)
       ? (rawCode as ApiErrorCode)
       : (STATUS_CODES[status] ?? (status >= 500 ? (status === 502 || status === 503 || status === 504 ? 'UpstreamFailure' : 'InternalError') : 'InvalidRequest'));
   const message = typeof record.message === 'string' && record.message.trim() ? record.message.slice(0, 500) : FALLBACK_MESSAGES[code];

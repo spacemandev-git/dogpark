@@ -159,9 +159,9 @@ export interface ServiceIndexReads {
    * DIDs of people with a user row who are members (not by a bot role) of any of `groupDids` and
    * whose handle or display name matches, best first: the handle itself (100), a handle starting
    * with it (60), a name starting with it (50), a word of the name starting with it (40), either
-   * containing it (20); ties by DID.
+   * containing it (20); ties by DID. Null `groupDids`: everyone with a user row.
    */
-  searchPeople(groupDids: readonly string[], query: PeopleQuery): Promise<string[]>;
+  searchPeople(groupDids: readonly string[] | null, query: PeopleQuery): Promise<string[]>;
   /** Everyone's setting for one group, chat or event, of those who changed it from the defaults, by DID. */
   listNotifySettingsOn(scope: NotifyScope, target: string): NotifySettingRow[];
 

@@ -4,7 +4,8 @@ import { NSID, recordUri } from '@dogpark/shared';
 import type { UserRow } from '@dogpark/index';
 import { act } from '#lib/social/data/act.ts';
 import { addPeople, commentRow, postRow } from '#lib/social/data/adapt.ts';
-import { social, live } from '#lib/social/data/client.ts';
+import { live } from '#lib/social/data/client.ts';
+import { clientFor } from '#lib/social/data/remote.svelte.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
 import { groupComposer } from '#lib/social/data/composer.svelte.ts';
 import { postActions, report, setHidden } from '#lib/social/data/content.ts';
@@ -16,6 +17,8 @@ import type { ComposerSubmit, GroupView } from '#lib/social/types.ts';
 import { toasts } from '#lib/social/ui/toast.svelte.ts';
 
 export function postData(did: string, getView: () => GroupView, author: string, rkey: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const uri = recordUri({ authority: did, type: NSID.boardSpace, skey: 'self', repo: author, collection: NSID.post, rkey });
   const thread = live(social.feed.post(uri));
   const composer = groupComposer({ groupDid: did });
@@ -66,7 +69,7 @@ export function postData(did: string, getView: () => GroupView, author: string, 
       return flairsIn(did);
     },
     composer,
-    actions: postActions((u) => (thread.current.data.post?.uri === u ? thread.current.data.post : undefined)),
+    actions: postActions((u) => (thread.current.data.post?.uri === u ? thread.current.data.post : undefined), social),
     get now() {
       return clock.now;
     },

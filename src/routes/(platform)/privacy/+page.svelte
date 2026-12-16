@@ -59,6 +59,11 @@
 			browser where you are. We keep the last place only, rounded to about 100 meters.
 		</li>
 		<li>
+			<strong>Groups from other servers:</strong> the groups of other servers running this software that you add to an app
+			here, with their names and pictures, and which version of each server’s terms you agreed to. What is in those groups
+			stays on their server; we pass your requests to it and do not keep the answers.
+		</li>
+		<li>
 			<strong>Notifications:</strong> what you want to hear about, and the address your browser gives us to send them to.
 		</li>
 		<li>
@@ -111,6 +116,18 @@
 		(plc.directory), and what an account makes public is sent to the network’s relay, where any service can copy it. If
 		you join a group that lives on another server, that server sees you as a member and receives what you post there.
 	</p>
+	<p>
+		When you use a group of another server running this software, your account server vouches for you to that server, and
+		we send it your ID, your name, the address of your picture and which of our apps you use, never your email address or
+		your IP address. That server then keeps what you do in its groups under its own terms, which we show you before you
+		first use it.
+	</p>
+	<p>
+		The other way around, someone whose account is used through another server’s app can use groups here. Of them we keep
+		their ID, handle, the name their app gave us, which app and account server they came from, which version of these
+		terms they agreed to and when they were last here, beside what they post and join, as for anyone. Their picture is
+		shown only through our own server. A site admin can block them, or everyone from one account server.
+	</p>
 
 	<h2>Companies that help us</h2>
 	<ul>
@@ -139,7 +156,7 @@
 	<p>
 		We keep your information while you use Dog Park. You can edit or delete what you posted at any time. The button on
 		<a href="/account">your account page</a> deletes what Dog Park keeps about you: your name, bio, picture, email address,
-		sessions, notifications, location and chat key backup.
+		sessions, notifications, location, chat key backup and the groups you added from other servers.
 	</p>
 	<p>
 		Your account stays, and so do your memberships and what you posted, which the groups you were in still show to their

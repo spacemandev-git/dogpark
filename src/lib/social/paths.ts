@@ -34,8 +34,17 @@ export function afterUnlockPath(from: string | null): string {
   return from && /^\/chats\/[^/?#\\]+$/.test(from) && from !== '/chats/unlock' && from !== '/chats/new' ? from : '/chats';
 }
 
-/** A person's profile, named by handle so the link reads well; the API also takes a DID. */
-export const profilePath = (handle: string) => `/u/${encodeURIComponent(handle)}`;
+/**
+ * A person's profile, named by handle so the link reads well; the API also takes a DID. On the page
+ * of a group elsewhere, its people are looked up at that group's home (`?home=`), which knows them.
+ */
+export const profilePath = (handle: string, home: string | null = profileHome()) => `/u/${encodeURIComponent(handle)}${home ? `?home=${encodeURIComponent(home)}` : ''}`;
+
+let profileHome: () => string | null = () => null;
+/** Set once by the app's data layer, so this file stays free of it (the server imports it too). */
+export function setProfileHomeReader(read: () => string | null): void {
+  profileHome = read;
+}
 
 /** The app's front page for members (the feed). `/` on a community's host leads here. */
 export const HOME_PATH = '/home';

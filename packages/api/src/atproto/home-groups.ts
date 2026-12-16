@@ -18,6 +18,7 @@ import { BUILTIN_ROLES, isDid, isGroupAddress, NSID, SELF } from '@dogpark/share
 import type { ServiceIndex } from '@dogpark/index';
 import type { Logger } from '../context.ts';
 import { indexGroupState } from '../domain/groups.ts';
+import { publishGroupHome } from '../federation/home/home-record.ts';
 import type { Gateway, GroupState } from './gateway.ts';
 
 export interface HomeGroupHostDeps {
@@ -31,6 +32,8 @@ export interface HomeGroupHostDeps {
    * request). Null when the site does not know one.
    */
   handleOf(did: string): Promise<string | null>;
+  /** This deployment's DID, named in each home group's `space.dogpark.home` record. Absent: none is written. */
+  service?: string;
 }
 
 /** The address a community's home group is started under: one label, the same for every retry. */
@@ -113,6 +116,7 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
         { avatarUrl: '', bannerUrl: '', visibility: 'public', listed: false, area: '', createGroups: '' },
         at
       );
+      if (deps.service) await publishGroupHome(deps, { actor: createdBy, groupDid: state.did, service: deps.service, at });
       log.info('communities: home group made', { group: state.did });
       return state.did;
     },

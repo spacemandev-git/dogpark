@@ -21,7 +21,7 @@
 <GroupGate handle={params.handle}>
   {#snippet children({ did, view })}
     <GroupFrame {view} {tab} {...frame}>
-      {#snippet standing()}<GroupStanding groupDid={did} communityName={communityName()} />{/snippet}
+      {#snippet standing()}<GroupStanding groupDid={did} communityName={communityName()} managesThere={current.state === 'ready' && current.managesThere} />{/snippet}
       {@render tabBody()}
     </GroupFrame>
   {/snippet}

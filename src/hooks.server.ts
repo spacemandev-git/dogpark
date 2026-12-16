@@ -15,7 +15,7 @@ import { SITE_HEAD, communityHead } from '#lib/server/site-head.ts';
 import { clearCookie, readCookie } from '#lib/server/cookies.ts';
 import { getSessionUser } from '#lib/server/core/sessions.ts';
 import { sql } from '#lib/server/db/index.ts';
-import { refusal } from '#lib/server/request-guard.ts';
+import { isFederatedUpload, isRemoteUpload, refusal } from '#lib/server/request-guard.ts';
 import { isSocialUpload } from '#lib/server/social/mount.ts';
 import { communityGate } from '#lib/server/platform/gate.ts';
 
@@ -105,7 +105,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		// Built from the Host, not `event.url`: with ORIGIN set the adapter gives every host one origin.
 		siteOrigin: originOfHost(host),
 		signedIn: Boolean(token),
-		upload: isSocialUpload(event.request.method, event.url.pathname),
+		upload: isSocialUpload(event.request.method, event.url.pathname) || (socialEnabled && (isRemoteUpload(event.request.method, event.url.pathname) || isFederatedUpload(event.request.method, event.url.pathname))),
 		bodyLimit: SITE_BODY_LIMIT
 	});
 	if (refused) {

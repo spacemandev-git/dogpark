@@ -5,7 +5,7 @@
  */
 
 import { isHttpUrl, isPlayerUrl, type Embed } from '@dogpark/shared';
-import { embedImageUrl } from './media.ts';
+import { embedImageUrl, type MediaResolver } from './media.ts';
 
 export interface SafePlayer {
   url: string;
@@ -22,8 +22,8 @@ export function safePlayer(embed: Embed): SafePlayer | null {
 }
 
 /** Preview images always go through the API's proxy. */
-export function embedImageSrc(embed: Embed): string | null {
-  return embed.image && isHttpUrl(embed.image) ? embedImageUrl(embed.image) : null;
+export function embedImageSrc(embed: Embed, media?: MediaResolver): string | null {
+  return embed.image && isHttpUrl(embed.image) ? (media ? media.embedImage(embed.image) : embedImageUrl(embed.image)) : null;
 }
 
 export function hostOf(url: string): string {

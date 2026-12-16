@@ -10,6 +10,7 @@ import type { PickedFile, UploadState } from '@dogpark/client';
 import { messageOf } from '../errors.ts';
 import type { ComposerKit, ComposerSubmit, Upload } from '../types.ts';
 import { social } from './client.ts';
+import { clientFor } from './remote.svelte.ts';
 import { pickedFromFile } from './platform.ts';
 
 let nextId = 1;
@@ -31,6 +32,8 @@ interface Options {
 
 /** A composer for posts, comments and channel messages in one group. */
 export function groupComposer({ groupDid }: Options): LiveComposer {
+  // Files, mentions and link previews of a group elsewhere come from its home.
+  const social = clientFor(groupDid);
   const state = $state({
     uploads: [] as Upload[],
     embed: null as Embed | null,

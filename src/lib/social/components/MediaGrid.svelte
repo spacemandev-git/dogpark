@@ -1,7 +1,7 @@
 <!-- Attachments of a post, comment or message: images in a grid, video and audio players, file downloads. -->
 <script lang="ts">
   import { formatBytes, type MediaRef } from '@dogpark/shared';
-  import { mediaThumbUrl, mediaUrl } from '../media.ts';
+  import { mediaHere } from '../media.ts';
   import Icon from '../icons/Icon.svelte';
 
   interface Props {
@@ -9,6 +9,10 @@
   }
 
   let { media }: Props = $props();
+  // A group elsewhere serves its files from its home.
+  const resolver = mediaHere();
+  const mediaUrl = (id: string) => resolver.full(id);
+  const mediaThumbUrl = (id: string) => resolver.thumb(id);
   const images = $derived(media.filter((m) => m.kind === 'image'));
   const players = $derived(media.filter((m) => m.kind === 'video' || m.kind === 'audio'));
   const files = $derived(media.filter((m) => m.kind === 'file'));

@@ -1,11 +1,12 @@
 // Data for a group event and its pages: detail, edit, manage and check-in. Each page builds its data
 // once per event (inside `{#key}`), so everything here reads the live stores through getters.
-import type { EventDetail, RsvpView } from '@dogpark/client';
+import type { EventDetail, RsvpView, SocialClient } from '@dogpark/client';
 import { NSID, recordUri, type EventInput, type EventNotifySettings, type RsvpStatus } from '@dogpark/shared';
 import type { TicketRow } from '@dogpark/index';
 import { act } from '#lib/social/data/act.ts';
 import { eventRow, userRow } from '#lib/social/data/adapt.ts';
-import { social, live } from '#lib/social/data/client.ts';
+import { live } from '#lib/social/data/client.ts';
+import { clientFor, remoteGroups } from '#lib/social/data/remote.svelte.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
 import { uploadImage } from '#lib/social/data/images.ts';
 import { notifySettingsOf, saveNotifySettings } from '#lib/social/data/notify.svelte.ts';
@@ -24,7 +25,7 @@ export const eventUri = (groupDid: string, rkey: string) => recordUri({ authorit
 const attendeeOf = (r: RsvpView): AttendeeView => ({ user: userRow(r.attendee), status: r.status, isGuest: r.isGuest, checkedInAt: r.checkedInAt });
 
 /** One live event, shared by the data builders below. */
-function liveEvent(uri: string) {
+function liveEvent(uri: string, social: SocialClient) {
   const detail = live(social.events.event(uri));
   return {
     get detail(): EventDetail {
@@ -44,8 +45,10 @@ function liveEvent(uri: string) {
 }
 
 export function eventData(did: string, getView: () => GroupView, rkey: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const uri = eventUri(did, rkey);
-  const ev = liveEvent(uri);
+  const ev = liveEvent(uri, social);
   const state = $state({ rsvpBusy: false, shareUrl: null as string | null });
   // Plain, not state: it is set while the page renders.
   let shareAsked = false;
@@ -90,7 +93,8 @@ export function eventData(did: string, getView: () => GroupView, rkey: string) {
       return ev.attendees;
     },
     get isEventAdmin() {
-      return ev.detail.isAdmin;
+      // Running an event elsewhere is done in its group's own app.
+      return ev.detail.isAdmin && !remoteGroups.byDid(did);
     },
     get shareUrl() {
       return share();
@@ -102,9 +106,9 @@ export function eventData(did: string, getView: () => GroupView, rkey: string) {
       return clock.now;
     },
     get notify() {
-      return notifySettingsOf('event', uri);
+      return notifySettingsOf('event', uri, social);
     },
-    onnotifychange: (change: Partial<EventNotifySettings>) => saveNotifySettings('event', uri, change),
+    onnotifychange: (change: Partial<EventNotifySettings>) => saveNotifySettings('event', uri, change, social),
     async onrsvp(status: Exclude<RsvpStatus, 'requested'>) {
       state.rsvpBusy = true;
       const done = await act(() => social.events.rsvp(uri, status));
@@ -124,8 +128,10 @@ export function eventData(did: string, getView: () => GroupView, rkey: string) {
 }
 
 export function eventAdminData(did: string, getView: () => GroupView, rkey: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const uri = eventUri(did, rkey);
-  const ev = liveEvent(uri);
+  const ev = liveEvent(uri, social);
   return {
     get event() {
       return ev.row;
@@ -140,7 +146,8 @@ export function eventAdminData(did: string, getView: () => GroupView, rkey: stri
       return ev.attendees;
     },
     get isEventAdmin() {
-      return ev.detail.isAdmin;
+      // Running an event elsewhere is done in its group's own app.
+      return ev.detail.isAdmin && !remoteGroups.byDid(did);
     },
     ondecide(attendeeDid: string, accept: boolean) {
       void act(() => social.events.decide(uri, attendeeDid, accept), accept ? 'Accepted.' : 'Declined.');
@@ -152,8 +159,10 @@ export function eventAdminData(did: string, getView: () => GroupView, rkey: stri
 }
 
 export function checkInData(did: string, getView: () => GroupView, rkey: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const uri = eventUri(did, rkey);
-  const ev = liveEvent(uri);
+  const ev = liveEvent(uri, social);
   const state = $state({ result: null as ScanResult | null, checking: false });
   return {
     get event() {
@@ -166,7 +175,8 @@ export function checkInData(did: string, getView: () => GroupView, rkey: string)
       return getView().group;
     },
     get isEventAdmin() {
-      return ev.detail.isAdmin;
+      // Running an event elsewhere is done in its group's own app.
+      return ev.detail.isAdmin && !remoteGroups.byDid(did);
     },
     get checkedIn() {
       return ev.detail.counts.checkedIn;

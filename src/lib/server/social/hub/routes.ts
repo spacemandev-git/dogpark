@@ -6,7 +6,8 @@
  */
 
 import { Hono } from 'hono';
-import { ApiError, type AppEnv, type AuthMiddleware, type Viewer } from '@dogpark/api';
+import { ApiError, isFederatedSession, type AppEnv, type AuthMiddleware, type Viewer } from '@dogpark/api';
+import { FEDERATED_CALLS, FEDERATED_VIEWS } from '@dogpark/shared';
 import { REALTIME_PATHS, decodeWire, type ClientReducerName, type ClientReducers } from '@dogpark/index';
 import { BadArgs, callArgs, isReducerName } from './args.ts';
 import { Refused } from './calls.ts';
@@ -100,14 +101,25 @@ export function realtimeRoutes(fanout: Fanout, call: CallRunner, auth: AuthMiddl
 		if (!Array.isArray(add) || !Array.isArray(remove)) throw new ApiError('InvalidRequest', 'add and remove must be lists.');
 		if (add.length > ADD_MAX || remove.length > REMOVE_MAX) throw new ApiError('InvalidRequest', 'Too many subscriptions in one request.');
 		fanout.unsubscribe(conn, remove);
-		const refused = await fanout.subscribe(conn, add);
-		return c.json({ refused });
+		// A member of another deployment watches only what docs/federation.md lists; chats stay at home.
+		const outside: { id: string; message: string }[] = [];
+		const allowed = isFederatedSession(viewer.sessionId)
+			? add.filter((spec: { id?: unknown; view?: unknown; users?: unknown }) => {
+					if (spec?.users !== undefined) return true;
+					if (typeof spec?.view === 'string' && FEDERATED_VIEWS.has(spec.view)) return true;
+					outside.push({ id: typeof spec?.id === 'string' ? spec.id : '', message: 'That is not shown to members of other deployments.' });
+					return false;
+				})
+			: add;
+		const refused = await fanout.subscribe(conn, allowed);
+		return c.json({ refused: [...outside, ...refused] });
 	});
 
 	app.post(REALTIME_PATHS.call, auth.requireViewer, async (c) => {
 		const body = await readBody(c.req.raw);
 		const reducer = body.reducer;
 		if (!isReducerName(reducer)) throw new ApiError('InvalidRequest', 'There is no such action.');
+		if (isFederatedSession(c.var.viewer.sessionId) && !FEDERATED_CALLS.has(reducer)) throw new ApiError('NotFound', 'There is no such action here.');
 		let args;
 		try {
 			args = callArgs(reducer, body.args);

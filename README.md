@@ -8,6 +8,13 @@ in with any atproto account, or make one on Dog Park's PDS (`name.pack.dogpark.s
 dogpark.space is provided by [Onion DAO](https://oniondao.dev), a 501(c)(3) nonprofit. For help
 with it, write to support@oniondao.dev.
 
+**Run your own.** The software is [MIT licensed](LICENSE) and runs one community, or many, on one
+server of your own with Docker: [docs/self-hosting.md](docs/self-hosting.md). Deployments connect to
+one another: your members can add the groups and communities of any other deployment, dogpark.space
+included, to your app, and theirs can add yours. There is nothing to register:
+[docs/federation.md](docs/federation.md). Keep sign-up on your server by invite code, as it comes:
+spammers look for [account servers anyone can join](docs/self-hosting.md#keep-sign-up-closed).
+
 This file is for whoever runs or deploys Dog Park. [CLAUDE.md](CLAUDE.md) is the working agreement
 for whoever changes the code: decisions, layout, rules.
 
@@ -31,6 +38,7 @@ One machine per app. Each app's README and [docs/deploy.md](docs/deploy.md) say 
 | [docs/deploy.md](docs/deploy.md) | Fly: secrets, the changeover from the old Dog Park, deploys, backups, restore, costs |
 | [docs/custom-domains.md](docs/custom-domains.md) | How a community's own domain gets its certificate |
 | [docs/self-hosting.md](docs/self-hosting.md) | One community on one server with Docker (`infra/selfhost/`) |
+| [docs/federation.md](docs/federation.md) | Groups across deployments: connecting yours to others, and the protocol |
 | [docs/communities.md](docs/communities.md) | Communities, limits and domains |
 | `infra/pds/`, `infra/groups/`, `infra/postgres/` | Each server's settings, upgrades, restore and failure modes |
 

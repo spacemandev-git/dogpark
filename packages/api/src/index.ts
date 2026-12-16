@@ -68,3 +68,25 @@ export { createSecrets } from './secrets.ts';
 export { createLogger, type LoggerOptions } from './logger.ts';
 export { ApiError } from './errors.ts';
 export { holdersOf } from './domain/access.ts';
+export {
+  createFederationHome,
+  createMemoryHomeStore,
+  isFederatedSession,
+  type BlockedHost,
+  type CommunityListing,
+  type FederationHome,
+  type FederationHomeOptions,
+  type FederationHomeStore,
+  type FederationPerson,
+  type ResolveDid,
+} from './federation/home/index.ts';
+export { createDidDocuments } from './federation/home/resolve.ts';
+export {
+  createFederationApp,
+  createMemoryFederationStore,
+  type AddedGroupRow,
+  type FederationApp,
+  type FederationAppOptions,
+  type FederationStore,
+} from './federation/app/index.ts';
+export { isLocalName, localNetworkGuard } from './federation/local-network.ts';

@@ -339,6 +339,17 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
     async handleOf(did) {
       return accounts.get(did) ?? groups.get(did)?.state.handle ?? null;
     },
+    async serviceAuth({ actor, aud, lxm }) {
+      if (!accounts.has(actor)) throw notFound('That account');
+      // Unsigned: there is no PDS here to sign with. A home that checks signatures refuses it,
+      // which is right, since nobody vouched for anyone.
+      const claims = { iss: actor, aud, lxm, exp: Math.floor(now() / 1000) + 60 };
+      return `memory.${Buffer.from(JSON.stringify(claims)).toString('base64url')}`;
+    },
+    async deploymentOf(groupDid) {
+      const record = groups.get(groupDid)?.publicRecords?.get(`${NSID.groupHome}/${SELF}`);
+      return typeof record?.service === 'string' ? record.service : null;
+    },
 
     async putProfile(actor, record) {
       if (!accounts.has(actor)) throw notFound('That account');

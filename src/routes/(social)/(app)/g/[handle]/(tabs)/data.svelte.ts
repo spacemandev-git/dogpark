@@ -1,7 +1,8 @@
 // Data seams for a group's tabs: the board and its composer, events, channels and members.
 import type { UserRow } from '@dogpark/index';
 import { addPeople, channelRow, eventRow, memberViews, postRow } from '#lib/social/data/adapt.ts';
-import { social, live } from '#lib/social/data/client.ts';
+import { live } from '#lib/social/data/client.ts';
+import { clientFor, perClient } from '#lib/social/data/remote.svelte.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
 import { groupComposer } from '#lib/social/data/composer.svelte.ts';
 import { postActions } from '#lib/social/data/content.ts';
@@ -11,6 +12,8 @@ import { session } from '#lib/social/data/session.svelte.ts';
 import type { ComposerSubmit } from '#lib/social/types.ts';
 
 export function postsTabData(did: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const board = social.feed.groupPosts(did);
   const posts = live(board.posts);
   const composer = groupComposer({ groupDid: did });
@@ -40,7 +43,7 @@ export function postsTabData(did: string) {
       return flairsIn(did);
     },
     composer,
-    actions: postActions((uri) => list().find((p) => p.uri === uri)),
+    actions: postActions((uri) => list().find((p) => p.uri === uri), social),
     get now() {
       return clock.now;
     },
@@ -51,6 +54,8 @@ export function postsTabData(did: string) {
 }
 
 export function eventsTabData(did: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const events = live(social.events.list(did));
   const rsvps = live(social.events.myRsvps);
   return {
@@ -70,7 +75,9 @@ export function eventsTabData(did: string) {
 }
 
 export function channelsTabData(did: string) {
-  const mine = live(social.channels.mine);
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
+  const mine = perClient(social, 'channels', () => live(social.channels.mine));
   const channels = () => mine.current.data.find((g) => g.groupDid === did)?.channels ?? [];
   return {
     get channels() {
@@ -91,6 +98,8 @@ export function channelsTabData(did: string) {
  * on the server. `amend` shows this client's own role changes and removals on fetched pages.
  */
 export function memberListData(did: string) {
+  // A group added from elsewhere is read and written at its home.
+  const social = clientFor(did);
   const list = social.groups.memberList(did);
   const state = live(list.state);
   let timer: ReturnType<typeof setTimeout> | undefined;

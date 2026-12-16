@@ -27,6 +27,7 @@ is for setting it up and running it.
 | Chats | End-to-end encrypted. The server stores ciphertext and wrapped keys only. Group channels are not encrypted, so they can be moderated. |
 | Design | Flat, modern, pastel. No drop shadows, no gradients. The logo is the dog in `scripts/brand/dog.png`. |
 | New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. **From outside the US** (`SIGNUP_COUNTRIES`) there is no form: the person asks, and an admin of the community they came from has to say yes before an account exists (decided 2026-12-15). Dog Park has had spam accounts before. |
+| Other deployments | **Open to all of them** (docs/federation.md). A group stays at its home; a person's own app passes their requests on and makes their writes. No registry and no approval. Running a group, and encrypted chats, stay in a group's or person's own app. |
 | Hosting | Fly.io. Deploys are run by the owner, or by an agent only when the owner asked for exactly that. |
 
 ## Names and hosts
@@ -71,6 +72,10 @@ usage, and which other groups belong to the community (`packages/communities`).
   it there, with an "Add to <community>" button.
 - Who may read what is unchanged by any of this: group membership decides, in SQL. Community scoping
   only decides what is *listed*. A bug in scoping must never be able to show private content.
+
+- **Groups of other deployments** can be added to any community's app too. They are not in our index:
+  the app asks their home each time (`/remote/<home host>/…`), and their home serves ours
+  (`/federation/…`).
 
 `packages/communities/src/types.ts` is the contract between the parts. Change it deliberately, and
 change both sides together.
@@ -161,6 +166,12 @@ Dependency direction: `shared` <- `crypto`, `index` <- `client`; `shared`, `inde
   Anything that changes them gets a test under "what the server cannot do" in `chat.test.ts`.
 - **Other people's servers** are called only through the guarded fetch (`packages/api/src/embed/ssrf.ts`,
   `src/lib/server/atproto/safe-fetch.ts`): public addresses, pinned, no redirects, bounded.
+- **Another deployment is somebody else's server**, whichever side of a request it is on
+  (`packages/api/src/federation`, docs/federation.md, "What each side checks"). The app rebuilds every
+  write from what its member sent (`member-write.ts`) and makes it only in a group whose own record names
+  that home; the home believes the member's signature and the group host, never the app. The shapes and
+  the route list in `packages/shared/src/federation.ts` are spoken by servers we do not deploy: add to
+  them, and do not change or remove.
 - **One machine.** The index's memory, the hub, push, the reconciler and the OAuth refresh lock all
   assume one process.
 
@@ -215,5 +226,9 @@ bun run check                # svelte-check + TypeScript
 bun run typecheck:packages   # tsc in each package
 bun run --bun build          # production build
 ```
+
+Two checks run against real account servers and group hosts on this machine (docs/auth.md, "The live
+check"): `scripts/atproto-dev/check.ts`, and `federation-check.ts` for two deployments. Run them before a
+deploy that touches sign-in, the gateway, the reconciler or federation.
 
 Never deploy, create Fly resources or change DNS unless the owner asked for exactly that.

@@ -257,10 +257,9 @@ and DNS 10–15 at a 5-minute TTL. Only the old site is affected before step 2.
 - Make Bonfire. An empty database has no communities, so `bonfire.dogpark.space` is a 404 until it
   is made.
 - Raise TTLs back to Automatic.
-- **Cleanup**, a week or more later, once nothing more is needed from the old data:
-  `bun scripts/deploy.ts --execute --wipe cleanup`. It destroys `dogpark-app`, `dogpark-stdb` (with
-  stdb_data and its snapshots), the bucket `dogpark-media`, and the detached `pds_data` and
-  `groups_data`. Until then the two old volumes cost $1.50 a month. Keep
+- **Cleanup**, `bun scripts/deploy.ts --execute --wipe cleanup`, was run the same day, when the owner
+  asked for it. `dogpark-app`, `dogpark-stdb` (with stdb_data), the bucket `dogpark-media` and the
+  detached `pds_data` and `groups_data` are gone, and nothing can bring the old site back. Keep
   `infra/.secrets.old.env` and `infra/.secrets.old-groups-host.json` in the password manager: they
   can still tombstone an old DID that was missed.
 
@@ -296,6 +295,9 @@ Fly's daily snapshots live with Fly. `scripts/backup.ts` keeps a copy somewhere 
 Each piece is encrypted with gpg to a public key, then sent to an S3-compatible bucket outside Fly
 with a manifest of sizes and checksums.
 
+**Not in it:** uploaded photos, videos and files, which are in the Tigris bucket `dogpark-web-media`
+and nowhere else. (A self-hosted install's uploads are in its backup.)
+
 ```sh
 bun scripts/backup.ts                       # everything; prints names and sizes
 bun scripts/backup.ts list                  # what the bucket holds
@@ -304,9 +306,11 @@ bun scripts/backup.ts fetch <stamp> --to ./restore    # download, decrypt (your 
 
 **Set up once:**
 
-1. **A bucket** at another provider, for example Backblaze B2 (the first 10 GB are free, then about
-   $6 per TB a month). Make one key that may write and read that bucket only, with no right to
-   delete, and add lifecycle rules:
+1. **A bucket** at another provider. Backblaze B2 fits best (December 2026: the first 10 GB are free,
+   then $6.95 per TB a month, with free downloads up to three times what is stored). Make it private,
+   with Object Lock on, so that nobody who gets the key can destroy what is there. Make one key for
+   that bucket only, with `listFiles`, `readFiles` and `writeFiles` and no `deleteFiles`, and add
+   lifecycle rules:
    - `dogpark-fly/`: keep 90 days
    - `keys/`: keep forever
 
@@ -387,8 +391,6 @@ Fly list prices per month, read 2026-12-15. The prices the owner's dashboard (`/
 
 On top of that:
 
-- **Until cleanup:** the two old detached volumes cost +$1.50, and `dogpark-app` and
-  `dogpark-stdb` cost what they do now (destroyed at cleanup).
 - **Per community's own domain:** +$0.10 after 6 more hostnames, and +$1 each for member handles.
 - **Off Fly:** the backup bucket costs ~$0 under 10 GB at B2. Turnstile and Resend (100 emails a day)
   have no monthly fee.

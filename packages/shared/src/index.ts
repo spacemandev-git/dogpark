@@ -9,3 +9,4 @@ export * from './notify-settings.ts';
 export * from './media.ts';
 export * from './poll.ts';
 export * from './oauth-scope.ts';
+export * from './federation.ts';

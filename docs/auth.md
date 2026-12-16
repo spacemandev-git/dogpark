@@ -502,9 +502,9 @@ DATABASE_URL=… DEV_AUTH=1 ./app-dev.sh          # the app on :5173 with .data/
   The PDS refuses client IDs under `.test`/`.local`/`.localhost`, so the name ends in `.internal`.
 - To use it in your own browser, add `127.0.0.1 app.dogpark.internal` to `/etc/hosts` (or start
   Chrome with `--host-resolver-rules="MAP app.dogpark.internal 127.0.0.1"`), and accept the
-  self-signed certificate (`.data/front-cert.pem`).
+  self-signed certificate (`.data/fronts-cert.pem`).
 - `start.sh` writes `.data/app.env`:
-  - `PUBLIC_URL`, `PDS_URL`, `PLC_URL`, `PDS_HANDLE_DOMAIN=.test`, `PDS_ADMIN_PASSWORD`;
+  - `PUBLIC_URL`, `PDS_URL`, `PLC_URL`, `PDS_HANDLE_DOMAIN=.pack.test`, `PDS_ADMIN_PASSWORD`;
   - `TRUSTED_EMAIL_ISSUERS=http://localhost:2583`;
   - a freshly generated `OAUTH_PRIVATE_JWK`;
   - the Vite allowed host.
@@ -530,10 +530,21 @@ group host to lapse; `CHECK_SKIP_EXPIRY=1` leaves that last part out. The script
 parts and how to run some of them. Run it before a deploy that touches sign-in, the gateway or the
 reconciler, and after moving the PDS or the group host to a new version.
 
-Not covered: a member on a second PDS (`safe-fetch` admits only `PDS_URL` and `PLC_URL` among
-non-public hosts, so it would need a dev-only allowance there and in the API's own guarded fetch,
-and one more port), a PDS without spaces (`SpacesUnsupported`), a token refresh during a call, and
-push.
+Not covered: a PDS without spaces (`SpacesUnsupported`), a token refresh during a call, and push.
+
+`scripts/atproto-dev/federation-check.ts` runs two whole deployments on this machine, each with its
+own PDS and group host, and has a person of each add, join and use the other's groups
+(docs/federation.md). It starts both apps itself, and wants a database for each:
+
+```sh
+./scripts/atproto-dev/start.sh && ATPROTO_DEV_NET=2 ./scripts/atproto-dev/start.sh
+bun scripts/dev-db.ts dogpark_one --no-seed && bun scripts/dev-db.ts dogpark_two --no-seed
+DATABASE_URL_1=postgres://…/dogpark_one DATABASE_URL_2=postgres://…/dogpark_two bun scripts/atproto-dev/federation-check.ts
+ATPROTO_DEV_NET=2 ./scripts/atproto-dev/stop.sh && ./scripts/atproto-dev/stop.sh
+```
+
+`--second ../oniondao-webapp` runs that site as the second one. Run it before a deploy that touches
+`packages/api/src/federation`, the gateway or the reconciler.
 
 Unit tests: `bun run test src/lib/server`.
 

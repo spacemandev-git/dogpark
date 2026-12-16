@@ -4,10 +4,11 @@
   provider until they choose to. Preview images go through the API's image proxy.
 -->
 <script lang="ts">
-  import type { Embed } from '@dogpark/shared';
+  import { isHttpUrl, type Embed } from '@dogpark/shared';
   import Icon from '../icons/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import { embedImageSrc, hostOf, safePlayer } from '../embed.ts';
+  import { mediaHere } from '../media.ts';
 
   interface Props {
     embed: Embed;
@@ -17,7 +18,8 @@
 
   let { embed, onremove }: Props = $props();
   const player = $derived(safePlayer(embed));
-  const image = $derived(embedImageSrc(embed));
+  const media = mediaHere();
+  const image = $derived(embedImageSrc(embed, media));
   let playing = $state(false);
 </script>
 
@@ -47,7 +49,8 @@
       <Icon name="play" /> Play from {hostOf(embed.url)}
     </button>
   {/if}
-  <a class="meta" href={embed.url} target="_blank" rel="noopener noreferrer">
+  <!-- Another server may have made the card: anything but a web address is not a link. -->
+  <a class="meta" href={isHttpUrl(embed.url) ? embed.url : undefined} target="_blank" rel="noopener noreferrer">
     <span class="site">{embed.siteName ?? hostOf(embed.url)}</span>
     {#if embed.title}<span class="title">{embed.title}</span>{/if}
     {#if embed.description}<span class="desc">{embed.description}</span>{/if}

@@ -433,7 +433,7 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		},
 		async searchPeople(groupDids, { query: text, limit, offset = 0, notMemberOf }): Promise<string[]> {
 			const q = text.trim().toLowerCase();
-			if (!q || groupDids.length === 0 || limit <= 0) return [];
+			if (!q || groupDids?.length === 0 || limit <= 0) return [];
 			const contains = `%${likeLiteral(q)}%`;
 			const rows = await query(
 				() => db<{ did: string }[]>`
@@ -443,8 +443,12 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 					            WHEN lower(u.display_name) LIKE ${`${likeLiteral(q)}%`} THEN 50
 					            WHEN ' ' || lower(u.display_name) LIKE ${`% ${likeLiteral(q)}%`} THEN 40
 					            ELSE 20 END AS score
-					  FROM (SELECT DISTINCT member_did FROM social_memberships
-					         WHERE group_did = ANY (${groupDids as string[]}::text[]) AND rank < 9 AND search_text LIKE ${contains}) m
+					  FROM (${
+							groupDids
+								? db`SELECT DISTINCT member_did FROM social_memberships
+								      WHERE group_did = ANY (${groupDids as string[]}::text[]) AND rank < 9 AND search_text LIKE ${contains}`
+								: db`SELECT did AS member_did FROM social_users WHERE social_search_text(display_name, handle) LIKE ${contains}`
+						}) m
 					  JOIN social_users u ON u.did = m.member_did
 					 WHERE ${notMemberOf ? db`NOT EXISTS (SELECT 1 FROM social_memberships x WHERE x.group_did = ${notMemberOf} AND x.member_did = u.did)` : db`TRUE`}
 					 ORDER BY score DESC, u.did COLLATE "C" LIMIT ${Math.floor(limit)} OFFSET ${Math.max(0, Math.floor(offset))}`

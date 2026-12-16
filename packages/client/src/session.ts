@@ -22,7 +22,7 @@ import {
   type OnboardingRequest,
 } from '@dogpark/shared';
 import type { RealtimeClient, RealtimeOptions } from '@dogpark/index';
-import { ApiClient, ApiClientError, type BlockedReason } from './api.ts';
+import { ApiClient, ApiClientError, isApiError, type BlockedReason, type ClientErrorCode } from './api.ts';
 import type { RealtimeHub } from './live.ts';
 import type { Platform } from './platform.ts';
 
@@ -35,7 +35,7 @@ export type SessionState =
    * is signed in is not known. Not signed out: sending the person to sign in would not help.
    * `message` says what failed, for the person. `init()` tries again.
    */
-  | { status: 'unavailable'; message: string }
+  | { status: 'unavailable'; message: string; code?: ClientErrorCode }
   /**
    * Signed in to the site, but the API refuses the social space: `consent` when the stored sign-in
    * has not granted the group permissions (signing in again through `signInUrl` asks for them),
@@ -46,6 +46,18 @@ export type SessionState =
   | { status: 'signedIn'; me: MeResponse };
 
 export type ConnectRealtime = (options: RealtimeOptions) => RealtimeClient | Promise<RealtimeClient>;
+
+/** How a session behaves when it is not the app's own, but a group's home elsewhere seen through it. */
+export interface SessionOptions {
+  /** Whether the device's location is sent without asking, when allowed. Never to another deployment. */
+  shareLocation?: boolean;
+  /** Replaces signing out on a 401: the app's own session decides that. */
+  onUnauthorized?: () => void;
+  /** Told as well when this session is blocked, so the app's own can be. */
+  onBlocked?: (reason: BlockedReason, message: string) => void;
+  /** Rewrites every JSON answer, as `ApiClientOptions.transform`. */
+  transform?: (value: unknown) => unknown;
+}
 
 export class Session {
   private readonly state = writable<SessionState>({ status: 'unknown' });
@@ -68,12 +80,17 @@ export class Session {
     apiBaseUrl: string,
     private readonly hub: RealtimeHub,
     private readonly connectRealtime: ConnectRealtime,
+    private readonly options: SessionOptions = {},
   ) {
     this.api = new ApiClient({
       platform,
       baseUrl: apiBaseUrl,
-      onUnauthorized: () => void this.signedOutLocally(),
-      onBlocked: (reason, message) => this.blocked(reason, message),
+      onUnauthorized: options.onUnauthorized ?? (() => void this.signedOutLocally()),
+      onBlocked: (reason, message) => {
+        this.blocked(reason, message);
+        options.onBlocked?.(reason, message);
+      },
+      ...(options.transform ? { transform: options.transform } : {}),
     });
     // When the realtime connection stops counting this device as the person (they signed out
     // everywhere on another device), every view comes back empty, and their own profile row
@@ -115,7 +132,9 @@ export class Session {
       // A 401 has already signed out and a blocking 403 has already blocked. Anything else
       // (offline, a 503 while the social space is down) leaves who is signed in unknown.
       const status = this.current.status;
-      if (status === 'unknown' || status === 'unavailable') this.state.set({ status: 'unavailable', message: messageOf(error) });
+      if (status === 'unknown' || status === 'unavailable') {
+        this.state.set({ status: 'unavailable', message: messageOf(error), ...(isApiError(error) ? { code: error.code } : {}) });
+      }
     });
   }
 
@@ -217,7 +236,7 @@ export class Session {
    */
   async refreshLocation(): Promise<void> {
     const s = this.current;
-    if (s.status !== 'signedIn' || !s.me.onboarded) return;
+    if (s.status !== 'signedIn' || !s.me.onboarded || this.options.shareLocation === false) return;
     if (this.locating || Date.now() - this.locationTriedAt < LOCATION_REFRESH_MS) return;
     this.locating = true;
     try {
@@ -284,6 +303,14 @@ export class Session {
   /** Resolves when the realtime connection attempt in progress (if any) has finished. */
   async whenConnected(): Promise<void> {
     await this.connecting;
+  }
+
+  /**
+   * Blocks this session from outside: a session elsewhere was refused for a reason that holds here
+   * too (the sign-in lacks a permission), so the app asks for it the way it does for its own.
+   */
+  block(reason: BlockedReason, message: string): void {
+    this.blocked(reason, message);
   }
 
   /** The site session is fine but the social space is refused: stop as if signed out, without the sign-out. */

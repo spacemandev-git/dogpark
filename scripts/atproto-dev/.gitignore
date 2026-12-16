@@ -1,2 +1,5 @@
 node_modules
 .data
+check-media
+vite-cache
+app-last.log

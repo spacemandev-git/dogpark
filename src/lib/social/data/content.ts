@@ -4,11 +4,12 @@
  * one tells the person how it went.
  */
 
-import type { ContentView } from '@dogpark/client';
+import type { ContentView, SocialClient } from '@dogpark/client';
 import { NSID, buildFacets, type ContentInput, type Facet, type ReportReason, type ResolvedMention } from '@dogpark/shared';
 import type { PostActions } from '../actions.ts';
 import { act } from './act.ts';
 import { social } from './client.ts';
+import { clientFor } from './remote.svelte.ts';
 
 /** The mentions in a text, read back from its facets (the facet covers the `@handle` as written). */
 export function mentionsIn(text: string, facets: readonly Facet[]): ResolvedMention[] {
@@ -36,27 +37,30 @@ export function editedContent(old: ContentView, text: string): ContentInput {
 }
 
 export function report(groupDid: string, subject: string, r: { reason: ReportReason; text: string }): void {
-  void act(() => social.moderation.report(groupDid, subject, r.reason, r.text), 'Report sent to the group’s moderators.');
+  void act(() => clientFor(groupDid).moderation.report(groupDid, subject, r.reason, r.text), 'Report sent to the group’s moderators.');
 }
 
 export function setHidden(uri: string, hidden: boolean, noun = 'Post'): void {
   void act(() => (hidden ? social.moderation.hide(uri) : social.moderation.restore(uri)), hidden ? `${noun} hidden. Only its author and moderators see it now.` : `${noun} restored.`);
 }
 
-/** Post actions for a screen; `find` looks up the post being edited among those shown. */
-export function postActions(find: (uri: string) => ContentView | undefined): PostActions {
+/**
+ * Post actions for a screen; `find` looks up the post being edited among those shown, and `client` is
+ * the group's home's (`clientFor`), on a screen of one group.
+ */
+export function postActions(find: (uri: string) => ContentView | undefined, client: SocialClient = social): PostActions {
   return {
     onedit(uri, text) {
       const post = find(uri);
-      if (post) void act(() => social.feed.editPost(uri, editedContent(post, text)), 'Post updated.');
+      if (post) void act(() => client.feed.editPost(uri, editedContent(post, text)), 'Post updated.');
     },
     ondelete(uri) {
-      void act(() => social.feed.deletePost(uri), 'Post deleted.');
+      void act(() => client.feed.deletePost(uri), 'Post deleted.');
     },
     onhide: (uri, hidden) => setHidden(uri, hidden),
     onreport: report,
     async onvote(uri, option) {
-      return (await act(async () => (await social.feed.vote(uri, option), true))) === true;
+      return (await act(async () => (await client.feed.vote(uri, option), true))) === true;
     },
   };
 }

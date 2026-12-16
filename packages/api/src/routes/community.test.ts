@@ -64,6 +64,10 @@ describe('what each community’s app lists', () => {
     const people = (await as(h, cy, 'a').get('/api/users/search', { q: 'b' })).body.users as { did: string }[];
     expect(people.map((u) => u.did)).not.toContain(bo.did);
     expect(((await as(h, cy, 'b').get('/api/users/search', { q: 'bo' })).body.users as { did: string }[]).map((u) => u.did)).toContain(bo.did);
+    // A site that is one community finds anyone on it; a request with no community still finds nobody.
+    h.deps.directory.everyone = true;
+    expect(((await as(h, cy, 'a').get('/api/users/search', { q: 'bo' })).body.users as { did: string }[]).map((u) => u.did)).toContain(bo.did);
+    expect((await as(h, cy, null).get('/api/users/search', { q: 'bo' })).body.users).toEqual([]);
     // The platform's site lists no community's groups.
     expect((await as(h, cy, null).get('/api/groups/search')).body.groups).toEqual([]);
 

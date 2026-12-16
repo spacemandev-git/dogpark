@@ -117,6 +117,17 @@ export interface Gateway {
   resolveHandle(handle: string): Promise<string | null>;
   /** The handle a DID currently claims, verified both ways. */
   handleOf(did: string): Promise<string | null>;
+  /**
+   * A service-auth token from `actor`'s PDS for one method (`lxm`) of the service `aud`, good for a
+   * minute: how a member is vouched for at another deployment (docs/federation.md, "Session").
+   */
+  serviceAuth(input: { actor: string; aud: string; lxm: string }): Promise<string>;
+  /**
+   * The deployment a group says it lives on (`did:web:<host>`): the `service` of the public
+   * `space.dogpark.home/self` record in its repo, read without signing in from the host its DID
+   * document names, and cached for some minutes. Null when it has none or it could not be read.
+   */
+  deploymentOf(groupDid: string): Promise<string | null>;
 
   // ----- A person's own records ----------------------------------------------------------------
   putProfile(actor: string, record: ProfileRecord): Promise<WrittenRecord>;

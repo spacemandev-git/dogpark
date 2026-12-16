@@ -78,7 +78,7 @@ async function inviteCode(): Promise<string> {
 
 async function newPerson(name: string): Promise<Person> {
 	const suffix = Math.random().toString(36).slice(2, 8);
-	const handle = `${name}${suffix}.test`;
+	const handle = `${name}${suffix}.pack.test`;
 	const made = await call(`${net.pds}/xrpc/com.atproto.server.createAccount`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },

@@ -10,6 +10,7 @@
  * space, never of the whole site.
  */
 
+import { deploymentHost } from '@dogpark/shared';
 import { parseSiteKey } from './atproto/admission.ts';
 
 export interface Config {
@@ -76,6 +77,14 @@ export interface Config {
     /** The credit every map must show for those tiles. */
     attribution: string;
   };
+
+  /** Groups across deployments (docs/federation.md). */
+  federation: {
+    /** Whether members here may add other deployments' groups, and other deployments' members may join ours. */
+    enabled: boolean;
+    /** Hosts of the deployments whose communities this app lists for its members. Any other can still be added by its address. */
+    peers: string[];
+  };
 }
 
 type Env = Record<string, string | undefined>;
@@ -120,6 +129,17 @@ function tileTemplate(value: string): string {
 function siteKey(raw: string): string {
   if (raw) parseSiteKey(raw);
   return raw;
+}
+
+/** The deployments whose communities are listed here. A name that is no host fails the start: it is a typo. */
+function peerHosts(raw: string, publicUrl: string, local: boolean): string[] {
+  const own = new URL(publicUrl).host;
+  const hosts = raw.split(',').map((name) => name.trim()).filter(Boolean).map((name) => {
+    const host = deploymentHost(name, local);
+    if (!host) throw new Error(`FEDERATION_PEERS must be hosts separated by commas, such as dogpark.space; "${name}" is not one.`);
+    return host;
+  });
+  return [...new Set(hosts)].filter((host) => host !== own);
 }
 
 export function loadConfig(env: Env): Config {
@@ -176,6 +196,10 @@ export function loadConfig(env: Env): Config {
     map: {
       tileUrl: tileTemplate(optional(env, 'MAP_TILE_URL', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png')),
       attribution: optional(env, 'MAP_ATTRIBUTION', '© OpenStreetMap contributors'),
+    },
+    federation: {
+      enabled: optional(env, 'FEDERATION', '1') !== '0',
+      peers: peerHosts(optional(env, 'FEDERATION_PEERS'), publicUrl, nodeEnv !== 'production'),
     },
   };
 }

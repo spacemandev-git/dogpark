@@ -10,6 +10,8 @@
 import type postgres from 'postgres';
 import {
 	createApp,
+	createFederationApp,
+	createFederationHome,
 	createLiveGateway,
 	createMediaService,
 	createMemoryGateway,
@@ -24,6 +26,8 @@ import {
 	type AppOptions,
 	type Config,
 	type Deps,
+	type FederationHome,
+	type FederationHomeOptions,
 	type Gateway,
 	type Logger,
 	type PartFactory,
@@ -34,6 +38,7 @@ import {
 } from '@dogpark/api';
 import type { Communities } from '@dogpark/communities';
 import type { ChangeSink } from './db/index.ts';
+import { createPgFederationStore } from './federation/app-store.ts';
 import { createHub, type RunningHub } from './hub/index.ts';
 import { createPgServiceIndex, type PgServiceIndex } from './index/index.ts';
 import { UNUSED_FILES_SWEEP_MS, removeUnusedFiles } from './unused-files.ts';
@@ -58,12 +63,19 @@ export interface ComposeOptions {
 	traffic?: Deps['traffic'];
 	/** Passed to `createApp` (tests loosen the rate limits). */
 	app?: Pick<AppOptions, 'rateLimits' | 'mapTiles'>;
+	/**
+	 * What this deployment does for members of other deployments who use its groups
+	 * (docs/federation.md). Absent: it serves none (`ComposedSocial.home` is null).
+	 */
+	home?: Omit<FederationHomeOptions, 'buildApp' | 'closeStreams'>;
 }
 
 export interface ComposedSocial {
 	index: PgServiceIndex;
 	hub: RunningHub;
 	gateway: Gateway;
+	/** The home's side of groups across deployments: `/federation/`, and blocks. Null without `options.home`. */
+	home: FederationHome | null;
 	/**
 	 * One request, as the signed-in member `identity` (or nobody), to the app of `community` (null:
 	 * the platform's own site), from `address` (or an unknown one).
@@ -144,6 +156,8 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 		const base = { config, index, gateway, secrets, log, now, directory, communities, limits: source.limits, traffic: options.traffic };
 		const media = createMediaService(base);
 		const deps: Deps = { ...base, media };
+		// What members here do at other deployments (`/remote`, `/api/federation`).
+		const federation = createFederationApp(deps, { store: createPgFederationStore(db) });
 
 		// Background work, and the sync routes the group host calls.
 		const reconciler = createReconciler(deps);
@@ -157,8 +171,25 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 			(auth) => pushRoutes(deps, auth),
 			(auth) => embedRoutes(deps, auth),
 			(auth) => running.routes(auth),
+			(auth) => federation.routes(auth),
 			() => sync
 		];
+		// Members of other deployments are served by an app of their own, whose gateway hands their
+		// writes back to their app; no ordinary request ever reaches it.
+		const home = options.home
+			? createFederationHome(deps, {
+					...options.home,
+					closeStreams: (did, sessionId) => running.closeFor(did, sessionId),
+					buildApp: (handing) => {
+						const theirs: Deps = { ...deps, gateway: handing };
+						return createApp(theirs, {
+							...options.app,
+							parts: [(auth) => mediaRoutes(theirs, auth), (auth) => embedRoutes(theirs, auth), (auth) => running.routes(auth)]
+						}).app;
+					}
+				})
+			: null;
+		if (home) parts.push(() => home.routes());
 		const { app } = createApp(deps, { ...options.app, parts });
 
 		let started = false;
@@ -168,9 +199,13 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 			index,
 			hub: running,
 			gateway,
+			home,
 			fetch: (request, identity, community, address) => Promise.resolve(app.fetch(request, { identity, community, address: address ?? null })),
 			async signedOut({ did, sessionId }) {
 				running.closeFor(did, sessionId);
+				federation.signedOut({ did, sessionId });
+				// Every session ended (a ban among them): their sessions as a visitor here end too.
+				if (sessionId === null) home?.endSessionsOf(did);
 				if (sessionId === null) await push.forgetDevicesOf(did);
 			},
 			start() {

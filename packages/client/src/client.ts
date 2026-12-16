@@ -23,7 +23,9 @@ import { Profiles } from './profiles.ts';
 import { NotifySettings } from './notify-settings.ts';
 import type { Platform } from './platform.ts';
 import { Push } from './push.ts';
+import { rebasePaths, rebasedRealtime } from './remote.ts';
 import { Session, type ConnectRealtime } from './session.ts';
+import type { BlockedReason } from './api.ts';
 
 export interface SocialClientOptions {
   platform: Platform;
@@ -33,6 +35,17 @@ export interface SocialClientOptions {
   connectRealtime: ConnectRealtime;
   /** Defaults to `@dogpark/crypto`. */
   crypto?: ChatCrypto;
+  /**
+   * Set for a group's home on another deployment, reached at `<origin>/remote/<home host>`: its paths
+   * are rebased under `prefix`, the device's location is never sent on its own, and a 401 or a
+   * refused permission goes to the app's own session to settle. Such a client has no encrypted chat
+   * and no push: those belong to the person's own deployment.
+   */
+  elsewhere?: {
+    prefix: string;
+    onUnauthorized: () => void;
+    onBlocked: (reason: BlockedReason, message: string) => void;
+  };
 }
 
 export interface SocialClient {
@@ -78,7 +91,15 @@ export interface SocialClient {
 export function createSocialClient(options: SocialClientOptions): SocialClient {
   const { platform } = options;
   const hub = new RealtimeHub();
-  const session = new Session(platform, options.apiBaseUrl, hub, options.connectRealtime);
+  const elsewhere = options.elsewhere;
+  const session = elsewhere
+    ? new Session(platform, options.apiBaseUrl, hub, rebasedRealtime(options.connectRealtime, elsewhere.prefix), {
+        shareLocation: false,
+        onUnauthorized: elsewhere.onUnauthorized,
+        onBlocked: elsewhere.onBlocked,
+        transform: (value) => rebasePaths(value, elsewhere.prefix),
+      })
+    : new Session(platform, options.apiBaseUrl, hub, options.connectRealtime);
   const people = new People(hub);
   const groups = new Groups(hub, session, people);
   const crypto = options.crypto ?? createChatCrypto();
@@ -112,11 +133,14 @@ export function createSocialClient(options: SocialClientOptions): SocialClient {
     push,
     init: () => session.init(),
     async signOut(signOutOptions) {
+      // Elsewhere there is no site session of its own to end: dropping the client is the sign-out.
+      if (elsewhere) return;
       await push.unregister().catch(() => {});
       if (signOutOptions?.forgetChatKey) await e2ee.forgetDevice();
       await session.signOut();
     },
     async signOutEverywhere(signOutOptions) {
+      if (elsewhere) return;
       const did = session.myDid;
       await push.unregister().catch(() => {});
       await session.signOutEverywhere();

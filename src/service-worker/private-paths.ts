@@ -26,6 +26,10 @@ export const PRIVATE_PATHS = [
 	'/media',
 	'/map',
 	'/xrpc',
+	// Other deployments' API and files, passed on for a signed-in member (packages/api/src/federation/app).
+	'/remote',
+	// This deployment's API for members of other deployments, asked by their app (packages/api/src/federation/home).
+	'/federation',
 	// The social pages (src/routes/(social)).
 	'/home',
 	'/groups',

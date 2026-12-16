@@ -21,7 +21,9 @@ The install runs with `SELF_HOSTED=1`: no limits, and no mention of Onion DAO, w
 dogpark.space and not your server. Its terms, privacy notice and support address are not shown
 either, and sign-up asks for no agreement. If the people on your server need terms, they are yours to
 write and publish.
-Sign-up is by invite code, which a site admin makes, unless you add Turnstile keys.
+
+**Never run the account server with open sign-up.** Spammers look for exactly that. This install starts
+with sign-up by invite code only: read [Keep sign-up closed](#keep-sign-up-closed) before you change it.
 
 ## What you need
 
@@ -68,12 +70,61 @@ Copy the generated values named in `.env.example` from `/tmp/dp.env` into `.env`
 - `SERVICE_NAME` and `ACME_EMAIL`
 - `POSTGRES_PASSWORD`: any long random string
 - `PDS_EMAIL_SMTP_URL` and `PDS_EMAIL_FROM_ADDRESS`: both or neither; the PDS refuses only one
-- Optional: `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`, a Cloudflare widget for your domain.
-  Without them, people sign up with an invite code. With them, `SIGNUP_COUNTRIES` (two-letter codes)
-  keeps open sign-up to those countries; people elsewhere ask, and the community's admins decide.
+- Leave the Turnstile keys empty to keep sign-up by invite code, which is the safest. The next section
+  says what to set if you want more than that.
 
 Keep `.env` in a password manager. `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` signs every
 account's identity, and nothing can replace it.
+
+## Keep sign-up closed
+
+Spam campaigns search for atproto account servers that anyone can join, and use them to post under
+somebody else's domain. They add a few accounts a day, so a rate limit does not catch them. IFTAS, which
+tracks these campaigns, advises
+[invite codes, or no new accounts on a server nobody is watching](https://about.iftas.org/2026/12/05/portal-kombat-activity-shifting-to-at-protocol-pds-operations/).
+The atproto guide has [more on preventing spam](https://atproto.com/guides/going-to-production#preventing-spam).
+
+**Leave `PDS_INVITE_REQUIRED: "true"` in `compose.yaml` as it is.** The PDS answers the whole internet,
+so a check on your sign-up page alone stops nobody: a script calls the PDS directly. With the setting on,
+the PDS refuses every account that brings no code.
+
+Then choose how people get a code:
+
+| | How | Set |
+| --- | --- | --- |
+| **Invite only** (the default) | A site admin makes codes at `/admin/invites` and gives them to people they know. One code makes one account. | nothing |
+| **Open, with checks** | The sign-up form runs Cloudflare Turnstile, then the site makes the code itself. Only for a server somebody looks at every day. | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, and the two limits below |
+
+If you open it, set the limits too:
+
+- `SIGNUP_COUNTRIES`: the countries sign-up is open to, such as `US,CA`. People anywhere else ask, and
+  an admin says yes or no at `/admin/requests` or in the community's own admin pages.
+- `SIGNUPS_PER_DAY`: the most new accounts in a day, everyone together. It is 100 if you leave it empty;
+  a small community needs far fewer.
+
+**Check that it is closed,** after the first start and after every upgrade:
+
+```sh
+curl -s https://pds.example.org/xrpc/com.atproto.server.describeServer     # must say "inviteCodeRequired":true
+```
+
+**Look over the accounts every week or so.** This lists every one on your server, with or without posts:
+
+```sh
+curl -s 'https://pds.example.org/xrpc/com.atproto.sync.listRepos?limit=1000'
+```
+
+**If spam gets in:**
+
+1. Set `SIGNUP_INVITE_ONLY=1` in `.env` and run `docker compose up -d`. The form asks for a code again,
+   Turnstile or not.
+2. Take each spam account down. Its posts and its handle stop being served, and the rest of the network
+   is told. It can be undone with `applied:false`.
+   ```sh
+   docker compose exec pds node -e 'fetch("http://127.0.0.1:3000/xrpc/com.atproto.admin.updateSubjectStatus",{method:"POST",headers:{"content-type":"application/json",authorization:"Basic "+Buffer.from("admin:"+process.env.PDS_ADMIN_PASSWORD).toString("base64")},body:JSON.stringify({subject:{$type:"com.atproto.admin.defs#repoRef",did:process.argv[1]},takedown:{applied:true}})}).then(r=>r.text()).then(console.log)' did:plc:THE-ACCOUNT
+   ```
+3. Look for others made around the same time, or with the same email domain. The same kind of call to
+   `com.atproto.admin.getAccountInfo?did=…` gives an account's email address and when it was made.
 
 ## First start
 
@@ -99,6 +150,32 @@ The PDS tells `bsky.network` about itself (`PDS_CRAWLERS`), and identities are r
 plc.directory, so accounts here are real atproto accounts that the rest of the network sees. The
 records Dog Park writes (`space.dogpark.*`) are described at dogpark.space. Your install publishes
 nothing for them.
+
+## Connecting to other deployments
+
+Once yours is up, its members can add groups and communities of any other deployment to your app,
+and members of others can add yours. Nothing has to be registered, and nobody has to approve it.
+
+`.env` has two settings:
+
+- `FEDERATION_PEERS`: the deployments whose communities your members can browse. It starts as
+  `dogpark.space`. Separate several with commas, or leave it empty. Groups anywhere else can still be
+  added by their address.
+- `FEDERATION=0` turns all of it off, both ways.
+
+Check that others can find you, from any machine outside your server:
+
+```sh
+curl https://example.org/xrpc/space.dogpark.federation.describe
+curl https://example.org/xrpc/space.dogpark.federation.listCommunities
+```
+
+The first names your deployment (`did:web:example.org`); the second lists your community, if it is
+set to be listed. Then, on dogpark.space or any other deployment, open **Groups**, choose **Add a group
+from another community**, and type your community's address.
+
+Site admins can keep out one visiting person, or everyone from one account server, at
+`/admin/federation`. What is exchanged, and what each side checks, is in [federation.md](federation.md).
 
 ## Backups
 

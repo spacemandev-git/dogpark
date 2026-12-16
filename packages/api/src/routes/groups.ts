@@ -48,6 +48,8 @@ import { groupSummary, userSummary } from '../domain/views.ts';
 import { notifyMany } from '../domain/background.ts';
 import { isHomeGroup, listedGroups, requestCommunity, requireRoom } from '../domain/community.ts';
 import { readJson, readQuery, type Fields } from '../http/validate.ts';
+import { siteDidFor } from '../atproto/admission.ts';
+import { publishGroupHome } from '../federation/home/home-record.ts';
 
 const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** The largest page of a member list one request reads. */
@@ -119,6 +121,12 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     if (mine.length >= GROUPS_PER_DAY) throw new ApiError('RateLimited', `You have started ${GROUPS_PER_DAY} groups today. Try again tomorrow.`);
   };
   const noteStarted = (did: string) => started.set(did, [...(started.get(did) ?? []), now()]);
+  /** Groups whose home record this process has put, so an older group gets one at its next save. */
+  const homed = new Set<string>();
+  const publishHome = async (actor: string, groupDid: string) => {
+    if (homed.has(groupDid)) return;
+    if (await publishGroupHome(deps, { actor, groupDid, service: siteDidFor(deps.config.publicUrl), at: now() })) homed.add(groupDid);
+  };
 
   /**
    * Refuses a new member of a home group, which is a new member of its community, when the
@@ -295,6 +303,7 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       at,
     );
     await communities.claimGroup(community.id, state.did);
+    await publishHome(actor, state.did);
     return c.json({ group: summary(index.getGroup(state.did)!) });
   });
 
@@ -409,6 +418,7 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     }
     const { memberCount: _m, postSeq: _p, ...input } = next;
     await index.putGroup(input);
+    await publishHome(actor, group.did);
     return c.json({ ok: true as const });
   });
 

@@ -101,6 +101,14 @@ export function tid(nowMs: number = Date.now()): string {
   return out;
 }
 
+/** When a TID says it was made, in milliseconds, or null when it is not one. */
+export function tidTime(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^[2-7a-j][2-7a-z]{12}$/.test(value)) return null;
+  let bits = 0n;
+  for (const char of value) bits = (bits << 5n) | BigInt(TID_ALPHABET.indexOf(char));
+  return Number((bits >> 10n) / 1000n);
+}
+
 /** Composite primary keys used by the index, such as `<groupDid>#<memberDid>`. */
 export function compositeId(...parts: (string | number | bigint)[]): string {
   return parts.join('#');

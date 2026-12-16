@@ -25,7 +25,16 @@ export interface Refusal {
 }
 
 const isXrpcPath = (pathname: string) => pathname === '/xrpc' || pathname.startsWith('/xrpc/');
-const isApiPath = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/');
+const isFederationPath = (pathname: string) => pathname.startsWith('/federation/');
+
+/** A member of another deployment's upload, through their app: held to the same limits as the upload route here. */
+export const isFederatedUpload = (method: string, pathname: string): boolean => method === 'POST' && pathname === '/federation/api/media';
+// `/remote/<host>/…` is the API of another deployment, passed on (packages/api/src/federation/app): the same rule.
+const isApiPath = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/') || pathname.startsWith('/remote/');
+
+/** An upload to another deployment's media route, passed on as it arrives; the API bounds it as its own uploads. */
+export const isRemoteUpload = (method: string, pathname: string): boolean =>
+	method === 'POST' && /^\/remote\/[^/]+\/api\/media$/.test(pathname);
 
 /** Why the request is refused, or null to let it through. */
 export function refusal(request: GuardedRequest): Refusal | null {
@@ -48,10 +57,11 @@ export function refusal(request: GuardedRequest): Refusal | null {
 	// sibling hosts of one site, so a browser sends their Lax cookies along on a sibling's POST:
 	// the Origin is what tells them apart. Any write that names another origin is refused, for
 	// every method and content type (SvelteKit's own check covers form posts only). With a session
-	// cookie, or anywhere under /api, a write must also name this origin, so one with no Origin
+	// cookie, or anywhere under /api or /remote, a write must also name this origin, so one with no Origin
 	// at all does not pass either. /xrpc is not held to it: the group host calls it server to
-	// server, with no cookie and no Origin, and those routes check their own signed tokens.
-	if (isXrpcPath(request.pathname)) return null;
+	// server, with no cookie and no Origin, and those routes check their own signed tokens. Nor is
+	// /federation: other deployments call it, with a session token and never a cookie.
+	if (isXrpcPath(request.pathname) || isFederationPath(request.pathname)) return null;
 	const origin = request.headers.get('origin');
 	if (origin !== null && origin !== request.siteOrigin) {
 		return { status: 403, message: 'Cross-site request refused.' };

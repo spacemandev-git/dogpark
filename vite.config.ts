@@ -11,7 +11,8 @@ import { defineConfig } from 'vite';
 const MAX_REQUEST_BODY = 501 * 1024 * 1024;
 
 export default defineConfig({
-	// Lets several dev servers run from this one checkout without sharing a dependency cache.
+	// Lets several dev servers run from this one checkout without sharing a dependency cache, or the
+	// files SvelteKit generates (below), which hold each server's own environment.
 	cacheDir: process.env.VITE_CACHE_DIR || undefined,
 	// The dev server answers on 127.0.0.1 (which `http://localhost:5173` also reaches) instead of
 	// Vite's default `localhost`, which on macOS listens on IPv6 only. atproto's loopback OAuth
@@ -19,6 +20,7 @@ export default defineConfig({
 	server: { host: '127.0.0.1' },
 	plugins: [
 		sveltekit({
+			outDir: process.env.SVELTE_KIT_DIR || '.svelte-kit',
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.
 				runes: ({ filename }) =>

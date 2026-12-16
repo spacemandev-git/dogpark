@@ -8,13 +8,17 @@
 // runs it in the background.
 //
 // On the PDS it makes the accounts the site owns, the same way scripts/deploy.ts does on the real
-// one (scripts/lib/pds-accounts.ts): the lexicon account (lexicons.test), which holds the
+// one (scripts/lib/pds-accounts.ts): the lexicon account (lexicons.pack.test), which holds the
 // space.dogpark.* lexicons (published with scripts/publish-lexicons.ts) and copies of the org.atgrp
-// ones, and the service account (app.test, created under another name and renamed, since `app` is
+// ones, and the service account (app.pack.test, created under another name and renamed, since `app` is
 // a reserved handle), which holds nothing yet. Plus three people, alice, bob and carol.
 //
 // It writes `.data/network.json` (URLs, ports, DIDs, accounts) and `.data/app.env`, the app's
 // settings for this network, beside it.
+//
+// With ATPROTO_DEV_NET=2 it is a second deployment beside the first (federation-check.ts): its own
+// PDS, group host, names (app.onion.internal, .onion.test) and ports (each 10 up), on the first
+// one's PLC directory, which must be running. Its state is in .data/onion.
 //
 // Environment:
 //   DOGPARK_APP_PORT            where the app's dev server listens; the front forwards there (default 5173)
@@ -34,30 +38,41 @@ import https from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
-import { ADMIN_PASSWORD, TestNetworkNoAppView } from '@atproto/dev-env';
+import { ADMIN_PASSWORD, TestNetworkNoAppView, TestPds, mockNetworkUtilities } from '@atproto/dev-env';
+import { createServiceJwt } from '@atproto/xrpc-server';
 import { ensureAccount } from '../lib/pds-accounts.ts';
 import { didDocument, didForOrigin, newPrivateJwk } from './site-did.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../..');
+const SECOND = process.env.ATPROTO_DEV_NET === '2';
 // ATPROTO_DEV_DATA puts the network's state somewhere else than .data beside this file.
-const dataDir = resolve(process.env.ATPROTO_DEV_DATA || join(here, '.data'));
+const dataDir = resolve(process.env.ATPROTO_DEV_DATA || join(here, SECOND ? '.data/onion' : '.data'));
 mkdirSync(dataDir, { recursive: true });
 
-const PORTS = { plc: 2582, pds: 2583, helper: 2584, front: 2443, groupHost: 2600 };
-const APP_PORT = Number(process.env.DOGPARK_APP_PORT || 5173);
+// Both deployments' names and ports: each has to find the other's handles and hosts. The first gives
+// people a level of their own (`.pack.`), as dogpark.space does; the second does not, as oniondao.dev.
+// Neither's names may end in the other's: a PDS never asks elsewhere about a name under its own.
+const NETS = [
+  { name: 'dogpark', ports: { plc: 2582, pds: 2583, helper: 2584, front: 2443, groupHost: 2600 }, app: 5173, handles: '.pack.test', groups: '.groups.test' },
+  { name: 'onion', ports: { plc: 2582, pds: 2593, helper: 2594, front: 2453, groupHost: 2610 }, app: 5183, handles: '.onion.test', groups: '.groups.onion.test' },
+];
+const NET = NETS[SECOND ? 1 : 0];
+const PORTS = NET.ports;
+const APP_PORT = Number(process.env.DOGPARK_APP_PORT || NET.app);
 const INVITE_REQUIRED = (process.env.GROUP_HOST_INVITE_REQUIRED || 'true') !== 'false';
 const SITE_SERVES_DID = process.env.DOGPARK_SITE_SERVES_DID !== '0';
 const LEXICONS_PUBLISHED = (process.env.DOGPARK_LEXICONS || 'published') !== 'unpublished';
 // The app's public name. The PDS refuses a client_id under a local TLD (.localhost, .test, .local,
 // .invalid, .example), so it is `.internal`. Only this process resolves it (to 127.0.0.1) and
 // trusts its certificate; the browser is told the same with --host-resolver-rules.
-const APP_HOST = 'app.dogpark.internal';
-const INTERNAL = '.dogpark.internal';
-const HANDLE_DOMAIN = '.test';
-const GROUP_HANDLE_DOMAIN = '.groups.test';
+const appHostOf = (net) => `app.${net.name}.internal`;
+const APP_HOST = appHostOf(NET);
+const INTERNAL = '.internal';
+const HANDLE_DOMAIN = NET.handles;
+const GROUP_HANDLE_DOMAIN = NET.groups;
 const PASSWORD = 'password';
-const GROUP_HOST_CONTAINER = 'dogpark-dev-group-host';
+const GROUP_HOST_CONTAINER = SECOND ? 'dogpark-dev-group-host-2' : 'dogpark-dev-group-host';
 
 // The group host image and its reserved addresses come from infra/groups, so moving the pin there
 // moves this network with it.
@@ -72,8 +87,11 @@ const siteDid = didForOrigin(appOrigin);
 
 // ----- An https name for the app --------------------------------------------------------------------
 
-const certFile = join(dataDir, 'front-cert.pem');
-const keyFile = join(dataDir, 'front-key.pem');
+// One certificate for both deployments' names, so each can be told to trust the other's. The second
+// takes the first's.
+const certDir = SECOND ? dirname(dataDir) : dataDir;
+const certFile = join(certDir, 'fronts-cert.pem');
+const keyFile = join(certDir, 'fronts-key.pem');
 if (!existsSync(certFile) || !existsSync(keyFile)) {
   execFileSync(
     'openssl',
@@ -81,7 +99,7 @@ if (!existsSync(certFile) || !existsSync(keyFile)) {
       'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
       '-keyout', keyFile, '-out', certFile, '-days', '30', '-subj', `/CN=${APP_HOST}`,
       // Community hosts are `<slug>.<platform host>`, so the certificate covers those too.
-      '-addext', `subjectAltName=DNS:${APP_HOST},DNS:*.${APP_HOST}`,
+      '-addext', `subjectAltName=${NETS.map((net) => `DNS:${appHostOf(net)},DNS:*.${appHostOf(net)}`).join(',')}`,
     ],
     { stdio: 'ignore' },
   );
@@ -95,45 +113,108 @@ dns.lookup = (hostname, options, callback) => {
 };
 
 // A handle is resolved at https://<handle>/.well-known/atproto-did, on port 443. The front is on
-// another port, so a connection this process makes to a `.dogpark.internal` name on 443 goes to the
-// front instead. This is how the PDS (and the group host, through the PDS's resolveHandle) checks
+// another port, so a connection this process makes to an `.internal` name on 443 goes to its front
+// instead. This is how the PDS (and the group host, through the PDS's resolveHandle) checks
 // that a community's host answers its home group's DID, as it will on the real names.
 const tlsConnect = tls.connect;
 tls.connect = function (...args) {
   const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;
   const name = opts ? String(opts.servername || opts.host || '') : '';
-  if (opts && name.endsWith(INTERNAL) && Number(opts.port || 443) === 443) args[0] = { ...opts, port: PORTS.front };
+  const owner = NETS.find((net) => name.endsWith(appHostOf(net)));
+  if (opts && owner && Number(opts.port || 443) === 443) args[0] = { ...opts, port: owner.ports.front };
   return tlsConnect.apply(this, args);
 };
 
 // ----- PLC and PDS ---------------------------------------------------------------------------------
 
-const net = await TestNetworkNoAppView.create({
-  plc: { port: PORTS.plc },
-  pds: {
-    port: PORTS.pds,
-    hostname: 'localhost',
-    serviceName: 'Dog Park (local)',
-    // As production's (infra/pds/fly.toml): every account needs a code, which the site mints.
-    inviteRequired: true,
-    // Production's PDS_OAUTH_TRUSTED_CLIENTS, so the consent screen looks as it will there.
-    trustedOAuthClients: [`${appOrigin}/oauth/client-metadata.json`],
-    // dev-env points the PDS at an app view that does not exist (appview.invalid), and the PDS then
-    // asks it for every handle not its own: no community's host would ever resolve. Production's
-    // PDS asks Bluesky's app view, which resolves them; here the PDS resolves them itself.
-    bskyAppViewUrl: undefined,
-    bskyAppViewDid: undefined,
-  },
-});
+const pdsConfig = {
+  port: PORTS.pds,
+  hostname: 'localhost',
+  serviceName: SECOND ? 'Onion (local)' : 'Dog Park (local)',
+  serviceHandleDomains: [HANDLE_DOMAIN],
+  // As production's (infra/pds/fly.toml): every account needs a code, which the site mints.
+  inviteRequired: true,
+  // Production's PDS_OAUTH_TRUSTED_CLIENTS, so the consent screen looks as it will there.
+  trustedOAuthClients: [`${appOrigin}/oauth/client-metadata.json`],
+  // dev-env points the PDS at an app view that does not exist (appview.invalid), and the PDS then
+  // asks it for every handle not its own: no community's host would ever resolve. Production's
+  // PDS asks Bluesky's app view, which resolves them; here the PDS resolves them itself.
+  bskyAppViewUrl: undefined,
+  bskyAppViewDid: undefined,
+};
+let net;
+if (SECOND) {
+  const plcUrl = `http://localhost:${PORTS.plc}`;
+  if (!(await fetch(`${plcUrl}/_health`).then((r) => r.ok, () => false))) throw new Error('Start the first network before the second: it has the PLC directory.');
+  const pds = await TestPds.create({ didPlcUrl: plcUrl, ...pdsConfig });
+  mockNetworkUtilities([pds]);
+  net = { plc: { url: plcUrl }, pds };
+} else {
+  net = await TestNetworkNoAppView.create({ plc: { port: PORTS.plc }, pds: pdsConfig });
+}
 
 // dev-env also replaces the PDS's handle resolver: `.test` names from the PDS itself, anything else
 // by DNS only. A community's host answers over https, so those names get the real resolver back
-// (DNS, then https://<handle>/.well-known/atproto-did through the front above).
+// (DNS, then https://<handle>/.well-known/atproto-did through the front above). A group's name, and
+// anyone's on the other deployment, is asked of the server that gave it.
 {
   const handles = net.pds.ctx.idResolver.handle;
   const mocked = handles.resolve;
   const real = Object.getPrototypeOf(handles).resolve;
-  handles.resolve = (handle) => (handle.endsWith(INTERNAL) ? real.call(handles, handle) : mocked.call(handles, handle));
+  const given = NETS.flatMap((net) => [
+    { suffix: net.groups, url: `http://localhost:${net.ports.groupHost}` },
+    { suffix: net.handles, url: net === NET ? null : `http://localhost:${net.ports.pds}` },
+  ]).sort((a, b) => b.suffix.length - a.suffix.length);
+  const ask = (url, handle) =>
+    fetch(`${url}/xrpc/com.atproto.identity.resolveHandle?handle=${handle}`).then(async (r) => (r.ok ? (await r.json()).did : undefined), () => undefined);
+  handles.resolve = (handle) => {
+    if (handle.endsWith(INTERNAL)) return real.call(handles, handle);
+    const by = given.find((g) => handle.endsWith(g.suffix));
+    return by?.url ? ask(by.url, handle) : mocked.call(handles, handle);
+  };
+}
+
+// A deployment is `did:web:<host>`, and atproto allows no port in one, so the PDS will not sign a
+// token for another deployment here (`app.onion.internal:2453`). It says so last, once the caller's
+// session and its scope have passed; only then is that one answer replaced with the token.
+{
+  const server = net.pds.server.server;
+  const answer = server.listeners('request')[0];
+  server.removeAllListeners('request');
+  server.on('request', (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const aud = url.searchParams.get('aud') ?? '';
+    if (url.pathname === '/xrpc/com.atproto.server.getServiceAuth' && /^did:web:[a-z.]+\.internal%3A\d+$/.test(aud)) {
+      // Headers wait for the body: what they say depends on it.
+      const [writeHead, end] = [res.writeHead.bind(res), res.end.bind(res)];
+      let head = [];
+      res.writeHead = (...args) => ((head = args), res);
+      res.end = (chunk, ...rest) => {
+        const asItIs = () => {
+          if (head.length) writeHead(...head);
+          end(chunk, ...rest);
+        };
+        if (!String(chunk).includes('aud must be a valid atproto DID')) asItIs();
+        else {
+          const token = (req.headers.authorization ?? '').split(' ')[1] ?? '';
+          const iss = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub;
+          const exp = Number(url.searchParams.get('exp')) || undefined;
+          net.pds.ctx.actorStore
+            .keypair(iss)
+            .then((keypair) => createServiceJwt({ iss, aud, exp, lxm: url.searchParams.get('lxm'), keypair }))
+            .then((signed) => {
+              const body = JSON.stringify({ token: signed });
+              res.removeHeader('etag');
+              res.setHeader('content-length', Buffer.byteLength(body));
+              writeHead(200);
+              end(body);
+            }, asItIs);
+        }
+        return res;
+      };
+    }
+    answer(req, res);
+  });
 }
 
 async function xrpc(method, nsid, body, token, adminPassword) {

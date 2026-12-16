@@ -22,6 +22,8 @@ import {
 	AWS_REGION,
 	AWS_SECRET_ACCESS_KEY,
 	BUCKET_NAME,
+	FEDERATION,
+	FEDERATION_PEERS,
 	FFMPEG_PATH,
 	FFPROBE_PATH,
 	GROUP_HANDLE_DOMAIN,
@@ -43,10 +45,15 @@ import {
 	VAPID_PUBLIC_KEY,
 	VAPID_SUBJECT
 } from '$app/env/private';
-import { createHomeGroupHost, createLogger, loadConfig, type Config } from '@dogpark/api';
+import { createDidDocuments, createHomeGroupHost, createLogger, loadConfig, siteDidFor, type Config, type FederationHome } from '@dogpark/api';
 import type { ProvisioningHost } from '@dogpark/communities';
 import type { ServiceIndex } from '@dogpark/index';
-import { devAuthEnabled, publicUrl } from '#lib/server/config.ts';
+import { devAuthEnabled, platformUrl, publicUrl, selfHosted } from '#lib/server/config.ts';
+import { publicAvatar } from '#lib/server/account/avatar.ts';
+import { isUuid } from '#lib/server/core/accounts.ts';
+import { operator } from '#lib/server/operator.ts';
+import { iconTagOf, iconUrl } from '#lib/social/site.ts';
+import { createHomeStore } from './federation/home-store.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { communitiesReady } from '#lib/server/site.ts';
 import { createTrafficCounter } from '#lib/server/platform/traffic.ts';
@@ -59,6 +66,8 @@ export interface SocialRuntime {
 	index: ServiceIndex;
 	/** Communities' home groups on the group host, for the platform's provisioner (`platform/`). */
 	homeGroups: ProvisioningHost;
+	/** What this deployment does for members of other deployments: `/federation/`, and the site admins' blocks. */
+	home: FederationHome | null;
 	/** A person deleted their account here: see `ServiceIndexWrites.deleteUser` for what goes and what stays. */
 	forgetPerson(did: string): Promise<void>;
 	stop(): Promise<void>;
@@ -104,8 +113,27 @@ function socialEnv(): Record<string, string> {
 		VAPID_PRIVATE_KEY,
 		VAPID_SUBJECT,
 		MAP_TILE_URL,
-		MAP_ATTRIBUTION
+		MAP_ATTRIBUTION,
+		FEDERATION,
+		FEDERATION_PEERS
 	};
+}
+
+/**
+ * `/federation/avatars/<id>`: a picture of an account here, as `/avatars/<id>` serves it to anyone.
+ * Through the member's app, so their browser asks nobody else.
+ */
+async function federatedAvatar(id: string): Promise<Response> {
+	const avatar = isUuid(id) ? await publicAvatar(sql, id) : null;
+	if (!avatar) return Response.json({ error: 'NotFound', message: 'That picture could not be found.' }, { status: 404 });
+	return new Response(avatar.bytes as Uint8Array<ArrayBuffer>, {
+		headers: {
+			'Content-Type': avatar.contentType,
+			'Content-Length': String(avatar.bytes.byteLength),
+			'Content-Security-Policy': "default-src 'none'; sandbox",
+			'Cache-Control': 'public, max-age=300'
+		}
+	});
 }
 
 async function build(): Promise<SocialRuntime> {
@@ -121,7 +149,19 @@ async function build(): Promise<SocialRuntime> {
 		communities: communityService,
 		traffic,
 		now: () => Date.now(),
-		log
+		log,
+		home: {
+			store: createHomeStore(sql),
+			resolveDid: createDidDocuments(config),
+			name: selfHosted ? platformUrl.host : 'Dog Park',
+			terms: operator ? { version: operator.terms, url: `${publicUrl}/terms`, privacyUrl: `${publicUrl}/privacy` } : null,
+			communities: {
+				all: () => communityService.all(),
+				iconUrl: (community) =>
+					`${communityService.originOf(community.id)}${iconUrl(iconTagOf(community.brand.iconVersion, community.brand.accent, community.name), 512)}`
+			},
+			avatar: federatedAvatar
+		}
 	});
 
 	// A sign-out (one browser, every browser, a ban) ends that person's open streams at once,
@@ -138,6 +178,7 @@ async function build(): Promise<SocialRuntime> {
 		index: social.index,
 		now: () => Date.now(),
 		log,
+		service: siteDidFor(config.publicUrl),
 		handleOf: async (did) => {
 			const [row] = await sql<{ handle: string | null }[]>`SELECT handle FROM accounts WHERE did = ${did}`;
 			return row?.handle ?? null;
@@ -147,6 +188,7 @@ async function build(): Promise<SocialRuntime> {
 	let stopped = false;
 	return {
 		index: social.index,
+		home: social.home,
 		homeGroups,
 		forgetPerson: (did) => social.index.deleteUser(did),
 		fetch: social.fetch,

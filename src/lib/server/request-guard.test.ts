@@ -39,6 +39,7 @@ test('a write with no Origin passes only signed out and outside /api, or to /xrp
 	const none = { origin: null };
 	expect(request({ headers: none })).toBe(403);
 	expect(request({ signedIn: false, pathname: '/api/groups', headers: none })).toBe(403);
+	expect(request({ signedIn: false, pathname: '/remote/oniondao.dev/api/posts', headers: none })).toBe(403);
 	expect(request({ signedIn: false, pathname: '/login', headers: none })).toBe(200);
 	expect(request({ signedIn: false, pathname: '/xrpc/com.atproto.space.notifySpaceUpdate', headers: none })).toBe(200);
 });
