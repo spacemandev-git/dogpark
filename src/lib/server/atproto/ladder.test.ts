@@ -1,17 +1,16 @@
 /**
  * The scopes a sign-in asks for, rung by rung: what each rung's request carries, that only
- * `invalid_scope` moves down a rung, what the state records for the callback, and that with the
- * social space off nothing differs from before it existed. The PDS is a stand-in.
+ * `invalid_scope` moves down a rung, and what the state records for the callback. The PDS is a
+ * stand-in.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { SOCIAL_SCOPE, SOCIAL_SCOPES } from '@dogpark/shared';
+import { SOCIAL_SCOPE } from '@dogpark/shared';
 import { decodeAppState } from './binding.ts';
 import type { AppOAuth } from './client.ts';
 import { isUndeclaredScope, SignInError, startSignIn } from './flow.ts';
 import {
 	clientMetadataFor,
-	SCOPE_DECLARED,
 	SCOPE_DECLARED_SOCIAL,
 	SCOPE_OWN_PDS,
 	SCOPE_OWN_PDS_SOCIAL,
@@ -55,24 +54,16 @@ function fakeServer(options: { issuer: string; refuse?: string[]; fail?: Error }
 	return { oauth, asked };
 }
 
-const signIn = (social: boolean) => ({
+const signIn = {
 	intent: 'signin' as const,
 	identifier: { kind: 'handle' as const, value: 'alice.example.com' },
 	returnTo: '/g/dogs',
 	bindingHash: BINDING,
-	social
-});
+	social: true
+};
 
 describe('the scope ladder', () => {
-	test('social off: exactly the scopes from before the social space', () => {
-		expect(scopeLadder({ ownPds: false, social: false })).toEqual([
-			{ scope: 'atproto account:email', social: 'off' },
-			{ scope: 'atproto transition:email', social: 'off' }
-		]);
-		expect(scopeLadder({ ownPds: true, social: false })).toEqual([{ scope: 'atproto account:email?action=manage', social: 'off' }]);
-	});
-
-	test('social on: the social scope first, then the same rungs as before', () => {
+	test('what each rung asks for, word for word', () => {
 		expect(scopeLadder({ ownPds: false, social: true })).toEqual([
 			{ scope: `atproto account:email ${SOCIAL_SCOPE}`, social: 'requested' },
 			{ scope: 'atproto account:email', social: 'refused' },
@@ -84,27 +75,7 @@ describe('the scope ladder', () => {
 		]);
 	});
 
-	test('the social scope is the permission sets and the eleven group-host methods for any audience', () => {
-		expect(SOCIAL_SCOPES).toEqual([
-			'include:space.dogpark.authFull',
-			'include:org.atgrp.authParticipate',
-			'rpc:org.atgrp.internal.createGroup?aud=*',
-			'rpc:org.atgrp.internal.redeemAdmission?aud=*',
-			'rpc:org.atgrp.internal.deleteGroup?aud=*',
-			'rpc:org.atgrp.internal.getGroup?aud=*',
-			'rpc:org.atgrp.internal.getGroupAuth?aud=*',
-			'rpc:org.atgrp.internal.listInvites?aud=*',
-			'rpc:org.atgrp.internal.updateGroupHandle?aud=*',
-			'rpc:org.atgrp.listJoinRequests?aud=*',
-			'rpc:org.atgrp.denyJoinRequest?aud=*',
-			'rpc:org.atgrp.mod.querySubjects?aud=*',
-			'rpc:org.atgrp.mod.updateSubject?aud=*'
-		]);
-	});
-
-	test('the metadata declares every rung, and the social scopes only with the social space on', () => {
-		const off = clientMetadataFor('https://dogpark.space');
-		expect(off.scope).toBe(SCOPE_DECLARED);
+	test('the metadata declares every rung', () => {
 		const on = clientMetadataFor('https://dogpark.space', { social: true });
 		expect(on.scope).toBe(SCOPE_DECLARED_SOCIAL);
 		const declared = new Set(on.scope!.split(' '));
@@ -117,31 +88,16 @@ describe('the scope ladder', () => {
 });
 
 describe('starting a sign-in, rung by rung', () => {
-	test('social off: one request with the plain scope and a state without a social mark', async () => {
-		const { oauth, asked } = fakeServer({ issuer: 'https://bsky.social' });
-		await startSignIn(oauth, signIn(false));
-		expect(asked).toEqual([{ target: 'alice.example.com', scope: SCOPE_SIGN_IN, social: undefined, prompt: undefined }]);
-	});
-
-	test('social off: a server refusing the granular scope still gets the fallback, as before', async () => {
-		const { oauth, asked } = fakeServer({ issuer: 'https://old.example', refuse: ['account:email'] });
-		await startSignIn(oauth, signIn(false));
-		expect(asked.map((a) => [a.scope, a.social])).toEqual([
-			[SCOPE_SIGN_IN, undefined],
-			[SCOPE_SIGN_IN_FALLBACK, undefined]
-		]);
-	});
-
 	test('rung 1: a server that accepts the social scope is asked for it, and the state says so', async () => {
 		const { oauth, asked } = fakeServer({ issuer: 'https://bsky.social' });
-		const url = await startSignIn(oauth, signIn(true));
+		const url = await startSignIn(oauth, signIn);
 		expect(url.origin).toBe('https://bsky.social');
 		expect(asked.map((a) => [a.scope, a.social])).toEqual([[SCOPE_SIGN_IN_SOCIAL, 'requested']]);
 	});
 
 	test('rung 2: a server that refuses the social scope is asked for today\'s scope, marked refused', async () => {
 		const { oauth, asked } = fakeServer({ issuer: 'https://other.example', refuse: ['include:'] });
-		await startSignIn(oauth, signIn(true));
+		await startSignIn(oauth, signIn);
 		expect(asked.map((a) => [a.scope, a.social])).toEqual([
 			[SCOPE_SIGN_IN_SOCIAL, 'requested'],
 			[SCOPE_SIGN_IN, 'refused']
@@ -150,7 +106,7 @@ describe('starting a sign-in, rung by rung', () => {
 
 	test('rung 3: a server that knows neither gets today\'s fallback, still marked refused', async () => {
 		const { oauth, asked } = fakeServer({ issuer: 'https://old.example', refuse: ['include:', 'account:email'] });
-		await startSignIn(oauth, signIn(true));
+		await startSignIn(oauth, signIn);
 		expect(asked.map((a) => [a.scope, a.social])).toEqual([
 			[SCOPE_SIGN_IN_SOCIAL, 'requested'],
 			[SCOPE_SIGN_IN, 'refused'],
@@ -158,7 +114,7 @@ describe('starting a sign-in, rung by rung', () => {
 		]);
 	});
 
-	test('a server holding our metadata from before the switch: the next rung, with no social mark', async () => {
+	test('a server holding our metadata from before a scope change: the next rung, with no social mark', async () => {
 		// The reference PDS caches client metadata for ten minutes. Until it fetches it again, the
 		// social scope is "not declared"; that is no refusal by the server and must not be recorded.
 		const asked: [string, string | undefined][] = [];
@@ -183,7 +139,7 @@ describe('starting a sign-in, rung by rung', () => {
 				}
 			}
 		} as unknown as AppOAuth;
-		await startSignIn(oauth, signIn(true));
+		await startSignIn(oauth, signIn);
 		expect(asked).toEqual([
 			[SCOPE_SIGN_IN_SOCIAL, 'requested'],
 			[SCOPE_SIGN_IN, undefined]
@@ -194,17 +150,17 @@ describe('starting a sign-in, rung by rung', () => {
 
 	test('past the last rung, or any error but invalid_scope, is "pds-unreachable" without going further', async () => {
 		const all = fakeServer({ issuer: 'https://old.example', refuse: ['atproto'] });
-		await expect(startSignIn(all.oauth, signIn(true))).rejects.toMatchObject({ code: 'pds-unreachable' });
+		await expect(startSignIn(all.oauth, signIn)).rejects.toMatchObject({ code: 'pds-unreachable' });
 		expect(all.asked).toHaveLength(3);
 		const down = fakeServer({ issuer: 'https://down.example', fail: new Error('connect ECONNREFUSED') });
-		const err = await startSignIn(down.oauth, signIn(true)).catch((e: unknown) => e);
+		const err = await startSignIn(down.oauth, signIn).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(SignInError);
 		expect(down.asked).toHaveLength(1);
 	});
 
 	test('our own PDS: manage on the email with the social scope, then without; never the fallback', async () => {
 		const { oauth, asked } = fakeServer({ issuer: OWN, refuse: ['include:'] });
-		await startSignIn(oauth, signIn(true));
+		await startSignIn(oauth, signIn);
 		expect(asked.map((a) => [a.scope, a.social])).toEqual([
 			[SCOPE_OWN_PDS_SOCIAL, 'requested'],
 			[SCOPE_OWN_PDS, 'refused']
@@ -213,7 +169,7 @@ describe('starting a sign-in, rung by rung', () => {
 
 	test('the account just made at /signup signs in like any other, never with prompt=create', async () => {
 		const { oauth, asked } = fakeServer({ issuer: OWN });
-		await startSignIn(oauth, { ...signIn(true), intent: 'new' });
+		await startSignIn(oauth, { ...signIn, intent: 'new' });
 		expect(asked).toEqual([{ target: 'alice.example.com', scope: SCOPE_OWN_PDS_SOCIAL, social: 'requested', prompt: undefined }]);
 	});
 });

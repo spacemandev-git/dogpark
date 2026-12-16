@@ -2,7 +2,7 @@
 
 import {
   CryptoError,
-  createKeyBackupAsync,
+  createKeyBackup,
   decodePublicKey,
   decryptMedia,
   decryptMessage,
@@ -20,7 +20,7 @@ import {
   keyPairFromSecretKey,
   membersDigest,
   randomBytes,
-  restoreKeyBackupAsync,
+  restoreKeyBackup,
   safetyNumber,
   sameBytes,
   checkPassphrase,
@@ -59,13 +59,13 @@ export function createChatCrypto(options: CryptoAdapterOptions = {}): ChatCrypto
       return { ok: check.ok, message: check.message };
     },
     createBackup(secretKey, passphrase, onProgress) {
-      return createKeyBackupAsync(fromBase64url(secretKey), passphrase, {
+      return createKeyBackup(fromBase64url(secretKey), passphrase, {
         ...(options.scrypt ? { params: options.scrypt } : {}),
         ...(onProgress ? { onProgress } : {}),
       });
     },
     async restoreBackup(backup, passphrase, onProgress) {
-      const pair = await restoreKeyBackupAsync(backup, passphrase, onProgress ? { onProgress } : undefined);
+      const pair = await restoreKeyBackup(backup, passphrase, onProgress ? { onProgress } : undefined);
       return toBase64url(pair.secretKey);
     },
     newChatKey() {

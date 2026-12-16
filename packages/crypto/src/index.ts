@@ -64,9 +64,7 @@ export {
 } from './passphrase.ts';
 export {
   createKeyBackup,
-  createKeyBackupAsync,
   restoreKeyBackup,
-  restoreKeyBackupAsync,
   DEFAULT_SCRYPT_PARAMS,
   type BackupOptions,
   type ScryptParams,

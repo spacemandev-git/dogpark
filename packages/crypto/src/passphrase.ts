@@ -23,23 +23,9 @@ export interface PassphraseCheck {
   message: string;
 }
 
-/**
- * NFKC normalization. If the normalizer is missing or a no-op, the same passphrase would derive a
- * different key on different devices, so this refuses to run rather than silently produce an
- * unrecoverable backup.
- */
+/** NFKC normalization, so the same passphrase typed on another keyboard derives the same key. */
 export function normalizePassphrase(passphrase: string): string {
   if (typeof passphrase !== 'string') throw new CryptoError('InvalidInput', 'Passphrase must be a string.');
-  // U+FB01 (ﬁ ligature) → "fi" and U+FF21 (fullwidth A) → "A" only under compatibility normalization.
-  let works = false;
-  try {
-    works = 'ﬁＡ'.normalize('NFKC') === 'fiA' && 'e\u0301'.normalize('NFKC') === '\u00e9';
-  } catch {
-    works = false;
-  }
-  if (!works) {
-    throw new CryptoError('Unsupported', 'This device cannot normalize text, so it cannot create or open a key backup.');
-  }
   return passphrase.normalize('NFKC');
 }
 

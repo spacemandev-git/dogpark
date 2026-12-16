@@ -196,10 +196,6 @@ export function paletteFor(accent: string, mode: 'light' | 'dark'): Palette {
   };
 }
 
-/** Dog Park's own palettes, from `DEFAULT_ACCENT`. */
-export const LIGHT: Palette = paletteFor(DEFAULT_ACCENT, 'light');
-export const DARK: Palette = paletteFor(DEFAULT_ACCENT, 'dark');
-
 /** Pastel accents, each a soft fill and an ink that reads on it. Used for role flairs, tags and avatars. */
 export const ACCENTS: Record<FlairColor, { light: { fill: string; ink: string }; dark: { fill: string; ink: string } }> = {
   green: { light: { fill: '#C8ECD8', ink: '#1C5A40' }, dark: { fill: '#2E5A47', ink: '#CFF1DF' } },

@@ -21,9 +21,7 @@ export type CryptoErrorCode =
   /** Decryption worked, but the plaintext is not a valid chat payload or title. */
   | 'InvalidPayload'
   /** The runtime has no cryptographically secure random source. */
-  | 'NoSecureRandom'
-  /** The runtime lacks something the format depends on (Unicode normalization). */
-  | 'Unsupported';
+  | 'NoSecureRandom';
 
 export class CryptoError extends Error {
   override readonly name = 'CryptoError';

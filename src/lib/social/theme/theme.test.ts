@@ -1,10 +1,10 @@
 // The rule: whatever accent a community picks, both palettes derived from it meet WCAG AA.
 import { describe, expect, test } from 'bun:test';
-import { ACCENTS, contrastRatio, paletteFor } from '@dogpark/shared/theme';
+import { ACCENTS, contrastRatio, DEFAULT_ACCENT, paletteFor } from '@dogpark/shared/theme';
 import { themeCss } from './tokens.ts';
 
-/** Corners of the color space a community might pick: greys, neons, near-black, near-white, pastels. */
-const ACCENTS_TO_TRY = ['#000000', '#FFFFFF', '#808080', '#FF0000', '#00FF00', '#0000FF', '#FFFF00', '#00FFFF', '#FF00FF', '#1A1A2E', '#FDF6E3', '#7F00FF', '#A0C4FF'];
+/** Dog Park's own, then corners of the color space a community might pick: greys, neons, near-black, near-white, pastels. */
+const ACCENTS_TO_TRY = [DEFAULT_ACCENT, '#000000', '#FFFFFF', '#808080', '#FF0000', '#00FF00', '#0000FF', '#FFFF00', '#00FFFF', '#FF00FF', '#1A1A2E', '#FDF6E3', '#7F00FF', '#A0C4FF'];
 
 describe('palettes meet AA for any accent', () => {
   test('every text, control and focus colour on the surfaces it sits on, light and dark', () => {
@@ -35,7 +35,7 @@ describe('palettes meet AA for any accent', () => {
   });
 
   test('a broken accent falls back to the default instead of failing', () => {
-    expect(paletteFor('not a color', 'light')).toEqual(paletteFor('#5FAE86', 'light'));
+    expect(paletteFor('not a color', 'light')).toEqual(paletteFor(DEFAULT_ACCENT, 'light'));
   });
 
   test('the stylesheet sets only the page and the app root, and the page only on a community host', () => {

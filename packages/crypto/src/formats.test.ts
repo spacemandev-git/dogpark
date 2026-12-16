@@ -104,8 +104,8 @@ describe('version 1 data still decrypts', () => {
     expect(await decryptMedia(unhex(V1.media1.ciphertext), V1.media1.key, V1.media1.nonce)).toEqual(enc.encode('woof'));
     expect(await decryptMedia(unhex(V1.media2.ciphertext), V1.media2.key, V1.media2.nonce)).toEqual(enc.encode('woof woof'));
   });
-  test('key backup', () => {
-    expect(restoreKeyBackup(V1.backup, 'correct horse battery staple')).toEqual(alice);
+  test('key backup', async () => {
+    expect(await restoreKeyBackup(V1.backup, 'correct horse battery staple')).toEqual(alice);
   });
   test('safety number', () => {
     expect(safetyNumber({ did: 'did:plc:alice', publicKey: alice.publicKey }, { did: 'did:plc:bob', publicKey: bob.publicKey }).digits).toBe(V1.safety);
@@ -130,6 +130,6 @@ describe('the same inputs and randomness still produce the same bytes', () => {
     expect({ ...m1, ciphertext: hex(m1.ciphertext) }).toEqual(V1.media1);
     const m2 = await encryptMediaChunked(enc.encode('woof woof'));
     expect({ ...m2, ciphertext: hex(m2.ciphertext) }).toEqual(V1.media2);
-    expect(createKeyBackup(alice.secretKey, 'correct horse battery staple')).toEqual(V1.backup);
+    expect(await createKeyBackup(alice.secretKey, 'correct horse battery staple')).toEqual(V1.backup);
   });
 });

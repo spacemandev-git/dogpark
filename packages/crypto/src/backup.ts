@@ -7,7 +7,7 @@
  * The cost parameters live in the backup so they can be raised later without breaking old ones.
  */
 
-import { scrypt, scryptAsync } from '@noble/hashes/scrypt.js';
+import { scryptAsync } from '@noble/hashes/scrypt.js';
 import type { KeyBackup } from '@dogpark/shared';
 import { open, seal, AEAD_NONCE_LENGTH } from './aead.ts';
 import { assertBytes, concatBytes, fromBase64url, fromBase64urlExact, lengthPrefixed, toBase64url, u32be, wipe } from './bytes.ts';
@@ -26,9 +26,9 @@ export interface ScryptParams {
 /**
  * N = 2^16, r = 8, p = 1: 64 MiB of memory. Measured on an Apple-silicon Mac: 66 ms in Bun,
  * 81 ms in Node, and 4.9 s in Node with `--jitless`, which is how a browser runs JavaScript with
- * its JIT off (Safari in iOS Lockdown Mode); a phone without a JIT can take 5–15 s, so use the
- * async variant and show progress. 2^17 (the OWASP minimum for scrypt) took 9.9 s jitless on the
- * same Mac, too slow there. Backups store their parameters, so this can be raised later.
+ * its JIT off (Safari in iOS Lockdown Mode); a phone without a JIT can take 5–15 s, so show
+ * progress. 2^17 (the OWASP minimum for scrypt) took 9.9 s jitless on the same Mac, too slow there.
+ * Backups store their parameters, so this can be raised later.
  */
 export const DEFAULT_SCRYPT_PARAMS: Readonly<ScryptParams> = Object.freeze({ n: 2 ** 16, r: 8, p: 1 });
 
@@ -59,7 +59,7 @@ function associatedData(params: ScryptParams, salt: Uint8Array): Uint8Array {
 
 export interface BackupOptions {
   params?: ScryptParams;
-  /** Async variants only: called with progress from 0 to 1 while scrypt runs. */
+  /** Called with progress from 0 to 1 while scrypt runs. */
   onProgress?: (progress: number) => void;
 }
 
@@ -82,15 +82,8 @@ function finish(secretKey: Uint8Array, prepared: ReturnType<typeof prepare>, key
   }
 }
 
-/** Creates a backup synchronously. Blocks the thread for the whole scrypt run; prefer the async form in a UI. */
-export function createKeyBackup(secretKey: Uint8Array, passphrase: string, options?: BackupOptions): KeyBackup {
-  const prepared = prepare(secretKey, passphrase, options);
-  const { params, salt, password } = prepared;
-  return finish(secretKey, prepared, scrypt(password, salt, { N: params.n, r: params.r, p: params.p, dkLen: 32, maxmem: MAX_MEMORY + 1024 * 1024 }));
-}
-
 /** Creates a backup, yielding to the event loop about every 10 ms so the UI stays responsive. */
-export async function createKeyBackupAsync(secretKey: Uint8Array, passphrase: string, options?: BackupOptions): Promise<KeyBackup> {
+export async function createKeyBackup(secretKey: Uint8Array, passphrase: string, options?: BackupOptions): Promise<KeyBackup> {
   const prepared = prepare(secretKey, passphrase, options);
   const { params, salt, password } = prepared;
   const key = await scryptAsync(password, salt, {
@@ -150,18 +143,11 @@ function openBackup(parsed: ParsedBackup, key: Uint8Array, password: Uint8Array)
 
 /**
  * Opens a backup (a `KeyBackup` object or its JSON string). Throws `WrongPassphrase` if the
- * passphrase is wrong, which cannot be told apart from a backup that was altered.
- * The caller should check that the restored public key equals the one published for this person.
+ * passphrase is wrong, which cannot be told apart from a backup that was altered. Yields to the
+ * event loop while scrypt runs. The caller should check that the restored public key equals the
+ * one published for this person.
  */
-export function restoreKeyBackup(backup: unknown, passphrase: string): KeyPair {
-  const parsed = parseKeyBackup(backup);
-  const password = passphraseBytes(passphrase);
-  const { n, r, p } = parsed.params;
-  return openBackup(parsed, scrypt(password, parsed.salt, { N: n, r, p, dkLen: 32, maxmem: MAX_MEMORY + 1024 * 1024 }), password);
-}
-
-/** `restoreKeyBackup`, yielding to the event loop while scrypt runs. */
-export async function restoreKeyBackupAsync(backup: unknown, passphrase: string, options?: Pick<BackupOptions, 'onProgress'>): Promise<KeyPair> {
+export async function restoreKeyBackup(backup: unknown, passphrase: string, options?: Pick<BackupOptions, 'onProgress'>): Promise<KeyPair> {
   const parsed = parseKeyBackup(backup);
   const password = passphraseBytes(passphrase);
   const { n, r, p } = parsed.params;

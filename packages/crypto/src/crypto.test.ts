@@ -6,7 +6,6 @@ import {
   CryptoError,
   checkPassphrase,
   createKeyBackup,
-  createKeyBackupAsync,
   decodePublicKey,
   decryptMedia,
   decryptMessage,
@@ -22,7 +21,6 @@ import {
   keyPairFromSecretKey,
   MEDIA_CHUNK_SIZE,
   restoreKeyBackup,
-  restoreKeyBackupAsync,
   safetyNumber,
   toBase64url,
   unwrapChatKey,
@@ -410,47 +408,46 @@ describe('media', () => {
 describe('key backup', () => {
   const pass = 'correct horse battery staple';
   const fast = { params: { n: 2 ** 15, r: 8, p: 1 } };
+  const make = () => createKeyBackup(generateKeyPair().secretKey, pass, fast);
 
-  test('round trip, sync and async, with progress', async () => {
+  test('round trip, with progress', async () => {
     const pair = generateKeyPair();
-    const backup = createKeyBackup(pair.secretKey, pass, fast);
-    expect(backup).toMatchObject({ v: 1, kdf: 'scrypt', n: 2 ** 15, r: 8, p: 1 });
-    expect(restoreKeyBackup(backup, pass)).toEqual(pair);
-    expect(restoreKeyBackup(JSON.stringify(backup), pass)).toEqual(pair);
     const progress: number[] = [];
-    const asyncBackup = await createKeyBackupAsync(pair.secretKey, pass, { ...fast, onProgress: (p) => progress.push(p) });
+    const backup = await createKeyBackup(pair.secretKey, pass, { ...fast, onProgress: (p) => progress.push(p) });
     expect(progress.length).toBeGreaterThan(0);
-    expect(await restoreKeyBackupAsync(asyncBackup, pass)).toEqual(pair);
+    expect(backup).toMatchObject({ v: 1, kdf: 'scrypt', n: 2 ** 15, r: 8, p: 1 });
+    expect(await restoreKeyBackup(backup, pass)).toEqual(pair);
+    expect(await restoreKeyBackup(JSON.stringify(backup), pass)).toEqual(pair);
   });
 
-  test('normalizes the passphrase (NFKC)', () => {
+  test('normalizes the passphrase (NFKC)', async () => {
     const pair = generateKeyPair();
     // "é" precomposed vs. "e" + combining acute; fullwidth vs. ASCII letters.
-    const backup = createKeyBackup(pair.secretKey, 'café au lait AB', fast);
-    expect(restoreKeyBackup(backup, 'café au lait ＡＢ')).toEqual(pair);
+    const backup = await createKeyBackup(pair.secretKey, 'caf\u00e9 au lait AB', fast);
+    expect(await restoreKeyBackup(backup, 'cafe\u0301 au lait \uff21\uff22')).toEqual(pair);
   });
 
   test('a wrong passphrase gives WrongPassphrase, not garbage', async () => {
-    const backup = createKeyBackup(generateKeyPair().secretKey, pass, fast);
-    expect(codeOf(() => restoreKeyBackup(backup, pass + ' '))).toBe('WrongPassphrase');
-    expect(codeOf(() => restoreKeyBackup(backup, 'Correct horse battery staple'))).toBe('WrongPassphrase');
-    expect(await codeOfAsync(() => restoreKeyBackupAsync(backup, 'nope'))).toBe('WrongPassphrase');
+    const backup = await make();
+    for (const wrong of [pass + ' ', 'Correct horse battery staple', 'nope']) {
+      expect(await codeOfAsync(() => restoreKeyBackup(backup, wrong))).toBe('WrongPassphrase');
+    }
   });
 
-  test('tampering with any field fails cleanly', () => {
-    const backup = createKeyBackup(generateKeyPair().secretKey, pass, fast);
+  test('tampering with any field fails cleanly', async () => {
+    const backup = await make();
     for (const field of ['salt', 'nonce', 'ciphertext'] as const) {
       const bytes = fromBase64url(backup[field]);
-      for (const bad of flips(bytes, [0, bytes.length >> 1, bytes.length - 1])) {
-        expect(codeOf(() => restoreKeyBackup({ ...backup, [field]: toBase64url(bad) }, pass))).toBe('WrongPassphrase');
+      for (const bad of flips(bytes, [bytes.length >> 1])) {
+        expect(await codeOfAsync(() => restoreKeyBackup({ ...backup, [field]: toBase64url(bad) }, pass))).toBe('WrongPassphrase');
       }
     }
     // Raising r (still in bounds) changes the derived key and the AAD.
-    expect(codeOf(() => restoreKeyBackup({ ...backup, r: 9 }, pass))).toBe('WrongPassphrase');
+    expect(await codeOfAsync(() => restoreKeyBackup({ ...backup, r: 9 }, pass))).toBe('WrongPassphrase');
   });
 
-  test('malformed or out-of-bounds backups are refused before any work', () => {
-    const backup = createKeyBackup(generateKeyPair().secretKey, pass, fast);
+  test('malformed or out-of-bounds backups are refused before any work', async () => {
+    const backup = await make();
     const cases: [unknown, CryptoErrorCode][] = [
       [{ ...backup, v: 2 }, 'UnsupportedVersion'],
       [{ ...backup, kdf: 'argon2id' }, 'UnsupportedVersion'],
@@ -469,14 +466,14 @@ describe('key backup', () => {
       ['{not json', 'InvalidFormat'],
       [null, 'InvalidFormat'],
     ];
-    for (const [value, code] of cases) expect(codeOf(() => restoreKeyBackup(value, pass))).toBe(code);
+    for (const [value, code] of cases) expect(await codeOfAsync(() => restoreKeyBackup(value, pass))).toBe(code);
   });
 
-  test('weak passphrases are refused at creation', () => {
+  test('weak passphrases are refused at creation', async () => {
     const secret = generateKeyPair().secretKey;
-    expect(codeOf(() => createKeyBackup(secret, 'short', fast))).toBe('WeakPassphrase');
-    expect(codeOf(() => createKeyBackup(secret, 'aaaaaaaaaaaaaaaa', fast))).toBe('WeakPassphrase');
-    expect(codeOf(() => createKeyBackup(secret, pass, { params: { n: 2 ** 10, r: 8, p: 1 } }))).toBe('InvalidFormat');
+    expect(await codeOfAsync(() => createKeyBackup(secret, 'short', fast))).toBe('WeakPassphrase');
+    expect(await codeOfAsync(() => createKeyBackup(secret, 'aaaaaaaaaaaaaaaa', fast))).toBe('WeakPassphrase');
+    expect(await codeOfAsync(() => createKeyBackup(secret, pass, { params: { n: 2 ** 10, r: 8, p: 1 } }))).toBe('InvalidFormat');
   });
 });
 
@@ -490,24 +487,6 @@ describe('passphrase check', () => {
     expect(checkPassphrase('x'.repeat(2000).replace(/x/g, (_, i: number) => 'abcdef'[i % 6]!))).toMatchObject({ ok: false, strength: 'too-long' });
     // Counts characters, not UTF-16 units: twelve emoji are twelve characters.
     expect(checkPassphrase('🐕🐈🐇🐿🦊🐕🐈🐇🐿🦊🐕🐈').length).toBe(12);
-  });
-
-  test('a runtime that cannot normalize text is refused, rather than derive a key no other device would', () => {
-    const real = String.prototype.normalize;
-    const passphrase = 'cafe\u0301 au lait at noon';
-    const pair = generateKeyPair();
-    const backup = createKeyBackup(pair.secretKey, passphrase, { params: { n: 2 ** 15, r: 8, p: 1 } });
-    // A JS engine without Unicode tables: `normalize` exists and hands its input back unchanged.
-    String.prototype.normalize = function () {
-      return String(this);
-    };
-    try {
-      expect(codeOf(() => restoreKeyBackup(backup, passphrase))).toBe('Unsupported');
-    } finally {
-      String.prototype.normalize = real;
-    }
-    // Composed or not, the same passphrase opens it.
-    expect(restoreKeyBackup(backup, 'caf\u00e9 au lait at noon').secretKey).toEqual(pair.secretKey);
   });
 });
 

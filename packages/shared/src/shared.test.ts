@@ -1,4 +1,4 @@
-/** Ids, areas, rich text, powers, colours and upload plans: rules both the app and the server apply. */
+/** Ids, areas, rich text, powers and upload plans: rules both the app and the server apply. */
 
 import { describe, expect, test } from 'bun:test';
 import {
@@ -33,7 +33,6 @@ import {
   spaceUri,
   tid,
 } from './index.ts';
-import { DARK, LIGHT } from './theme.ts';
 
 describe('ids', () => {
   const group = 'did:plc:abcdefghijklmnopqrstuvwx';
@@ -94,31 +93,6 @@ describe('ids', () => {
     for (const [name, address] of cases) expect(groupAddressFromName(name)).toBe(address);
     expect(roleIdFromName('Crème de la Crème')).toBe('creme-de-la-creme');
     expect(foldLatin('ÅNGSTRÖM')).toBe('angstrom');
-  });
-
-  test('text and control colours keep WCAG AA contrast on every surface, light and dark', () => {
-    const luminance = (hex: string) => {
-      const [r, g, b] = [1, 3, 5].map((i) => {
-        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-      }) as [number, number, number];
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const contrast = (a: string, b: string) => {
-      const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
-      return (hi + 0.05) / (lo + 0.05);
-    };
-    for (const p of [LIGHT, DARK]) {
-      for (const surface of [p.bg, p.surface, p.surfaceAlt]) {
-        for (const text of [p.ink, p.inkSoft, p.inkFaint, p.primaryStrong]) expect(contrast(text, surface)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(p.controlLine, surface)).toBeGreaterThanOrEqual(3);
-      }
-      for (const text of [p.danger, p.success, p.warning]) expect(contrast(text, p.surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(p.danger, p.dangerSoft)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(p.success, p.successSoft)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(p.warning, p.warningSoft)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(p.onPrimary, p.primaryStrong)).toBeGreaterThanOrEqual(4.5);
-    }
   });
 });
 
