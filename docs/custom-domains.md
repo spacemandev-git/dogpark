@@ -261,7 +261,7 @@ A wildcard covers one level only: `alice.club.example.org`, not `a.b.club.exampl
 
 - No POST or DELETE has been sent to Fly from this repository. The deploy and the docs above are
   dry runs and reads.
-- A deploy token used against the certificates endpoints, and `_api.internal:4280` with it. The
-  reads were made with the owner's own token (`fly auth token`) against `api.machines.dev`.
+- `_api.internal:4280` from inside Fly. The token was made and read dogpark-web's certificates through
+  `api.machines.dev` on 2026-12-15, and is refused (404) for the org's other apps.
 - What `POST /certificates/acme` answers for a hostname already on this app, or on another app in
   the org (expected: 422). Look before adding, as above.

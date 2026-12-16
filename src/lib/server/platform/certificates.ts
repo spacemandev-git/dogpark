@@ -31,7 +31,10 @@ const MAX_ANSWER_BYTES = 256 * 1024;
 /** Fly's certificate as far as we read it. Anything else in the answer is ignored. */
 interface FlyCertificate {
 	hostname: string;
+	/** Fly's words for a person ("Ready", "Awaiting certificates"). Shown, never decided on. */
 	status: string;
+	/** Fly holds a working certificate for the name. */
+	active: boolean;
 	rateLimitedUntil: string | null;
 	errors: string[];
 	acmeChallenge: { name: string; target: string } | null;
@@ -53,9 +56,11 @@ function parseCertificate(body: unknown): FlyCertificate {
 				.filter((e): e is string => e !== null)
 				.slice(0, 5)
 		: [];
+	const held = Array.isArray(body.certificates) ? body.certificates.filter(isObj).filter((c) => c.source === 'fly') : [];
 	return {
 		hostname: text(body.hostname)!.toLowerCase(),
 		status: text(body.status, 64)!,
+		active: held.some((c) => c.status === 'active' || (Array.isArray(c.issued) && c.issued.length > 0)),
 		rateLimitedUntil: text(body.rate_limited_until, 64),
 		errors,
 		acmeChallenge: challenge && text(challenge.name) && text(challenge.target) ? { name: text(challenge.name)!, target: text(challenge.target)! } : null,
@@ -63,17 +68,21 @@ function parseCertificate(body: unknown): FlyCertificate {
 	};
 }
 
-/** What Fly's status means for us. Fly's documented states are `active` and `pending_*`. */
-export function certificateInfo(cert: FlyCertificate): CertificateInfo {
+/** What Fly's answer means for us: the table in docs/custom-domains.md, "From the detail object". */
+export function certificateInfo(cert: FlyCertificate, now = Date.now()): CertificateInfo {
 	const records: DnsRecord[] = [];
 	// A wildcard can only be proved by a DNS challenge, so its record is the community's to add.
 	if (cert.hostname.startsWith('*.') && cert.acmeChallenge) {
 		records.push({ type: 'CNAME', name: cert.acmeChallenge.name, value: cert.acmeChallenge.target });
 	}
-	const detail = [...cert.errors, ...(cert.rateLimitedUntil ? [`Rate limited until ${cert.rateLimitedUntil}.`] : [])].join(' ').slice(0, 500);
-	// Anything else Fly may say is taken as still under way, unless it says it failed.
-	const state: CertificateInfo['state'] =
-		cert.status === 'active' ? 'issued' : /fail|error|invalid/.test(cert.status) ? 'failed' : 'pending';
+	const limited = cert.rateLimitedUntil !== null && Date.parse(cert.rateLimitedUntil) > now;
+	const state: CertificateInfo['state'] = cert.active ? 'issued' : limited || cert.errors.length > 0 ? 'failed' : 'pending';
+	const detail =
+		state === 'issued'
+			? ''
+			: [...cert.errors, ...(limited ? [`Too many failed tries; Fly tries again after ${cert.rateLimitedUntil}.`] : []), ...(state === 'pending' ? [cert.status] : [])]
+					.join(' ')
+					.slice(0, 500);
 	return { state, ...(detail ? { detail } : {}), ...(records.length ? { records } : {}) };
 }
 

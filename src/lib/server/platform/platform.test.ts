@@ -121,16 +121,20 @@ describe('Fly certificates', () => {
 		});
 
 	test('maps what Fly says, asks again for one it already has, and sends the token as Fly gave it', async () => {
-		answers.set('POST /v1/apps/dogpark-web/certificates/acme', () => cert('club.example', 'pending_validation'));
-		expect(await certs.request('club.example')).toEqual({ state: 'pending' });
-		answers.set('GET /v1/apps/dogpark-web/certificates/club.example', () => cert('club.example', 'active'));
+		answers.set('POST /v1/apps/dogpark-web/certificates/acme', () => cert('club.example', 'Awaiting certificates'));
+		expect(await certs.request('club.example')).toEqual({ state: 'pending', detail: 'Awaiting certificates' });
+		// As Fly really answers for a working certificate: "Ready" on top, `active` on the certificate.
+		answers.set('GET /v1/apps/dogpark-web/certificates/club.example', () => cert('club.example', 'Ready', { certificates: [{ source: 'fly', status: 'active' }] }));
 		expect(await certs.check('club.example')).toEqual({ state: 'issued' });
+		answers.set('GET /v1/apps/dogpark-web/certificates/wrong.example', () => cert('wrong.example', 'Awaiting configuration', { validation_errors: [{ message: 'No A record.' }] }));
+		expect(await certs.check('wrong.example')).toEqual({ state: 'failed', detail: 'No A record.' });
 		expect(await certs.check('nothing.example')).toEqual({ state: 'none' });
 		// A wildcard needs its DNS challenge record; its path is %2A-encoded.
-		answers.set('GET /v1/apps/dogpark-web/certificates/%2A.club.example', () => cert('*.club.example', 'pending_validation'));
+		answers.set('GET /v1/apps/dogpark-web/certificates/%2A.club.example', () => cert('*.club.example', 'Awaiting certificates'));
 		answers.set('POST /v1/apps/dogpark-web/certificates/acme', () => new Response('{"error":"already exists"}', { status: 422 }));
 		expect(await certs.request('*.club.example')).toEqual({
 			state: 'pending',
+			detail: 'Awaiting certificates',
 			records: [{ type: 'CNAME', name: '_acme-challenge.club.example', value: 'x.flydns.net' }]
 		});
 		expect(seen.every((s) => s.auth === 'FlyV1 fm2_secret')).toBe(true);
