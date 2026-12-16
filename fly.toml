@@ -73,6 +73,10 @@ kill_timeout = 30
 
   PDS_URL = "https://pds.dogpark.space"
   PDS_HANDLE_DOMAIN = ".pack.dogpark.space"
+  # New accounts: past Turnstile, at most this many a day. If spam gets through, set
+  # SIGNUP_INVITE_ONLY to "1" and deploy: /signup then takes only codes from /admin/invites.
+  SIGNUPS_PER_DAY = "100"
+  SIGNUP_INVITE_ONLY = "0"
   PLC_URL = "https://plc.directory"
   ADMIN_EMAILS = "hello@dogpark.space"
   # Empty: our PDS and https://bsky.social (src/env.ts).

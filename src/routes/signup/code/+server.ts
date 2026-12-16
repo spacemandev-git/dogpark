@@ -8,7 +8,7 @@ import { error, json } from '@sveltejs/kit';
 import { mintCode, signupMode } from '#lib/server/signup/index.ts';
 import type { RequestHandler } from './$types';
 
-const STATUS: Record<string, number> = { 'too-many': 429, 'pds-unreachable': 502, unreachable: 502, 'name-taken': 409 };
+const STATUS: Record<string, number> = { 'too-many': 429, 'full-today': 429, 'pds-unreachable': 502, unreachable: 502, 'name-taken': 409 };
 
 export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
 	if (locals.site.kind !== 'platform' || signupMode !== 'turnstile') error(404, 'Not found');

@@ -110,6 +110,14 @@ export const variables = defineEnvVars({
 		description: "Cloudflare Turnstile secret key, checked at siteverify. Secret. Development: 1x0000000000000000000000000000000AA.",
 		schema: testKeyRefused(TEST_SECRET_KEYS)
 	},
+	SIGNUP_INVITE_ONLY: {
+		description: '1: /signup asks for an invite code from a site admin (/admin/invites) even with Turnstile set. The switch for when spam gets through.',
+		schema: v.optional(v.picklist(['', '0', '1'], 'SIGNUP_INVITE_ONLY must be 1 or 0'), '')
+	},
+	SIGNUPS_PER_DAY: {
+		description: 'How many new accounts /signup allows in a day, everyone together (default 100, the emails a day Resend sends for free).',
+		schema: v.pipe(optional('100'), v.transform((value) => Number(value || '100')), v.integer('SIGNUPS_PER_DAY must be a whole number'), v.minValue(1, 'SIGNUPS_PER_DAY must be at least 1; to close sign-up, set SIGNUP_INVITE_ONLY=1'))
+	},
 	ADMIN_EMAILS: {
 		description:
 			'Comma-separated emails that become a site admin when they sign in with an email confirmed by a trusted issuer.',

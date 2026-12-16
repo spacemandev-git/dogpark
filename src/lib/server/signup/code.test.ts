@@ -35,6 +35,7 @@ function deps(siteverify: Record<string, unknown>, extra: Partial<CodeDeps> = {}
 		terms: null,
 		pdsAdmin: { createInviteCode: async (n) => (minted.push(n), 'pds-code-1') },
 		limiter: createRateLimiter({ max: 100, windowMs: 60_000 }),
+		daily: { perAddress: createRateLimiter({ max: 100, windowMs: 60_000 }), total: createRateLimiter({ max: 100, windowMs: 60_000 }) },
 		fetch: fake,
 		...extra
 	};
@@ -104,5 +105,23 @@ describe('a sign-up code', () => {
 		expect((await ask('1.1.1.1', 2)).ok).toBe(true);
 		expect(await ask('1.1.1.1', 3)).toEqual({ ok: false, reason: 'too-many' });
 		expect((await ask('2.2.2.2', 1)).ok).toBe(true);
+		// Another address of the same IPv6 network is the same address.
+		expect((await ask('2001:db8:1:2::1', 1)).ok).toBe(true);
+		expect((await ask('2001:db8:1:2:ffff::9', 2)).ok).toBe(true);
+		expect(await ask('2001:db8:1:2:abcd::7', 3)).toEqual({ ok: false, reason: 'too-many' });
+	});
+
+	test('is refused past the day’s limits, and one address cannot use up the whole day', async () => {
+		const daily = { perAddress: createRateLimiter({ max: 2, windowMs: 60_000 }), total: createRateLimiter({ max: 3, windowMs: 60_000 }) };
+		const { d, minted } = deps(GOOD, { daily });
+		let n = 0;
+		const ask = async (ip: string) => {
+			const r = await mintSignupCode(d, body({ name: 'rex', token: `t${n++}` }), ip);
+			return r.ok ? 'ok' : r.reason;
+		};
+		const answers = [];
+		for (const ip of ['1.1.1.1', '1.1.1.1', '1.1.1.1', '1.1.1.1', '2.2.2.2', '3.3.3.3']) answers.push(await ask(ip));
+		expect(answers).toEqual(['ok', 'ok', 'full-today', 'full-today', 'ok', 'full-today']);
+		expect(minted).toHaveLength(3);
 	});
 });

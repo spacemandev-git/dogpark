@@ -27,6 +27,7 @@
 		'name-taken': ['name', 'That name is taken. Try another.'],
 		terms: ['form', 'Our terms changed while this page was open. Reload the page and try again.'],
 		'too-many': ['form', 'Too many tries from here. Wait ten minutes and try again.'],
+		'full-today': ['form', 'Dog Park has made as many new accounts as it allows in a day. Try again tomorrow.'],
 		'pds-unreachable': ['form', 'We could not reach our account server. Try again in a minute.']
 	};
 

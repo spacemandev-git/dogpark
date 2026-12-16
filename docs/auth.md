@@ -90,10 +90,12 @@ our form, on the platform host only. A community's "Create account" goes to the 
    Turnstile keys set, shows the Turnstile widget (action `signup`), loaded on this page only.
 2. The page posts `{ name, token }` to **`/signup/code`** (`signup/code.ts`). A body with any key
    that looks like a password is refused, as is anything but those two strings. Ten tries per
-   address per ten minutes. The name is checked (3 to 18 letters, digits, hyphens) and looked up
+   address per ten minutes (an IPv6 /64 is one address). The name is checked (3 to 18 letters, digits, hyphens) and looked up
    on our PDS before the token is spent; then siteverify is asked, with a 10 s timeout, failing
    closed: `success === true`, action `signup`, hostname the platform's. Only then is one
-   single-use invite code minted through the PDS admin API and returned.
+   single-use invite code minted through the PDS admin API and returned: at most 20 a day for one
+   address and `SIGNUPS_PER_DAY` (100) in all, because people can be paid to pass Turnstile. The
+   counts are in memory and start again with the process.
 3. The browser calls `com.atproto.server.createAccount` on our PDS itself. The password goes to the
    PDS only: its input has no `name`, and the form never submits to this site. The session tokens
    the PDS returns are dropped unread. If the PDS refuses (name taken, email in use, weak password),
@@ -102,8 +104,9 @@ our form, on the platform host only. A community's "Create account" goes to the 
 4. "Sign in with your new password" is the ordinary sign-in with the new handle; the OAuth client
    sends it as `login_hint`. `prompt=create` is not used anywhere.
 
-With no Turnstile keys (a self-hosted install) the form asks for an invite code instead, made by a
-site admin at `/admin/invites`. Turnstile keys without `PDS_ADMIN_PASSWORD` close sign-up and log
+With no Turnstile keys (a self-hosted install), or with `SIGNUP_INVITE_ONLY=1`, the form asks for an
+invite code instead, made by a site admin at `/admin/invites`. That switch is for when spam gets
+through: set it in `fly.toml` and deploy the web step. Turnstile keys without `PDS_ADMIN_PASSWORD` close sign-up and log
 why. Sign-up is never open with neither. Cloudflare's test keys (`1x000…AA`) answer
 `hostname: "example.com"` and no `action`; those two checks are relaxed for exactly the test
 secrets, and `src/env.ts` refuses to start a production server that has a test key.
@@ -384,6 +387,8 @@ scope.
 | `PDS_HANDLE_DOMAIN` | `.pack.dogpark.space` | New handles are `name.pack.dogpark.space`. |
 | `PDS_ADMIN_PASSWORD` | the PDS's | Mints invite codes for `/signup` and `/admin/invites`. Secret. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare's | `/signup`'s bot check. Empty: an invite code is asked for. Test keys refused in production. |
+| `SIGNUP_INVITE_ONLY` | `0` | `1`: `/signup` takes only codes from `/admin/invites`. |
+| `SIGNUPS_PER_DAY` | `100` | New accounts a day, everyone together. |
 | `ADMIN_EMAILS`, `SITE_ADMIN_DIDS` | | Who becomes a site admin on sign-in (email only if a trusted issuer confirmed it). |
 | `TRUSTED_EMAIL_ISSUERS` | empty | Empty means `PDS_URL` + `https://bsky.social`. Compared with the token's `iss`, as origins. |
 | `PLC_URL` | `https://plc.directory` | Resolves `did:plc`. |

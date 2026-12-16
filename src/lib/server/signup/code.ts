@@ -7,6 +7,7 @@
  * token is spent, and the token before a code is minted. Nothing here touches SvelteKit.
  */
 
+import { addressKey } from '../address.ts';
 import type { PdsAdmin } from '../atproto/pds-admin.ts';
 import { verifyTurnstile, type TurnstileRefusal } from './turnstile.ts';
 
@@ -24,6 +25,7 @@ export type CodeRefusal =
 	| 'invalid-name'
 	| 'name-taken'
 	| 'too-many'
+	| 'full-today'
 	| 'pds-unreachable'
 	| TurnstileRefusal;
 
@@ -36,7 +38,13 @@ export interface CodeDeps {
 	/** The terms the person must have agreed to, or null where there are none. */
 	terms: string | null;
 	pdsAdmin: Pick<PdsAdmin, 'createInviteCode'>;
+	/** Tries, per address. */
 	limiter: RateLimiter;
+	/**
+	 * Codes handed out in a day, per address and in all. Turnstile keeps scripts out, but people can be
+	 * paid to pass it: this is what bounds how many accounts that buys.
+	 */
+	daily: { perAddress: RateLimiter; total: RateLimiter };
 	fetch?: typeof fetch;
 }
 
@@ -77,7 +85,8 @@ export async function mintSignupCode(
 ): Promise<{ ok: true; code: string; handle: string } | { ok: false; reason: CodeRefusal }> {
 	const parsed = parseCodeRequest(bodyText);
 	if ('refused' in parsed) return { ok: false, reason: parsed.refused };
-	if (!deps.limiter.take(remoteIp ?? 'unknown')) return { ok: false, reason: 'too-many' };
+	const from = addressKey(remoteIp) ?? 'unknown';
+	if (!deps.limiter.take(from)) return { ok: false, reason: 'too-many' };
 	if (deps.terms !== null && parsed.terms !== deps.terms) return { ok: false, reason: 'terms' };
 	if (!validName(parsed.name)) return { ok: false, reason: 'invalid-name' };
 	const handle = `${parsed.name}${deps.handleDomain}`;
@@ -96,6 +105,8 @@ export async function mintSignupCode(
 		...(deps.fetch ? { fetch: deps.fetch } : {})
 	});
 	if (!check.ok) return { ok: false, reason: check.reason };
+	// The address first, so that one that is past its own share cannot use up everyone's.
+	if (!deps.daily.perAddress.take(from) || !deps.daily.total.take('all')) return { ok: false, reason: 'full-today' };
 
 	try {
 		return { ok: true, code: await deps.pdsAdmin.createInviteCode(1), handle };

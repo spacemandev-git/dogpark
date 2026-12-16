@@ -26,7 +26,7 @@ is for setting it up and running it.
 | Record names | `space.dogpark.*`, permanent, and neutral: every deployment of this software writes them. |
 | Chats | End-to-end encrypted. The server stores ciphertext and wrapped keys only. Group channels are not encrypted, so they can be moderated. |
 | Design | Flat, modern, pastel. No drop shadows, no gradients. The logo is the dog in `scripts/brand/dog.png`. |
-| Bot check at sign-up | **Cloudflare Turnstile**, on our own sign-up form. Not hCaptcha. |
+| New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. Dog Park has had spam accounts before. |
 | Hosting | Fly.io. Deploys are run by the owner, or by an agent only when the owner asked for exactly that. |
 
 ## Names and hosts
