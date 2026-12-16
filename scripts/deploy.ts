@@ -285,6 +285,9 @@ async function command(
 		return;
 	}
 	if (!plan.execute) return;
+	// The plan shows `<a name>` for what is not known yet; a real command never runs with one.
+	const unknown = cmd.find((arg) => /^<.+>$/.test(arg));
+	if (unknown) fail(`${unknown} is not known yet, so nothing was run. Run the same step again.`);
 	let code: number;
 	if (opts.masked) {
 		const result = await runMasked(cmd);
@@ -780,7 +783,8 @@ async function stepPostgres(plan: Plan, { values, fleet }: Context) {
 		}
 	);
 	planned.add(APPS.db.name);
-	const ids = (fleet.volumes.get(APPS.db.name) ?? []).map((v) => v.id);
+	// Read again: on the first run the volume was made a moment ago, by the command above.
+	const ids = ((plan.execute ? await readFleet(fleet.loggedIn) : fleet).volumes.get(APPS.db.name) ?? []).map((v) => v.id);
 	for (const id of ids.length ? ids : ['<volume id from: fly volumes list -a dogpark-db>']) {
 		await command(plan, 'Keep daily snapshots of the database volume for 30 days (the default is 5).', ['fly', 'volumes', 'update', id, '-a', APPS.db.name, '--scheduled-snapshots', '--snapshot-retention', '30']);
 	}
