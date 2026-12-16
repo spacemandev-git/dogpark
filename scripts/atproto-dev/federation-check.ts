@@ -349,11 +349,10 @@ async function visit(guest: Member, owner: Member) {
 	// Finding and adding
 	const described = (await call(home, null, home.net.appHost, 'GET', '/xrpc/space.dogpark.federation.describe')).body as FederationService;
 	check(described?.version === 1 && described.service === `did:web:${home.host.replace(':', '%3A')}`, 'the deployment describes itself', described);
-	if (home.platform) {
-		const community = await lookUp(guest, `${owner.at}:${home.net.frontPort}`);
-		check(community.community && community.groups.some((g) => g.did === open.did), 'a community is found by its address, with its listed groups', community);
-		check(!community.groups.some((g) => g.did === closed.did), 'its private group is not among them');
-	}
+	// A platform's community is at its own host; a site that is one community (Onion DAO) is at the site's.
+	const community = await lookUp(guest, `${owner.at}:${home.net.frontPort}`);
+	check(community.community && community.groups.some((g) => g.did === open.did), 'a community is found by its address, with its listed groups', community);
+	check(!community.groups.some((g) => g.did === closed.did), 'its private group is not among them');
 	const directory = await as(guest, 'GET', '/api/federation/directory');
 	check(directory.status === 200 && (!home.platform || directory.body.communities.length > 0), 'the peers’ communities are listed', directory.body);
 	const found = await lookUp(guest, open.handle);
