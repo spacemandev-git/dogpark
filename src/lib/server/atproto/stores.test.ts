@@ -112,22 +112,23 @@ describe('refresh lock', () => {
 	test('one holder at a time per name; other names run alongside', async () => {
 		const lock = createPgLock(t.sql);
 		const events: string[] = [];
-		const hold = (label: string, name: string, ms: number) =>
+		const other = Promise.withResolvers<void>();
+		const hold = (label: string, name: string, during: () => Promise<unknown>) =>
 			lock(name, async () => {
 				events.push(`${label} in`);
-				await new Promise((r) => setTimeout(r, ms));
+				await during();
 				events.push(`${label} out`);
 				return label;
 			});
-		const results = await Promise.all([hold('a', 'did:1', 150), hold('b', 'did:1', 10), hold('c', 'did:2', 10)]);
+		// a and b want one name and hold it until c, under another, is done: had c to wait, none would finish.
+		const results = await Promise.all([
+			hold('a', 'did:1', () => other.promise),
+			hold('b', 'did:1', () => other.promise),
+			hold('c', 'did:2', async () => other.resolve())
+		]);
 		expect(results).toEqual(['a', 'b', 'c']);
-		// b never runs while a holds did:1.
-		const aOut = events.indexOf('a out');
-		const bIn = events.indexOf('b in');
-		const aIn = events.indexOf('a in');
-		expect(bIn < aIn || bIn > aOut).toBe(true);
-		// c (another DID) did not wait for a.
-		expect(events.indexOf('c out')).toBeLessThan(aOut);
+		const ab = events.filter((e) => !e.startsWith('c'));
+		expect([['a in', 'a out', 'b in', 'b out'], ['b in', 'b out', 'a in', 'a out']]).toContainEqual(ab);
 	});
 
 	test('a failing body still releases the lock', async () => {

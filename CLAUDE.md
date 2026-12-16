@@ -144,7 +144,7 @@ Dependency direction: `shared` <- `crypto`, `index` <- `client`; `shared`, `inde
   Postgres implementation (`src/lib/server/social/index`, `hub`) and an in-memory one that is the
   executable specification (`packages/api/src/testing/memory-index.ts`,
   `packages/client/src/testing/fake-realtime.ts`). Change behaviour in both or in neither: the
-  route suite runs on both (`bun test`, `bun run test:social-pg`).
+  route suite runs on both (`bun run test`, `bun run test:social-pg`).
 - **How a write travels.** Every write is one transaction through `withChanges`
   (`social/db/changes.ts`). After commit the index reads those rows back, then the hub re-runs the
   subscriptions the change affects. A write that skips `withChanges`, or a view that does not name
@@ -197,6 +197,9 @@ money, and a site admin can change any limit for one community. Code asks `Commu
 - Do not add a dependency for something a few lines do.
 - Tests sit beside the code as `*.test.ts`. Anything that touches the database is tested against a
   real Postgres (`createTestDb()`).
+- The whole suite takes about four seconds; keep it there. A test waits for something to happen, never
+  for an amount of time to pass, makes the smallest file that shows the point, and passes while the
+  machine is busy with three other runs.
 
 ## Commands
 
@@ -205,7 +208,7 @@ bun install
 bun run db:up                # local Postgres in Docker, port 54339 (Onion DAO's is 54329)
 bun run db:setup             # create, migrate and seed the dev database (--reset to start over)
 bun run dev                  # http://localhost:5173 is the platform, http://bonfire.localhost:5173 a community
-bun test                     # unit and database tests
+bun run test                 # unit and database tests, a worker per core; add a path to run some
 bun run test:social-pg       # the API's route suite again, on the Postgres index
 bun run check                # svelte-check + TypeScript
 bun run typecheck:packages   # tsc in each package

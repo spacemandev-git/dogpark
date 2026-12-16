@@ -52,7 +52,7 @@ never deploys):
 ```sh
 bun run check                # svelte-check + TypeScript
 bun run typecheck:packages   # tsc in each package
-bun test                     # unit and database tests (Postgres from db:up)
+bun run test                 # unit and database tests, a worker per core (Postgres from db:up, ffmpeg)
 bun run test:social-pg       # the API's route suite on the Postgres index
 bun run --bun build          # production build
 ```

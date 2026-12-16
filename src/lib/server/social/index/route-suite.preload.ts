@@ -3,7 +3,7 @@
  *
  *   bun run test:social-pg
  *
- * (that is, `SOCIAL_TEST_INDEX=pg bun test --preload <this file> packages/api`). Each test
+ * (every test file in `packages/api` that makes a harness; the others never touch the index). Each test
  * file gets its own database; each harness in it starts from empty social tables, with the
  * harnesses before it in that file closed first (so a write one of them left running cannot land
  * in the next test's world). Without `SOCIAL_TEST_INDEX=pg` this file does nothing.

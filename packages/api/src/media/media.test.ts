@@ -18,7 +18,8 @@ import { parseRange } from './routes.ts';
 import { UPLOADS_PER_PERSON } from './service.ts';
 import { slowAnswer } from './slow-answer.ts';
 
-const LIMIT = LIMITS.attachmentMaxBytes;
+/** The attachment limit for these tests, in place of 25 MB, so that files over it are quick to make. */
+const LIMIT = 3 * 1024 * 1024;
 const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
 const CAROL = 'did:plc:carol';
@@ -45,7 +46,7 @@ beforeAll(async () => {
     c.media.driver = 'fs';
     c.media.fsDir = join(dir, 'store');
   }));
-  core = createMediaCore(base, { tmpDir: dir });
+  core = createMediaCore(base, { tmpDir: dir, attachmentMaxBytes: LIMIT });
   deps = { ...base, media: core.service };
   app = mount(createMediaRoutes(deps, fakeAuth));
 });
@@ -137,8 +138,8 @@ describe('images', () => {
     expect(Math.max(thumbMeta.width!, thumbMeta.height!)).toBeLessThanOrEqual(480);
   });
 
-  test('an image over 25 MB is compressed under it', async () => {
-    const noise = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: '#000000', noise: { type: 'gaussian', mean: 128, sigma: 70 } } })
+  test('an image over the limit is compressed under it', async () => {
+    const noise = await sharp({ create: { width: 1200, height: 900, channels: 3, background: '#000000', noise: { type: 'gaussian', mean: 128, sigma: 70 } } })
       .png({ compressionLevel: 1 })
       .toBuffer();
     expect(noise.length).toBeGreaterThan(LIMIT);
@@ -147,12 +148,13 @@ describe('images', () => {
     expect(info.size).toBeLessThanOrEqual(LIMIT);
     const stored = await download(info.id);
     expect(stored.length).toBe(info.size);
-    const meta = await sharp(stored).metadata();
-    expect(meta.format).toBe('webp');
-    expect([meta.width, meta.height]).toEqual([2560, 1920]);
+    expect((await sharp(stored).metadata()).format).toBe('webp');
   }, 60_000);
 
-  test('a long screenshot keeps a width that can be read', async () => {
+  test('a big photo is stored at 2560 by 1920, and a long screenshot keeps a width that can be read', async () => {
+    const photo = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: '#88ccaa' } }).jpeg().toBuffer();
+    const stored = await uploadOk(new Uint8Array(photo), { type: 'image/jpeg', name: 'photo.jpg' });
+    expect([stored.width, stored.height]).toEqual([2560, 1920]);
     const tall = await sharp({ create: { width: 720, height: 8000, channels: 3, background: '#fafafa' } }).png().toBuffer();
     const info = await uploadOk(new Uint8Array(tall), { type: 'image/png', name: 'thread.png' });
     expect(info.mime).toBe('image/webp');
@@ -217,11 +219,11 @@ describe('images', () => {
 });
 
 describe('video and audio', () => {
-  test('a video over 25 MB is transcoded under it, playable, faststart, without location', async () => {
+  test('a video over the limit is transcoded under it, playable, faststart, without location', async () => {
     const src = join(dir, 'big.mov');
     await ffmpeg([
       '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-      '-t', '8', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '32M',
+      '-t', '2', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '32M',
       '-c:a', 'aac', '-metadata', 'location=+37.7749-122.4194/', '-f', 'mov', src,
     ]);
     const bytes = new Uint8Array(await Bun.file(src).arrayBuffer());
@@ -232,7 +234,7 @@ describe('video and audio', () => {
     expect(info.mime).toBe('video/mp4');
     expect(info.compressed).toBe(true);
     expect(info.size).toBeLessThanOrEqual(LIMIT);
-    expect(Math.abs(info.durationMs - 8_000)).toBeLessThan(200);
+    expect(Math.abs(info.durationMs - 2_000)).toBeLessThan(200);
     expect(info.thumbUrl).not.toBe('');
 
     const stored = await download(info.id);
@@ -250,11 +252,11 @@ describe('video and audio', () => {
     await run(['ffmpeg', '-v', 'error', '-xerror', '-i', out, '-f', 'null', '-'], { timeoutMs: 120_000 });
   }, 180_000);
 
-  test('a phone clip under 25 MB is made smaller too, not kept at the size it was filmed', async () => {
+  test('a phone clip under the limit is made smaller too, not kept at the size it was filmed', async () => {
     const src = join(dir, 'clip.mp4');
     await ffmpeg([
-      '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60', '-t', '4', '-vf', 'noise=alls=20:allf=t',
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '16M', '-f', 'mp4', src,
+      '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60', '-t', '1', '-vf', 'noise=alls=20:allf=t',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '16M', '-maxrate', '16M', '-bufsize', '4M', '-f', 'mp4', src,
     ]);
     const bytes = new Uint8Array(await Bun.file(src).arrayBuffer());
     expect(bytes.length).toBeLessThan(LIMIT);
@@ -297,9 +299,9 @@ describe('video and audio', () => {
     expect([...index.media.values()].some((m) => m.name === 'long.mp4' && m.status === 'failed')).toBe(true);
   }, 120_000);
 
-  test('audio over 25 MB is transcoded to AAC under it', async () => {
+  test('audio over the limit is transcoded to AAC under it', async () => {
     const src = join(dir, 'big.wav');
-    await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-ac', '2', '-t', '150', '-c:a', 'pcm_s16le', src]);
+    await ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000', '-ac', '2', '-t', '20', '-c:a', 'pcm_s16le', src]);
     const bytes = new Uint8Array(await Bun.file(src).arrayBuffer());
     expect(bytes.length).toBeGreaterThan(LIMIT);
     const info = await uploadOk(bytes, { type: 'audio/wav', name: 'talk.wav' });
@@ -311,7 +313,7 @@ describe('video and audio', () => {
 });
 
 describe('refusals', () => {
-  test('a PDF over 25 MB is refused', async () => {
+  test('a PDF over the limit is refused', async () => {
     const pdf = new Uint8Array(LIMIT + 1024);
     pdf.set(new TextEncoder().encode('%PDF-1.7\n'));
     const res = await upload(pdf, { type: 'application/pdf', name: 'huge.pdf' });

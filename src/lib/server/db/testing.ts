@@ -28,6 +28,8 @@ export async function createTestDb(label = 'test'): Promise<TestDb> {
 	const admin = createSql(LOCAL_ADMIN_URL, { max: 1 });
 	try {
 		await admin.unsafe(`CREATE DATABASE "${name}"`);
+		// Two tests wait for Postgres to break a deadlock, which it looks for after a second by default.
+		await admin.unsafe(`ALTER DATABASE "${name}" SET deadlock_timeout = '500ms'`);
 	} catch (err) {
 		throw new Error(
 			`Could not create a test database on ${new URL(LOCAL_ADMIN_URL).host}. Is Postgres running? (docker compose up -d)`,

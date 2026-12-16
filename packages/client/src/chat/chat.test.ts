@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Readable } from 'svelte/store';
 import type { ClientReducers } from '@dogpark/index';
-import type { Identity, PublicIdentity } from './crypto.ts';
+import type { ChatCrypto, Identity, PublicIdentity } from './crypto.ts';
 import { createChatCrypto } from './crypto-adapter.ts';
 import type { ChatMessageView, ChatSummary } from './engine.ts';
 import { ChatError, type E2eeState } from './keys.ts';
@@ -22,8 +22,17 @@ const DAVE = 'did:plc:dave';
 const MALLORY = 'did:plc:mallory';
 const PASS = 'correct horse battery staple';
 
-// The lowest scrypt cost the backup format accepts, so tests stay fast.
-const crypto = () => createChatCrypto({ scrypt: { n: 2 ** 15, r: 8, p: 1 } });
+/** The real crypto and the real key backup, at the lowest scrypt cost its format accepts. */
+const withRealBackup = () => createChatCrypto({ scrypt: { n: 2 ** 15, r: 8, p: 1 } });
+/**
+ * The real crypto with a key backup that hides nothing. scrypt is slow on purpose, every person
+ * here sets up a key, and only "key lifecycle" is about backups.
+ */
+const crypto = (): ChatCrypto => ({
+  ...createChatCrypto(),
+  createBackup: async (secretKey, passphrase) => ({ v: 1, kdf: 'scrypt', n: 0, r: 0, p: 0, salt: passphrase, nonce: '', ciphertext: secretKey }),
+  restoreBackup: async (backup) => backup.ciphertext,
+});
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /** Keeps a store subscribed and answers its latest value. */
@@ -34,8 +43,7 @@ function watch<T>(store: Readable<T>): { get: () => T; off: () => void } {
 }
 
 /**
- * Alice and Bob, and Carol and Dave when `people` says so, each signed in with a key. Each key
- * costs a scrypt run, so a test sets up only the people it needs.
+ * Alice and Bob, and Carol and Dave when `people` says so, each signed in with a key.
  */
 async function setUp(options: { leak?: boolean; people?: 2 | 3 | 4 } = {}) {
   const backend = new FakeBackend({ leakChatMessages: !!options.leak });
@@ -99,7 +107,7 @@ describe('key lifecycle', () => {
   test('setup, a new device that is locked, wrong and right passphrase, passphrase change', async () => {
     const backend = new FakeBackend();
     backend.addUser(ALICE, 'alice.test', 'Alice');
-    const phone = backend.person(ALICE, crypto());
+    const phone = backend.person(ALICE, withRealBackup());
     await phone.social.init();
     expect((await waitFor(phone.social.e2ee.state, (s) => s.status !== 'loading')).status).toBe('needsSetup');
     await expect(phone.social.e2ee.setup('short')).rejects.toMatchObject({ code: 'weakPassphrase' });
@@ -108,7 +116,7 @@ describe('key lifecycle', () => {
     expect(phone.platform.secureData.has(`dogpark.e2ee.${ALICE}`)).toBe(true);
 
     // A second device: the account has a key, this device does not.
-    const laptop = backend.person(ALICE, crypto());
+    const laptop = backend.person(ALICE, withRealBackup());
     await laptop.social.init();
     const locked = await waitFor(laptop.social.e2ee.state, (s) => s.status !== 'loading');
     expect(locked).toEqual({ status: 'locked', hasBackup: true, reason: 'noDeviceKey' } satisfies E2eeState);
@@ -121,7 +129,7 @@ describe('key lifecycle', () => {
     // Change the passphrase on the laptop; a third device must use the new one.
     await expect(laptop.social.e2ee.changePassphrase('wrong passphrase here', 'a brand new passphrase')).rejects.toMatchObject({ code: 'wrongPassphrase' });
     await laptop.social.e2ee.changePassphrase(PASS, 'a brand new passphrase');
-    const tablet = backend.person(ALICE, crypto());
+    const tablet = backend.person(ALICE, withRealBackup());
     await tablet.social.init();
     await waitFor(tablet.social.e2ee.state, (s) => s.status === 'locked');
     await expect(tablet.social.e2ee.unlock(PASS)).rejects.toMatchObject({ code: 'wrongPassphrase' });

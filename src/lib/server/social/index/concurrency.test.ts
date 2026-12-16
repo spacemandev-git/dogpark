@@ -275,6 +275,8 @@ describe('lock order', () => {
 		let holding!: () => void;
 		const held = new Promise<void>((resolve) => (holding = resolve));
 		const other = t.sql.begin(async (tx) => {
+			// Postgres aborts whichever looks for the deadlock first. This one never gets to look.
+			await tx`SET LOCAL deadlock_timeout = '10s'`;
 			await tx`UPDATE social_memberships SET confirmed = confirmed WHERE group_did = ${g} AND member_did = ${who}`;
 			holding();
 			await go;
@@ -285,10 +287,7 @@ describe('lock order', () => {
 		const write = index.putMembership(membership(g, who, '["again"]'));
 		const waiting = async () => (await t.sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).length > 0;
 		for (let i = 0; i < 500 && !(await waiting()); i++) await Bun.sleep(10);
-		// ...and the other writer now waits for the group. Postgres looks for a deadlock once a
-		// waiter has waited deadlock_timeout (1 s), so the one that waited well before the other is
-		// the one it aborts: the index's write.
-		await Bun.sleep(300);
+		// ...and the other writer now waits for the group. The index's write looks first, and is aborted.
 		release();
 		await other;
 		await write;

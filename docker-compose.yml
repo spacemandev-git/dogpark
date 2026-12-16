@@ -6,6 +6,11 @@ name: dogpark
 services:
   db:
     image: postgres:17
+    # Nothing here is worth a disk flush. Each test file makes and drops a database, and with flushing
+    # on, a drop waited up to six seconds for the disk. A crash of the machine can damage this
+    # database; `docker compose down -v` and `bun run db:setup` make it again. Several test runs at
+    # once, each with a worker per core, need more than the usual 100 connections.
+    command: postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=400
     ports:
       - '127.0.0.1:54339:5432'
     environment:

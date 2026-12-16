@@ -272,9 +272,10 @@ describe('session', () => {
     let signOuts = 0;
     person.social.session.onSignOut(() => signOuts++);
 
-    // The site answers the social API's paths with a plain-text 503 while its runtime is down.
+    // The site answers the social API's paths in plain text while its runtime is down. (With a 503;
+    // a 500 here, because that is not retried and the retries of a 503 are `api.test.ts`'s.)
     const down = new TextEncoder().encode('The social space is not available right now. Try again in a minute.');
-    backend.routes.set('GET /api/me', () => ({ status: 503, bytes: down }));
+    backend.routes.set('GET /api/me', () => ({ status: 500, bytes: down }));
     await person.social.init();
     expect(person.social.session.current).toMatchObject({ status: 'unavailable' });
     expect(() => person.realtime()).toThrow();
@@ -284,8 +285,7 @@ describe('session', () => {
     expect(person.social.session.current.status).toBe('signedIn');
     expect(signOuts).toBe(0);
 
-    // Unavailable never hides a sign-out: a 401 on the next try is signed out as usual. (A 500 is
-    // not retried, so this one is unavailable at once.)
+    // Unavailable never hides a sign-out: a 401 on the next try is signed out as usual.
     const visitor = backend.person(OTHER, createChatCrypto());
     backend.routes.set('GET /api/me', () => ({ status: 500, body: { error: 'Internal', message: 'Something went wrong.' } }));
     await visitor.social.init();

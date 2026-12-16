@@ -498,7 +498,7 @@ The community hand-off, the terms, starting communities and the rest run in `che
 starts the app itself: the front answers `*.app.dogpark.internal` too, so each community has a host
 of its own. Its header says how to run it.
 
-Unit tests: `bun test src/lib/server`.
+Unit tests: `bun run test src/lib/server`.
 
 ### The social space, end to end
 

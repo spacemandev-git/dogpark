@@ -308,7 +308,7 @@ describe('a failing view or pass', () => {
 
 	test('a subscribe answers only once its first rows or an error are on the stream, even when a whole pass fails', async () => {
 		const faults: Faults = { marker: null, on: false, beginFailures: 1 };
-		const fanout = new Fanout(faulty(db, faults), silentLog);
+		const fanout = new Fanout(faulty(db, faults), silentLog, { retryMs: 20 });
 		try {
 			const conn = fanout.open(ann, 'f2');
 			const sink = new Sink(fanout.limits.queueMaxBytes, new Holdings());

@@ -492,6 +492,8 @@ describe('concurrency', () => {
 		let holding!: () => void;
 		const held = new Promise<void>((resolve) => (holding = resolve));
 		const other = t.sql.begin(async (tx) => {
+			// Postgres aborts whichever looks for the deadlock first. This one never gets to look.
+			await tx`SET LOCAL deadlock_timeout = '10s'`;
 			await tx`SELECT 1 FROM social_channels WHERE id = 'ch-deadlock' FOR UPDATE`;
 			holding();
 			await going;
@@ -500,8 +502,6 @@ describe('concurrency', () => {
 		await held;
 		const marking = s.hub.call(cat, 'mark_channel_read', { channelId: 'ch-deadlock', seq: 2 });
 		await untilWaiting(1);
-		// Postgres aborts whichever waited deadlock_timeout first: the call, which waited well before.
-		await Bun.sleep(300);
 		go();
 		await other;
 		await marking;

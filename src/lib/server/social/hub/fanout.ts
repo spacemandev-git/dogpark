@@ -74,6 +74,8 @@ export interface FanoutLimits {
 	heartbeatMs: number;
 	/** Longest a pass waits for client calls that are committing. */
 	gateWaitMs: number;
+	/** The pause after a pass that failed whole (the database is unreachable, most likely). */
+	retryMs: number;
 }
 
 /**
@@ -138,7 +140,8 @@ export const DEFAULT_LIMITS: FanoutLimits = {
 	connectionsPerAddress: 64,
 	connections: 1_000,
 	heartbeatMs: 20_000,
-	gateWaitMs: 50
+	gateWaitMs: 50,
+	retryMs: 1_000
 };
 
 /** Why a stream could not be opened, and when to try again. */
@@ -677,7 +680,7 @@ export class Fanout {
 					this.pending.unshift(...changes);
 					this.failFresh();
 					for (const w of waiters) w();
-					await sleep(1_000);
+					await sleep(this.limits.retryMs);
 					continue;
 				}
 				for (const w of waiters) w();
