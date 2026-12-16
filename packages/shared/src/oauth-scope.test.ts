@@ -6,11 +6,13 @@ import { grantsSocial, SOCIAL_ADMIN_RPC, SOCIAL_SCOPE, SOCIAL_SCOPES } from './o
 const ADMIN = SOCIAL_ADMIN_RPC.map((lxm) => `rpc:${lxm}?aud=*`);
 
 describe('the social scope', () => {
-  test('two permission sets and the ten group-host methods, one string', () => {
+  test('two permission sets and the eleven group-host methods, one string', () => {
     expect(SOCIAL_SCOPES.slice(0, 2)).toEqual(['include:space.dogpark.authFull', 'include:org.atgrp.authParticipate']);
     expect(SOCIAL_SCOPES.slice(2)).toEqual(ADMIN);
-    expect(SOCIAL_ADMIN_RPC).toHaveLength(10);
+    expect(SOCIAL_ADMIN_RPC).toHaveLength(11);
     expect(SOCIAL_ADMIN_RPC).toContain('org.atgrp.internal.redeemAdmission');
+    // Every community's last provisioning step; missing, no /start ever finishes.
+    expect(SOCIAL_ADMIN_RPC).toContain('org.atgrp.internal.updateGroupHandle');
     expect(SOCIAL_SCOPE).toBe(SOCIAL_SCOPES.join(' '));
     expect(SOCIAL_SCOPE).not.toContain('atproto');
   });

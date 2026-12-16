@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { ADMISSION_LXM, didDocument, newPrivateJwk, signAdmission } from './site-did.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const net = JSON.parse(readFileSync(join(here, '.data/network.json'), 'utf8')) as {
+const dataDir = process.env.ATPROTO_DEV_DATA || join(here, '.data');
+const net = JSON.parse(readFileSync(join(dataDir, 'network.json'), 'utf8')) as {
 	pds: string;
 	groupHost: { url: string; did: string; handleDomain: string; inviteRequired: boolean };
 	site: { did: string; didDocument: string; keyFile: string };
@@ -62,13 +63,26 @@ interface Person {
 	accessJwt: string;
 }
 
+/** The PDS is invite-only, as production's: an admin's code for each new account. */
+async function inviteCode(): Promise<string> {
+	const env = readFileSync(join(dataDir, 'app.env'), 'utf8');
+	const password = /^PDS_ADMIN_PASSWORD='?([^'\n]*)'?$/m.exec(env)?.[1] ?? '';
+	const out = await call(`${net.pds}/xrpc/com.atproto.server.createInviteCode`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(`admin:${password}`).toString('base64')}` },
+		body: JSON.stringify({ useCount: 1 })
+	});
+	if (out.status !== 200) throw new Error(`createInviteCode: ${out.status}`);
+	return String(out.body.code);
+}
+
 async function newPerson(name: string): Promise<Person> {
 	const suffix = Math.random().toString(36).slice(2, 8);
 	const handle = `${name}${suffix}.test`;
 	const made = await call(`${net.pds}/xrpc/com.atproto.server.createAccount`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ handle, email: `${name}${suffix}@dogpark.test`, password: `vouch-${suffix}` })
+		body: JSON.stringify({ handle, email: `${name}${suffix}@dogpark.test`, password: `vouch-${suffix}`, inviteCode: await inviteCode() })
 	});
 	if (made.status !== 200) throw new Error(`createAccount ${handle}: ${made.status} ${JSON.stringify(made.body)}`);
 	return { did: String(made.body.did), handle, accessJwt: String(made.body.accessJwt) };

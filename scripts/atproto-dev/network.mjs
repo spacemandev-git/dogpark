@@ -19,8 +19,8 @@
 // Environment:
 //   DOGPARK_APP_PORT            where the app's dev server listens; the front forwards there (default 5173)
 //   GROUP_HOST_INVITE_REQUIRED   `false` opens the host to anyone signed in (default `true`, as production)
-//   DOGPARK_SITE_SERVES_DID     `1`: the host reads the site's DID document from the dev server
-//                                (/.well-known/did.json) instead of from the helper server
+//   DOGPARK_SITE_SERVES_DID     `0`: the helper answers the site's DID document itself instead of
+//                                handing over the app's own /.well-known/did.json (the default)
 //   DOGPARK_LEXICONS            `unpublished`: start without the space.dogpark lexicons, so the PDS
 //                                refuses `include:space.dogpark.authFull` as production's will until
 //                                they are published (default `published`)
@@ -47,13 +47,14 @@ import { didDocument, didForOrigin, newPrivateJwk } from './site-did.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../..');
-const dataDir = join(here, '.data');
+// ATPROTO_DEV_DATA puts the network's state somewhere else than .data beside this file.
+const dataDir = resolve(process.env.ATPROTO_DEV_DATA || join(here, '.data'));
 mkdirSync(dataDir, { recursive: true });
 
 const PORTS = { plc: 2582, pds: 2583, helper: 2584, front: 2443, groupHost: 2600 };
 const APP_PORT = Number(process.env.DOGPARK_APP_PORT || 5173);
 const INVITE_REQUIRED = (process.env.GROUP_HOST_INVITE_REQUIRED || 'true') !== 'false';
-const SITE_SERVES_DID = process.env.DOGPARK_SITE_SERVES_DID === '1';
+const SITE_SERVES_DID = process.env.DOGPARK_SITE_SERVES_DID !== '0';
 const LEXICONS_PUBLISHED = (process.env.DOGPARK_LEXICONS || 'published') !== 'unpublished';
 // The app's public name. The PDS refuses a client_id under a local TLD (.localhost, .test, .local,
 // .invalid, .example), so it is `.internal`. Only this process resolves it (to 127.0.0.1) and
@@ -86,7 +87,8 @@ if (!existsSync(certFile) || !existsSync(keyFile)) {
     [
       'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
       '-keyout', keyFile, '-out', certFile, '-days', '30', '-subj', `/CN=${APP_HOST}`,
-      '-addext', `subjectAltName=DNS:${APP_HOST}`,
+      // Community hosts are `<slug>.<platform host>`, so the certificate covers those too.
+      '-addext', `subjectAltName=DNS:${APP_HOST},DNS:*.${APP_HOST}`,
     ],
     { stdio: 'ignore' },
   );
@@ -99,6 +101,18 @@ dns.lookup = (hostname, options, callback) => {
   return options?.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4);
 };
 
+// A handle is resolved at https://<handle>/.well-known/atproto-did, on port 443. The front is on
+// another port, so a connection this process makes to a `.dogpark.internal` name on 443 goes to the
+// front instead. This is how the PDS (and the group host, through the PDS's resolveHandle) checks
+// that a community's host answers its home group's DID, as it will on the real names.
+const tlsConnect = tls.connect;
+tls.connect = function (...args) {
+  const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;
+  const name = opts ? String(opts.servername || opts.host || '') : '';
+  if (opts && name.endsWith(INTERNAL) && Number(opts.port || 443) === 443) args[0] = { ...opts, port: PORTS.front };
+  return tlsConnect.apply(this, args);
+};
+
 // ----- PLC and PDS ---------------------------------------------------------------------------------
 
 const net = await TestNetworkNoAppView.create({
@@ -107,17 +121,35 @@ const net = await TestNetworkNoAppView.create({
     port: PORTS.pds,
     hostname: 'localhost',
     serviceName: 'Dog Park (local)',
+    // As production's (infra/pds/fly.toml): every account needs a code, which the site mints.
+    inviteRequired: true,
     // Production's PDS_OAUTH_TRUSTED_CLIENTS, so the consent screen looks as it will there.
     trustedOAuthClients: [`${appOrigin}/oauth/client-metadata.json`],
+    // dev-env points the PDS at an app view that does not exist (appview.invalid), and the PDS then
+    // asks it for every handle not its own: no community's host would ever resolve. Production's
+    // PDS asks Bluesky's app view, which resolves them; here the PDS resolves them itself.
+    bskyAppViewUrl: undefined,
+    bskyAppViewDid: undefined,
   },
 });
 
-async function xrpc(method, nsid, body, token) {
+// dev-env also replaces the PDS's handle resolver: `.test` names from the PDS itself, anything else
+// by DNS only. A community's host answers over https, so those names get the real resolver back
+// (DNS, then https://<handle>/.well-known/atproto-did through the front above).
+{
+  const handles = net.pds.ctx.idResolver.handle;
+  const mocked = handles.resolve;
+  const real = Object.getPrototypeOf(handles).resolve;
+  handles.resolve = (handle) => (handle.endsWith(INTERNAL) ? real.call(handles, handle) : mocked.call(handles, handle));
+}
+
+async function xrpc(method, nsid, body, token, adminPassword) {
   const res = await fetch(`${net.pds.url}/xrpc/${nsid}`, {
     method,
     headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(adminPassword ? { authorization: `Basic ${Buffer.from(`admin:${adminPassword}`).toString('base64')}` } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -152,9 +184,10 @@ const serviceDid = await retrying(() => ensureAccount(net.pds.url, ADMIN_PASSWOR
 
 const people = {};
 for (const name of ['alice', 'bob', 'carol']) {
-  const made = await retrying(() =>
-    xrpc('POST', 'com.atproto.server.createAccount', { email: `${name}@dogpark.test`, handle: `${name}${HANDLE_DOMAIN}`, password: PASSWORD }),
-  );
+  const made = await retrying(async () => {
+    const { code } = await xrpc('POST', 'com.atproto.server.createInviteCode', { useCount: 1 }, undefined, ADMIN_PASSWORD);
+    return xrpc('POST', 'com.atproto.server.createAccount', { email: `${name}@dogpark.test`, handle: `${name}${HANDLE_DOMAIN}`, password: PASSWORD, inviteCode: code });
+  });
   people[name] = { did: made.did, handle: made.handle, password: PASSWORD };
 }
 
@@ -213,8 +246,8 @@ net.pds.ctx.cfg.lexicon.didAuthority = lexiconDid;
 // ----- The site's identity, and the helper server ----------------------------------------------
 
 // The key the site signs admissions with. In production it is SITE_DID_PRIVATE_JWK and the site
-// serves its DID document itself; here the helper serves the document until the site does (or
-// always, unless DOGPARK_SITE_SERVES_DID=1), so the group host can check admissions either way.
+// serves its DID document itself. Here the host asks the helper, which hands over the app's own
+// (or, with DOGPARK_SITE_SERVES_DID=0, answers one itself, for checks that run without the app).
 const siteKeyFile = join(dataDir, 'site-did.jwk.json');
 if (!existsSync(siteKeyFile)) writeFileSync(siteKeyFile, await newPrivateJwk(), { mode: 0o600 });
 const sitePrivateJwk = readFileSync(siteKeyFile, 'utf8').trim();
@@ -253,6 +286,18 @@ const helper = http.createServer(async (req, res) => {
     } catch (e) {
       return answer(502, { error: String(e?.message ?? e) });
     }
+  }
+  if (url.pathname === '/.well-known/did.json' && SITE_SERVES_DID) {
+    // The app's own document, asked for under the platform's name: the app answers only its own hosts.
+    const upstream = http.request(
+      { host: 'localhost', port: APP_PORT, path: '/.well-known/did.json', headers: { host: `${APP_HOST}:${PORTS.front}`, 'x-forwarded-proto': 'https' } },
+      (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(res);
+      },
+    );
+    upstream.on('error', () => answer(502, { error: `Nothing is listening on localhost:${APP_PORT}.` }));
+    return upstream.end();
   }
   if (url.pathname === '/.well-known/did.json') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -296,8 +341,9 @@ const hostEnv = {
   // Closed, as production: only founders start groups, and the site makes its members founders.
   INVITE_REQUIRED: String(INVITE_REQUIRED),
   FOUNDER_ISSUERS: siteDid,
-  // Where the host reads the site's DID document: the site's name carries the front's port.
-  DID_WEB_HOSTS: `${APP_HOST}:${PORTS.front}=127.0.0.1:${SITE_SERVES_DID ? APP_PORT : PORTS.helper}`,
+  // Where the host reads the site's DID document: the helper, which hands over the app's own when
+  // DOGPARK_SITE_SERVES_DID=1.
+  DID_WEB_HOSTS: `${APP_HOST}:${PORTS.front}=127.0.0.1:${PORTS.helper}`,
   DATA_DIR: '/data',
 };
 const host = spawn(
@@ -331,9 +377,9 @@ for (let i = 0; ; i++) {
 
 const front = https.createServer({ cert: readFileSync(certFile), key: readFileSync(keyFile) }, (req, res) => {
   const headers = { ...req.headers };
-  // The dev server speaks plain http and so believes its own origin is http://…; the browser sent
-  // https://…. Say what the dev server expects, or the app's cross-site check refuses every POST.
-  if (headers.origin === appOrigin) headers.origin = `http://${APP_HOST}:${PORTS.front}`;
+  // The app takes the scheme of every host from PUBLIC_URL (https), so the browser's Origin passes
+  // as it is.
+  headers['x-forwarded-proto'] = 'https';
   const upstream = http.request(
     { host: 'localhost', port: APP_PORT, method: req.method, path: req.url, headers },
     (answer) => {
@@ -361,6 +407,10 @@ if (!existsSync(oauthKeyFile)) {
 const oauthPrivateJwk = readFileSync(oauthKeyFile, 'utf8').trim();
 createPrivateKey({ key: JSON.parse(oauthPrivateJwk), format: 'jwk' }); // fails early if the file is damaged
 
+const secretFile = join(dataDir, 'app-secret');
+if (!existsSync(secretFile)) writeFileSync(secretFile, randomBytes(32).toString('hex'), { mode: 0o600 });
+const appSecret = readFileSync(secretFile, 'utf8').trim();
+
 const issuer = new URL(net.pds.url).origin;
 const state = {
   plc: net.plc.url,
@@ -376,7 +426,7 @@ const state = {
   groupHost: { ...groupHost, handleDomain: GROUP_HANDLE_DOMAIN },
   site: {
     did: siteDid,
-    didDocument: SITE_SERVES_DID ? `http://127.0.0.1:${APP_PORT}/.well-known/did.json` : `http://127.0.0.1:${PORTS.helper}/.well-known/did.json`,
+    didDocument: `http://127.0.0.1:${PORTS.helper}/.well-known/did.json`,
     keyFile: siteKeyFile,
   },
   lexicons: { authority: lexiconDid, handle: `lexicons${HANDLE_DOMAIN}`, atgrp: atgrpIds, dogpark: dogparkLexicons },
@@ -405,8 +455,11 @@ writeFileSync(
     `SITE_DID_PRIVATE_JWK='${sitePrivateJwk}'`,
     // The host is on this machine's network and cannot resolve the front's name.
     `SYNC_NOTIFY_URL=http://localhost:${APP_PORT}`,
-    // Lets Vite answer to the front's hostname.
-    `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${APP_HOST}`,
+    // Lets Vite answer to the front's hostname and every community's under it.
+    `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.${APP_HOST}`,
+    `APP_SECRET=${appSecret}`,
+    'MEDIA_DRIVER=fs',
+    `MEDIA_FS_DIR=${join(dataDir, 'media')}`,
     '',
   ].join('\n'),
   { mode: 0o600 },

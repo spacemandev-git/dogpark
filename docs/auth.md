@@ -494,8 +494,9 @@ calls Cloudflare. It checks, in order:
 5. The code from the mailbox confirms the email.
 6. Logging out forgets both the app session and the OAuth session.
 
-The community hand-off needs a second host on the https front, which the network does not have;
-it is covered by `src/lib/server/core/core.test.ts` and by `/dev/login` on `bonfire.localhost`.
+The community hand-off, the terms, starting communities and the rest run in `check.ts`, which
+starts the app itself: the front answers `*.app.dogpark.internal` too, so each community has a host
+of its own. Its header says how to run it.
 
 Unit tests: `bun test src/lib/server`.
 

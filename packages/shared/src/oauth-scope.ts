@@ -25,6 +25,9 @@ export const SOCIAL_ADMIN_RPC = [
   'org.atgrp.internal.getGroup',
   'org.atgrp.internal.getGroupAuth',
   'org.atgrp.internal.listInvites',
+  // A founder gives a community's home group its host as handle (`setGroupHandle`); without it
+  // the PDS refuses the token and no community ever gets past `group_created`.
+  'org.atgrp.internal.updateGroupHandle',
   'org.atgrp.listJoinRequests',
   'org.atgrp.denyJoinRequest',
   'org.atgrp.mod.querySubjects',

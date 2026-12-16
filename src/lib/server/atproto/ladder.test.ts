@@ -84,7 +84,7 @@ describe('the scope ladder', () => {
 		]);
 	});
 
-	test('the social scope is the permission sets and the ten group-host methods for any audience', () => {
+	test('the social scope is the permission sets and the eleven group-host methods for any audience', () => {
 		expect(SOCIAL_SCOPES).toEqual([
 			'include:space.dogpark.authFull',
 			'include:org.atgrp.authParticipate',
@@ -94,6 +94,7 @@ describe('the scope ladder', () => {
 			'rpc:org.atgrp.internal.getGroup?aud=*',
 			'rpc:org.atgrp.internal.getGroupAuth?aud=*',
 			'rpc:org.atgrp.internal.listInvites?aud=*',
+			'rpc:org.atgrp.internal.updateGroupHandle?aud=*',
 			'rpc:org.atgrp.listJoinRequests?aud=*',
 			'rpc:org.atgrp.denyJoinRequest?aud=*',
 			'rpc:org.atgrp.mod.querySubjects?aud=*',

@@ -5,10 +5,11 @@
 # Extra arguments go to `bun run dev`.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-[ -f "$here/.data/app.env" ] || { echo "Start the network first: $here/start.sh"; exit 1; }
-port="$(sed -n 's/.*"appPort": *\([0-9]*\).*/\1/p' "$here/.data/network.json")"
+data="${ATPROTO_DEV_DATA:-$here/.data}"
+[ -f "$data/app.env" ] || { echo "Start the network first: $here/start.sh"; exit 1; }
+port="$(sed -n 's/.*"appPort": *\([0-9]*\).*/\1/p' "$data/network.json")"
 set -a
-. "$here/.data/app.env"
+. "$data/app.env"
 set +a
 cd "$here/../.."
 exec bun run dev --port "$port" --strictPort "$@"
