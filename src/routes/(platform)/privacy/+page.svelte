@@ -148,8 +148,8 @@
 
 	<h2>Children</h2>
 	<p>
-		Dog Park is not for children under 13, and we do not knowingly keep information about them. If you think a child under 13
-		has an account, write to us and we will delete it.
+		Dog Park is for adults. You must be 18 to have an account, and we do not knowingly keep information about anyone
+		younger. If you think someone under 18 has an account, write to us and we will delete it.
 	</p>
 
 	<h2>Safety</h2>

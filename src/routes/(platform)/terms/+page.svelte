@@ -24,7 +24,7 @@
 		<ul>
 			<li>Dog Park is free. {op.name}, a nonprofit, provides it.</li>
 			<li>What you post stays yours. We only get the permission we need to store it and show it.</li>
-			<li>You must be 13 or older.</li>
+			<li>You must be 18 or older.</li>
 			<li>Be decent to people, and do not break the law here.</li>
 			<li>Members run the communities, groups and events. We do not.</li>
 			<li>What you post in public can be copied by others, and we cannot take those copies back.</li>
@@ -50,8 +50,7 @@
 
 	<h2>2. Who can use Dog Park</h2>
 	<p>
-		You must be at least 13. If you are under 18, you need a parent’s or guardian’s permission, and they must agree to
-		these terms for you. You cannot use Dog Park if we removed you for breaking these terms, unless we have told you
+		You must be at least 18. You cannot use Dog Park if we removed you for breaking these terms, unless we have told you
 		that you may come back.
 	</p>
 

@@ -15,7 +15,7 @@
 	<label class="check">
 		<input type="checkbox" {name} bind:checked {onchange} required aria-invalid={!!error} aria-describedby={error ? 'terms-error' : undefined} />
 		<span>
-			I am 13 or older, I agree to the <a href="/terms" target="_blank">terms of service</a>, and I have read the
+			I am 18 or older, I agree to the <a href="/terms" target="_blank">terms of service</a>, and I have read the
 			<a href="/privacy" target="_blank">privacy notice</a>.
 		</span>
 	</label>
