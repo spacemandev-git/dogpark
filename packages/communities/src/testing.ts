@@ -117,7 +117,7 @@ export class FakeGroupHost implements ProvisioningHost {
       throw new Error(`group host: ${name} failed`);
     }
   }
-  async findGroup(key: string) {
+  async findGroup({ key }: { key: string }) {
     this.fail('findGroup');
     return this.groups.get(key)?.did ?? null;
   }

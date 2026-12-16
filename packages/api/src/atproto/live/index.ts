@@ -369,73 +369,81 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
         if (!isDid(groupDid)) throw new ApiError('UpstreamFailure', 'The group host did not say which group it made.');
         log.info('group created', { group: groupDid });
 
-        // The indexer: Dog Park's service account, admitted with the bot role that reads every space.
-        const join = await host.procedure(service, 'org.atgrp.requestJoin', { group: groupDid, message: SERVICE_JOIN_MESSAGE });
-        const members = await host.asGroup(agent, groupDid, spaceUri(membersOf(groupDid)));
-        await members.call('com.atproto.space.applyWrites', {
-          writes: [
-            {
-              $type: 'com.atproto.space.applyWrites#create',
-              collection: NSID.atgrpRole,
-              rkey: BUILTIN_ROLES.app,
-              value: {
-                $type: NSID.atgrpRole,
-                displayName: 'App',
-                description: 'Keeps the app in sync with this group.',
-                bot: true,
-                // The admin set, used only to delete the group for its community's admins
-                // (`deleteGroupForCommunity`); see `BOT_ROLE_PERMISSIONS`.
-                permissions: [...BOT_ROLE_PERMISSIONS],
-                canAssign: [],
+        try {
+          // The indexer: Dog Park's service account, admitted with the bot role that reads every space.
+          const join = await host.procedure(service, 'org.atgrp.requestJoin', { group: groupDid, message: SERVICE_JOIN_MESSAGE });
+          const members = await host.asGroup(agent, groupDid, spaceUri(membersOf(groupDid)));
+          await members.call('com.atproto.space.applyWrites', {
+            writes: [
+              {
+                $type: 'com.atproto.space.applyWrites#create',
+                collection: NSID.atgrpRole,
+                rkey: BUILTIN_ROLES.app,
+                value: {
+                  $type: NSID.atgrpRole,
+                  displayName: 'App',
+                  description: 'Keeps the app in sync with this group.',
+                  bot: true,
+                  // The admin set, used only to delete the group for its community's admins
+                  // (`deleteGroupForCommunity`); see `BOT_ROLE_PERMISSIONS`.
+                  permissions: [...BOT_ROLE_PERMISSIONS],
+                  canAssign: [],
+                },
               },
-            },
-            ...(join.status === 'admitted'
-              ? []
-              : [
-                  {
-                    $type: 'com.atproto.space.applyWrites#create',
-                    collection: NSID.atgrpMembership,
-                    rkey: service.did,
-                    value: { $type: NSID.atgrpMembership, roles: [BUILTIN_ROLES.member, BUILTIN_ROLES.app], createdAt: nowIso(now) },
-                  },
-                ]),
-          ],
-        });
-        await confirm(service, groupDid);
-
-        const { state } = await view(groupDid, false);
-        const roles = rolePermissions(state);
-        const boardUri = spaceUri(boardOf(groupDid));
-        const eventsUri = spaceUri(eventsOf(groupDid));
-        await (await host.asGroup(agent, groupDid, boardUri)).call(
-          'com.atproto.space.createSpace',
-          { spaceType: NSID.boardSpace, skey: SELF, policy: boardPolicy(roles, input.isPublic) },
-          false,
-        );
-        await (await host.asGroup(agent, groupDid, eventsUri)).call(
-          'com.atproto.space.createSpace',
-          { spaceType: NSID.eventsSpace, skey: SELF, policy: eventsPolicy(roles, input.isPublic) },
-          false,
-        );
-        // The board token above only made the space; its writes come from the policy just set.
-        const board = await host.asGroup(agent, groupDid, boardUri, true);
-        await board.call('com.atproto.space.putRecord', {
-          collection: NSID.settings,
-          rkey: SELF,
-          record: { ...input.settings, $type: NSID.settings },
-        });
-        if (input.joinPolicy !== 'approval') {
-          const meta = await host.asGroup(agent, groupDid, spaceUri(metaOf(groupDid)));
-          await meta.call('com.atproto.space.putRecord', {
-            collection: NSID.atgrpConfig,
-            rkey: SELF,
-            record: { $type: NSID.atgrpConfig, joinPolicy: input.joinPolicy },
+              ...(join.status === 'admitted'
+                ? []
+                : [
+                    {
+                      $type: 'com.atproto.space.applyWrites#create',
+                      collection: NSID.atgrpMembership,
+                      rkey: service.did,
+                      value: { $type: NSID.atgrpMembership, roles: [BUILTIN_ROLES.member, BUILTIN_ROLES.app], createdAt: nowIso(now) },
+                    },
+                  ]),
+            ],
           });
+          await confirm(service, groupDid);
+
+          const { state } = await view(groupDid, false);
+          const roles = rolePermissions(state);
+          const boardUri = spaceUri(boardOf(groupDid));
+          const eventsUri = spaceUri(eventsOf(groupDid));
+          await (await host.asGroup(agent, groupDid, boardUri)).call(
+            'com.atproto.space.createSpace',
+            { spaceType: NSID.boardSpace, skey: SELF, policy: boardPolicy(roles, input.isPublic) },
+            false,
+          );
+          await (await host.asGroup(agent, groupDid, eventsUri)).call(
+            'com.atproto.space.createSpace',
+            { spaceType: NSID.eventsSpace, skey: SELF, policy: eventsPolicy(roles, input.isPublic) },
+            false,
+          );
+          // The board token above only made the space; its writes come from the policy just set.
+          const board = await host.asGroup(agent, groupDid, boardUri, true);
+          await board.call('com.atproto.space.putRecord', {
+            collection: NSID.settings,
+            rkey: SELF,
+            record: { ...input.settings, $type: NSID.settings },
+          });
+          if (input.joinPolicy !== 'approval') {
+            const meta = await host.asGroup(agent, groupDid, spaceUri(metaOf(groupDid)));
+            await meta.call('com.atproto.space.putRecord', {
+              collection: NSID.atgrpConfig,
+              rkey: SELF,
+              record: { $type: NSID.atgrpConfig, joinPolicy: input.joinPolicy },
+            });
+          }
+          for (const space of [boardOf(groupDid), eventsOf(groupDid), membersOf(groupDid), metaOf(groupDid)]) {
+            await gateway.watchSpace(space).catch((e) => log.info('watch failed', { space: spaceUri(space), error: (e as Error)?.message }));
+          }
+          return (await view(groupDid)).state;
+        } catch (e) {
+          // Part of a group is no use to its founder and would sit in no app's list.
+          await host
+            .procedure(agent, 'org.atgrp.internal.deleteGroup', { group: groupDid })
+            .catch((gone: unknown) => log.warn('could not delete a half-made group', { group: groupDid, error: (gone as Error)?.message }));
+          throw e;
         }
-        for (const space of [boardOf(groupDid), eventsOf(groupDid), membersOf(groupDid), metaOf(groupDid)]) {
-          await gateway.watchSpace(space).catch((e) => log.info('watch failed', { space: spaceUri(space), error: (e as Error)?.message }));
-        }
-        return (await view(groupDid)).state;
       });
     },
 

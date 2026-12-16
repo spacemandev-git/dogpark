@@ -70,6 +70,9 @@ export interface CommunitiesOptions {
   selfHosted?: boolean;
 }
 
+/** What one try at making a community's home group is known by on the group host (`provisioning.ts`). */
+export const newProvisionKey = (): string => randomBytes(16).toString('hex');
+
 // --- Rows as held in memory ------------------------------------------------------------------
 
 export interface CommunityRow {
@@ -721,7 +724,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
           INSERT INTO communities (id, slug, name, description, accent, listed, provision_key,
                                    created_by, created_at, updated_at)
           VALUES (${taken.communityId}, ${slug}, ${name}, ${description}, ${accent}, ${input.listed ?? false},
-                  ${randomBytes(16).toString('hex')}, ${input.createdBy}, ${at}, ${at})
+                  ${newProvisionKey()}, ${input.createdBy}, ${at}, ${at})
         `;
         return taken.communityId as string;
       });

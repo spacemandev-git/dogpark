@@ -109,11 +109,14 @@ export function certificateMessage(state: CertificateState): string {
  * again after a failure or a crash.
  */
 export interface ProvisioningHost {
-  /** The group made earlier under `key`, if the group host has one. */
-  findGroup(key: string): Promise<Did | null>;
   /**
-   * Makes the home group and answers its DID. `key` is unique to this community; an implementation
-   * should make the group host refuse a second group under it where it can.
+   * The group made earlier under `key`, if there is one and its setup finished. One that was cut
+   * short is no use to anybody: it is deleted if it can be, as `createdBy`, and the answer is null.
+   */
+  findGroup(input: { key: string; createdBy: Did }): Promise<Did | null>;
+  /**
+   * Makes the home group and answers its DID. `key` names this one try: a group host that has seen
+   * it may refuse it for good, so a failed try is never made again under the same key.
    */
   createGroup(input: { key: string; name: string; description: string; createdBy: Did }): Promise<Did>;
   /** Gives the group this handle. Setting the handle it already has succeeds. */

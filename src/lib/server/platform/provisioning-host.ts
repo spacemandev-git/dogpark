@@ -17,7 +17,7 @@ async function host(): Promise<ProvisioningHost> {
 
 export function gatewayProvisioningHost(): ProvisioningHost {
 	return {
-		findGroup: async (key) => (await host()).findGroup(key),
+		findGroup: async (input) => (await host()).findGroup(input),
 		createGroup: async (input) => (await host()).createGroup(input),
 		setHandle: async (groupDid, handle) => (await host()).setHandle(groupDid, handle),
 		putCommunityRecord: async (groupDid, record) => (await host()).putCommunityRecord(groupDid, record)

@@ -7,12 +7,14 @@
  *   made --(find or create the home group)--> group_created --(set its handle)--> handle_set
  *        --(publish the community record, if listed)--> active
  *
- * The group is made under the community's `provision_key`; a retry first asks the group host for a
- * group under that key, so a crash between "the group host made it" and "we stored its DID" never
- * leads to a second group. One run at a time holds a lease on the row.
+ * The group is made under a key stored before the group host is asked (`provision_key`). A retry
+ * first looks for a finished group under that key, so a crash between "the group host made it" and
+ * "we stored its DID" never leads to a second group; when there is none, or only one whose making
+ * was cut short, it starts again under a new key, because the host gives an address out once. One
+ * run at a time holds a lease on the row.
  */
 
-import { CommunityError, type CommunityService, type CommunityRow } from './communities.ts';
+import { CommunityError, newProvisionKey, type CommunityService, type CommunityRow } from './communities.ts';
 import type { ProvisioningHost } from './ports.ts';
 import { communityRecord } from './record.ts';
 import type { Did } from './types.ts';
@@ -79,13 +81,24 @@ export function createProvisioner(
   async function step(row: CommunityRow): Promise<ProvisionStep> {
     switch (row.provisionStep) {
       case 'made': {
-        const did = (await host.findGroup(row.provisionKey)) ??
-          (await host.createGroup({ key: row.provisionKey, name: row.name, description: row.description, createdBy: row.createdBy }));
+        let key = row.provisionKey;
+        let did = await host.findGroup({ key, createdBy: row.createdBy });
+        if (!did) {
+          key = newProvisionKey();
+          await db`UPDATE communities SET provision_key = ${key} WHERE id = ${row.id} AND provision_step = 'made'`;
+          did = await host.createGroup({ key, name: row.name, description: row.description, createdBy: row.createdBy });
+        }
         if (typeof did !== 'string' || !did.startsWith('did:')) throw new Error('The group host answered without a DID.');
         await db.begin(async (tx) => {
           const [owner] = await tx`SELECT community_id FROM community_groups WHERE group_did = ${did}`;
           if (owner && owner.communityId !== row.id) throw new CommunityError('group-taken', 'The new home group already belongs to another community.');
-          await tx`UPDATE communities SET home_group_did = ${did}, provision_step = 'group_created' WHERE id = ${row.id} AND provision_step = 'made'`;
+          // The key says whose try this is: a run that outlived its lease must not store its group over another's.
+          const stored = await tx`
+            UPDATE communities SET home_group_did = ${did}, provision_step = 'group_created'
+             WHERE id = ${row.id} AND provision_step = 'made' AND provision_key = ${key}
+            RETURNING id
+          `;
+          if (stored.length === 0) throw new Error('Another run has taken over.');
           await tx`
             INSERT INTO community_groups (group_did, community_id, is_home, claimed_at)
             VALUES (${did}, ${row.id}, true, ${new Date(now())})

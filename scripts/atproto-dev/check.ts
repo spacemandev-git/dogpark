@@ -1266,9 +1266,11 @@ try {
 			);
 			await p2.close();
 			const after = await communityRow(D);
-			check(done && after?.homeGroupDid === onHost, 'after a restart it finishes with that same group', after);
-			const fixed = onHost ? await hostView(onHost) : null;
+			const home = after?.homeGroupDid ?? null;
+			check(done && home && home !== onHost, 'after a restart it finishes, with a new group', after);
+			const fixed = home ? await hostView(home) : null;
 			check(fixed?.state.members.find((x) => x.did === net.serviceAccount.did)?.confirmed, 'and our service account is in it, confirmed', fixed?.state.members);
+			check(!(await hostResolve(`home-${key.toLowerCase()}${net.groupHost.handleDomain}`)), 'the half-made group is gone from the host');
 		});
 
 	// ── 4. Two people in one community ──────────────────────────────────────────────────────────────

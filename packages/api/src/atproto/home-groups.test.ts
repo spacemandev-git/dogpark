@@ -20,6 +20,8 @@ let service: CommunityService;
 let gateway: MemoryGateway;
 let index: ReturnType<typeof createMemoryIndex>;
 let made = 0;
+/** Groups the service account was never let into: what a crash inside the gateway's `createGroup` leaves. */
+const halfMade = new Set<string>();
 let host: ProvisioningHost;
 
 beforeAll(async () => {
@@ -30,7 +32,11 @@ beforeAll(async () => {
   index = createMemoryIndex({ now });
   const log = createMemoryLogger();
   gateway = createMemoryGateway({ config, index, secrets: createSecrets(config.appSecret, now), log, now });
-  const counting = { ...gateway, createGroup: (input: Parameters<MemoryGateway['createGroup']>[0]) => (made++, gateway.createGroup(input)) };
+  const counting = {
+    ...gateway,
+    createGroup: (input: Parameters<MemoryGateway['createGroup']>[0]) => (made++, gateway.createGroup(input)),
+    readGroup: async (did: string) => (halfMade.has(did) ? null : gateway.readGroup(did)),
+  };
   host = createHomeGroupHost({ gateway: counting, index, now, log, handleOf: async (did) => gateway.handleOf(did) });
 });
 afterAll(() => t.drop());
@@ -81,4 +87,24 @@ test('a crash after the group host made the group, before it was stored, does no
   expect(index.getGroup(home)?.handle).toBe(`${c.slug}.dogpark.test`);
   // Unlisted: no public record.
   expect(gateway.groupRecordOf(home, COMMUNITY_NSID, SELF)).toBeUndefined();
+});
+
+test('a crash while the group was being made: the half-made one goes, and the community gets another', async () => {
+  const c = await community(false);
+  let first = '';
+  const crashing: ProvisioningHost = {
+    ...host,
+    async createGroup(input) {
+      first = await host.createGroup(input);
+      halfMade.add(first);
+      throw new Error('the process died here');
+    }
+  };
+  expect((await createProvisioner(service, { host: crashing, serviceDid: 'did:web:dogpark.test' }).advance(c.id)).state).toBe('failed');
+  expect(await createProvisioner(service, { host, serviceDid: 'did:web:dogpark.test' }).advance(c.id)).toEqual({ state: 'active' });
+  const home = service.byId(c.id)!.homeGroupDid!;
+  expect(home).not.toBe(first);
+  expect(service.groupsOf(c.id)).toEqual([home]);
+  expect(index.getGroup(home)?.handle).toBe(`${c.slug}.dogpark.test`);
+  expect(await gateway.readGroup(first)).toBeNull();
 });

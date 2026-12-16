@@ -6,7 +6,10 @@
  *
  * Retry safety comes from the address: a community's home group is started under an address made
  * from its provision key, which the group host never gives a second group. After a crash, the
- * provisioner's `findGroup` finds that group by its address instead of starting another.
+ * provisioner's `findGroup` finds that group by its address instead of starting another. A group
+ * whose setup was cut short (the app died inside the gateway's `createGroup`) is deleted there, and
+ * the provisioner starts a new one under a new key: no one has used it, since no community ever
+ * pointed at it.
  */
 
 import type { ProvisioningHost, CommunityRecord } from '@dogpark/communities';
@@ -15,7 +18,7 @@ import { BUILTIN_ROLES, isDid, isGroupAddress, NSID, SELF } from '@dogpark/share
 import type { ServiceIndex } from '@dogpark/index';
 import type { Logger } from '../context.ts';
 import { indexGroupState } from '../domain/groups.ts';
-import type { Gateway } from './gateway.ts';
+import type { Gateway, GroupState } from './gateway.ts';
 
 export interface HomeGroupHostDeps {
   gateway: Gateway;
@@ -43,14 +46,8 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
   const { gateway, index, now, log } = deps;
 
   /** The group's state into the social index, the same rows the create-group route writes. */
-  async function indexed(groupDid: string): Promise<void> {
-    const state = await gateway.readGroup(groupDid);
-    if (!state) {
-      // The group host made it, but the service account cannot read it: its setup stopped part
-      // way (a crash inside `createGroup`). Starting another is refused (the address is taken), so
-      // say plainly what is wrong rather than going on with a group the app cannot use.
-      throw new Error(`The home group ${groupDid} exists but its setup did not finish; an operator must finish or delete it on the group host.`);
-    }
+  async function indexed(state: GroupState): Promise<void> {
+    const groupDid = state.did;
     const existing = index.getGroup(groupDid);
     await indexGroupState(
       { index },
@@ -67,12 +64,31 @@ export function createHomeGroupHost(deps: HomeGroupHostDeps): ProvisioningHost {
     );
   }
 
+  /** The group's state, if its setup finished. Null when the service account was never let in, or the last step is missing. */
+  async function finished(groupDid: string): Promise<GroupState | null> {
+    const state = await gateway.readGroup(groupDid);
+    if (!state) return null;
+    // `createGroup` writes the settings last, after every role and space.
+    for await (const { ref } of gateway.readSpace({ authority: groupDid, type: NSID.boardSpace, skey: SELF })) {
+      if (ref.collection === NSID.settings && ref.rkey === SELF) return state;
+    }
+    return null;
+  }
+
   return {
-    async findGroup(key) {
+    async findGroup({ key, createdBy }) {
       const did = await gateway.findGroupByAddress(homeGroupAddress(key));
       if (!did) return null;
-      await indexed(did);
-      return did;
+      const state = await finished(did);
+      if (state) {
+        await indexed(state);
+        return did;
+      }
+      log.warn('communities: a home group was left half made; starting another', { group: did });
+      await gateway
+        .deleteGroup({ actor: createdBy, groupDid: did })
+        .catch((e: unknown) => log.warn('communities: could not delete the half-made home group', { group: did, error: String(e) }));
+      return null;
     },
 
     async createGroup({ key, name, description, createdBy }) {
