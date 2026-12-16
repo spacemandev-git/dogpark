@@ -3,8 +3,8 @@
  * load and again in every action, since a layout's or page's load does not run for an action).
  *
  * While the community is being made it shows the provisioner's progress and runs it (`advance`).
- * Once made: details, icon, usage against its limits, custom domain and member handles, and
- * deleting it.
+ * Once made: people asking for an account from a country sign-up is not open to, details, icon,
+ * usage against its limits, custom domain and member handles, and deleting it.
  */
 
 import { error, fail, redirect } from '@sveltejs/kit';
@@ -14,8 +14,11 @@ import { IconError, processIcon } from '#lib/platform/icon.server.ts';
 import { communityLimits } from '#lib/platform/limits.server.ts';
 import { ACCENTS } from '#lib/platform/start.ts';
 import { platformHost } from '#lib/server/config.ts';
+import { sql } from '#lib/server/db/index.ts';
 import { askWhom } from '#lib/server/operator.ts';
 import { afterCommunityChange, domains, domainsEnabled, provisioner } from '#lib/server/platform/index.ts';
+import { answerRequest, approvalsOn } from '#lib/server/signup/index.ts';
+import { DecisionError, waitingRequests } from '#lib/server/signup/requests.ts';
 import { communities } from '#lib/server/site.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -80,6 +83,8 @@ export const load: PageServerLoad = async (event) => {
 	return {
 		...base,
 		mode: 'running' as const,
+		/** Null where nobody has to ask for an account. */
+		requests: approvalsOn ? await waitingRequests(sql, { communityId: community.id }) : null,
 		accents: ACCENTS,
 		limits,
 		warningRatio: communityLimits().warningRatio,
@@ -108,7 +113,23 @@ function ownDomain(communityId: string, form: FormData) {
 	return d;
 }
 
+async function answer(event: Parameters<Actions[string]>[0], approve: boolean) {
+	const { user, community } = await requireRunner(event);
+	// A suspended community takes nobody in: its admins are who it was suspended for.
+	if (community.status !== 'active') error(403, 'This community is suspended.');
+	const requestId = String((await event.request.formData()).get('request') ?? '');
+	try {
+		return { action: 'requests' as const, ok: true, message: await answerRequest({ requestId, approve, actorId: user.id, whose: { communityId: community.id } }) };
+	} catch (err) {
+		if (err instanceof DecisionError) return fail(400, { action: 'requests' as const, ok: false, message: err.message });
+		throw err;
+	}
+}
+
 export const actions: Actions = {
+	approveRequest: (event) => answer(event, true),
+	declineRequest: (event) => answer(event, false),
+
 	advance: async (event) => {
 		const { community } = await requireRunner(event);
 		if (community.status !== 'provisioning') return { action: 'advance' as const, result: { state: 'active' as const } };

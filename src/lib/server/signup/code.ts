@@ -3,8 +3,9 @@
  * for our PDS. The browser then makes the account at the PDS itself, so the password never comes
  * here; a body that carries one is refused outright rather than ignored.
  *
- * Order matters: the body, the agreement to the terms and the name are checked, and the name looked up, before the Turnstile
- * token is spent, and the token before a code is minted. Nothing here touches SvelteKit.
+ * Order matters: the body, the country, the agreement to the terms and the name are checked, and
+ * the name looked up, before the Turnstile token is spent, and the token before a code is minted.
+ * Nothing here touches SvelteKit.
  */
 
 import { addressKey } from '../address.ts';
@@ -21,6 +22,7 @@ export function validName(name: string): boolean {
 export type CodeRefusal =
 	| 'bad-request'
 	| 'password'
+	| 'needs-approval'
 	| 'terms'
 	| 'invalid-name'
 	| 'name-taken'
@@ -38,6 +40,8 @@ export interface CodeDeps {
 	/** The terms the person must have agreed to, or null where there are none. */
 	terms: string | null;
 	pdsAdmin: Pick<PdsAdmin, 'createInviteCode'>;
+	/** Whether this address has to ask for an account instead (`requests.ts`). */
+	needsApproval(address: string | null): boolean;
 	/** Tries, per address. */
 	limiter: RateLimiter;
 	/**
@@ -87,6 +91,7 @@ export async function mintSignupCode(
 	if ('refused' in parsed) return { ok: false, reason: parsed.refused };
 	const from = addressKey(remoteIp) ?? 'unknown';
 	if (!deps.limiter.take(from)) return { ok: false, reason: 'too-many' };
+	if (deps.needsApproval(remoteIp)) return { ok: false, reason: 'needs-approval' };
 	if (deps.terms !== null && parsed.terms !== deps.terms) return { ok: false, reason: 'terms' };
 	if (!validName(parsed.name)) return { ok: false, reason: 'invalid-name' };
 	const handle = `${parsed.name}${deps.handleDomain}`;

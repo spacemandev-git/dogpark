@@ -51,6 +51,7 @@
     eventCancelled: 'xCircle',
     eventRsvp: 'userPlus',
     groupDeleted: 'trash',
+    accountRequest: 'userPlus',
   };
 
   /** `preview` is the group's name, then `: <reason>` when the community's admins gave one. */
@@ -98,6 +99,8 @@
         return `${who} added you to a chat`;
       case 'groupDeleted':
         return deletedSentence(who, n.preview);
+      case 'accountRequest':
+        return `Someone asked for an account in ${group}`;
       default:
         return 'Something happened';
     }

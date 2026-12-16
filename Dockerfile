@@ -82,6 +82,8 @@ COPY --from=build /src/build build
 # modules by relative path and finds /migrations from where db/migrate.ts sits, so they keep
 # their places in the tree. Bun runs the TypeScript as is.
 COPY migrations migrations
+# Which country an address is in, for /signup: read from here as the app starts.
+COPY data data
 COPY scripts/migrate.ts scripts/migrate.ts
 COPY src/lib/server/db/client.ts src/lib/server/db/migrate.ts src/lib/server/db/
 # Self-hosting keeps uploads on disk (MEDIA_DRIVER=fs, MEDIA_FS_DIR=/data/media) in a volume

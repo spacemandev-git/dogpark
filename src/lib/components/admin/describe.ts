@@ -3,6 +3,8 @@
  * detail is shown beside it, so this only has to be right, not complete.
  */
 
+import { countryName } from '#lib/platform/countries.ts';
+
 const n = (value: unknown) => (typeof value === 'number' ? value.toLocaleString('en-US') : '?');
 const s = (value: unknown) => (typeof value === 'string' && value ? value : null);
 
@@ -25,6 +27,9 @@ export function describeAudit(action: string, detail: Record<string, unknown>): 
 		}
 		case 'invite.disable':
 			return withReason(`Disabled invite code ${s(detail.code) ?? '?'}`);
+		case 'signup.approve':
+		case 'signup.decline':
+			return `${action === 'signup.approve' ? 'Approved' : 'Declined'} a request for an account from ${countryName(s(detail.country))}${s(detail.community) ? `, for community ${s(detail.community)}` : ''}`;
 		case 'community.suspend':
 			return withReason(`Suspended community ${s(detail.slug) ?? '?'}`);
 		case 'community.restore':

@@ -17,6 +17,8 @@
 #                      code with it for each person who passes Turnstile (infra/pds/README.md)
 #   TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY   the Cloudflare Turnstile widget on that form; the
 #                      deploy stops without both, because nobody could sign up
+#   RESEND_API_KEY     tells people their request for an account was approved; the deploy takes it
+#                      from the PDS's PDS_EMAIL_SMTP_URL. Unset: no mail, and they check their link
 #   SITE_ADMIN_DIDS    the operators' DIDs (site admins), once their new accounts exist
 #   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY   Web Push keys; leaving both unset turns push off
 #   BUCKET_NAME, AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
@@ -77,6 +79,10 @@ kill_timeout = 30
   # SIGNUP_INVITE_ONLY to "1" and deploy: /signup then takes only codes from /admin/invites.
   SIGNUPS_PER_DAY = "100"
   SIGNUP_INVITE_ONLY = "0"
+  # Open to the US and its territories. From anywhere else a person asks, and the admins of the
+  # community they came from decide. Empty: open to every country.
+  SIGNUP_COUNTRIES = "US,PR,GU,VI,AS,MP"
+  MAIL_FROM = "Dog Park <noreply@dogpark.space>"
   PLC_URL = "https://plc.directory"
   ADMIN_EMAILS = "hello@dogpark.space"
   # Empty: our PDS and https://bsky.social (src/env.ts).

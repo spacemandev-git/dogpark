@@ -2,9 +2,10 @@
 
 import { requireSiteAdmin } from '#lib/server/guards.ts';
 import { invitesConfigured } from '#lib/server/pds.ts';
+import { approvalsOn } from '#lib/server/signup/index.ts';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = (event) => {
 	requireSiteAdmin(event);
-	return { invitesConfigured };
+	return { invitesConfigured, approvalsOn };
 };

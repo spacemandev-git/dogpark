@@ -69,7 +69,8 @@ Copy the generated values named in `.env.example` from `/tmp/dp.env` into `.env`
 - `POSTGRES_PASSWORD`: any long random string
 - `PDS_EMAIL_SMTP_URL` and `PDS_EMAIL_FROM_ADDRESS`: both or neither; the PDS refuses only one
 - Optional: `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`, a Cloudflare widget for your domain.
-  Without them, people sign up with an invite code.
+  Without them, people sign up with an invite code. With them, `SIGNUP_COUNTRIES` (two-letter codes)
+  keeps open sign-up to those countries; people elsewhere ask, and the community's admins decide.
 
 Keep `.env` in a password manager. `PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX` signs every
 account's identity, and nothing can replace it.

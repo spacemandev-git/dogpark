@@ -34,6 +34,7 @@ function deps(siteverify: Record<string, unknown>, extra: Partial<CodeDeps> = {}
 		platformHost: 'dogpark.space',
 		terms: null,
 		pdsAdmin: { createInviteCode: async (n) => (minted.push(n), 'pds-code-1') },
+		needsApproval: () => false,
 		limiter: createRateLimiter({ max: 100, windowMs: 60_000 }),
 		daily: { perAddress: createRateLimiter({ max: 100, windowMs: 60_000 }), total: createRateLimiter({ max: 100, windowMs: 60_000 }) },
 		fetch: fake,
@@ -67,6 +68,14 @@ describe('a sign-up code', () => {
 		const { d, minted } = deps(answer);
 		expect(await mintSignupCode(d, body({ name: 'rex', token: 'tok' }), null)).toEqual({ ok: false, reason });
 		expect(minted).toEqual([]);
+	});
+
+	test('is refused from a country sign-up is not open to, before the token is spent', async () => {
+		const { d, minted } = deps(GOOD, { needsApproval: (address) => address !== '1.2.3.4' });
+		expect(await mintSignupCode(d, body({ name: 'rex', token: 'tok' }), '5.6.7.8')).toEqual({ ok: false, reason: 'needs-approval' });
+		expect(await mintSignupCode(d, body({ name: 'rex', token: 'tok' }), null)).toEqual({ ok: false, reason: 'needs-approval' });
+		expect(minted).toEqual([]);
+		expect((await mintSignupCode(d, body({ name: 'rex', token: 'tok' }), '1.2.3.4')).ok).toBe(true);
 	});
 
 	test('needs the terms now in force, before the token is spent', async () => {

@@ -162,6 +162,7 @@ export function notifyRuleFor(n: { kind: string; groupDid: string; subjectUri: s
     case 'eventCreated':
       return { scope: 'group', target: n.groupDid, key: 'events' };
     case 'joinRequest':
+    case 'accountRequest':
       return { scope: 'group', target: n.groupDid, key: 'requests' };
     case 'eventUpdated':
     case 'eventCancelled':

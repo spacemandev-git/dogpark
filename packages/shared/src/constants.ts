@@ -111,6 +111,12 @@ export const NOTIFICATION_KINDS = [
    * the group (`groupDid` empty), which no longer exists.
    */
   'groupDeleted',
+  /**
+   * Someone asked for an account from a country sign-up is not open to, and the community's admins
+   * decide: `groupDid` is its home group, `subjectUri` its slug, and there is no actor, since they
+   * have no account. `preview` says which country they asked from, and nothing else about them.
+   */
+  'accountRequest',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 

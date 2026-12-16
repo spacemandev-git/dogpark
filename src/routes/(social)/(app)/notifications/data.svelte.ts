@@ -2,6 +2,7 @@
 import type { NotificationView } from '@dogpark/client';
 import { NSID, parseRecordUri, spaceUri } from '@dogpark/shared';
 import type { NotificationRow, UserRow } from '@dogpark/index';
+import { currentCommunity } from '#lib/social/community.svelte.ts';
 import { act } from '#lib/social/data/act.ts';
 import { userRow } from '#lib/social/data/adapt.ts';
 import { social, live } from '#lib/social/data/client.ts';
@@ -26,6 +27,11 @@ export function hrefOf(n: Pick<NotificationRow, 'kind' | 'groupDid' | 'subjectUr
       return chatPath(n.subjectUri);
     case 'joinRequest':
       return groupPath(handle, 'admin/requests');
+    case 'accountRequest': {
+      // Answered on the platform's site, by whoever runs that community.
+      const origin = currentCommunity()?.platformOrigin;
+      return origin ? `${origin}/manage/${encodeURIComponent(n.subjectUri)}#requests` : '/notifications';
+    }
     case 'joinApproved':
     case 'invite':
     case 'roleChanged':

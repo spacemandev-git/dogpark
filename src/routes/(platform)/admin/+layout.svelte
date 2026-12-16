@@ -10,6 +10,7 @@
 		{ href: '/admin/accounts', label: 'Accounts' },
 		{ href: '/admin/communities', label: 'Communities' },
 		{ href: '/admin/audit', label: 'Audit log' },
+		...(data.approvalsOn ? [{ href: '/admin/requests', label: 'Requests' }] : []),
 		...(data.invitesConfigured ? [{ href: '/admin/invites', label: 'Invite codes' }] : [])
 	]);
 

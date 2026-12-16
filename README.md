@@ -68,4 +68,5 @@ The owner deploys, by hand, with `bun scripts/deploy.ts`. It is a dry run unless
 
 [MIT](LICENSE), copyright Onion DAO. The license covers the code, not the Dog Park and Onion DAO
 names and logos. If you run your own server, use your own name, terms and support address:
-`SELF_HOSTED=1` takes Onion DAO's off its pages.
+`SELF_HOSTED=1` takes Onion DAO's off its pages. The list of countries in `data/` is DB-IP's, under
+[its own license](data/README.md).

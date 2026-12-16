@@ -63,7 +63,13 @@
 		</li>
 		<li>
 			<strong>Connections:</strong> your IP address, used to stop abuse and to check that a person is signing up. It can
-			appear in server logs for a short time.
+			appear in server logs for a short time. On the sign-up page we also use it to look up which country you are in, in a
+			list on our own server (<a href="https://db-ip.com">IP Geolocation by DB-IP</a>).
+		</li>
+		<li>
+			<strong>A request for an account:</strong> because of spam, people signing up from outside the United States ask first.
+			We keep the name you give, your country and what you write until 30 days after the answer, or after you ask if nobody
+			answers. We delete your email address as soon as someone answers.
 		</li>
 	</ul>
 
@@ -84,7 +90,8 @@
 		</li>
 		<li>
 			<strong>Admins of a community or group:</strong> its members, and the RSVPs, tickets and check-ins of its events. They
-			do not see your email address, your location or your chats.
+			do not see your email address, your location or your chats. If you ask for an account from outside the United States,
+			the admins of the community you came from see your name, your country and what you wrote.
 		</li>
 		<li>
 			<strong>The people at {op.name} who run the servers:</strong> they can reach what is not end-to-end encrypted,
@@ -110,7 +117,7 @@
 		<li><strong>Fly.io</strong> runs our servers and databases, in the United States.</li>
 		<li><strong>Tigris</strong> stores photos, videos and files.</li>
 		<li><strong>Cloudflare</strong> checks on the sign-up page that you are a person (Turnstile).</li>
-		<li><strong>Resend</strong> delivers account emails, such as the code that confirms your address.</li>
+		<li><strong>Resend</strong> delivers our emails, such as the code that confirms your address.</li>
 		<li>
 			<strong>Your browser’s maker</strong> (Apple, Google, Mozilla or Microsoft) delivers notifications, if you turn them
 			on.

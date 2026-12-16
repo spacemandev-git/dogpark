@@ -6,7 +6,7 @@
  * - domains: verified custom domains are checked again (the service spaces each one 6 hours apart);
  * - certificates: those still pending are asked about, those no longer needed are given up, and
  *   where domains must point is read again;
- * - housekeeping: expired site sessions and hand-off codes are deleted.
+ * - housekeeping: expired site sessions, hand-off codes and old requests for an account are deleted.
  * - stats: today's usage counts for the owner's dashboard (`stats.ts`), hourly.
  * - member handles: those of people who left their community are given up (after 20 minutes out).
  *
@@ -17,6 +17,7 @@
 import { building } from '$app/env';
 import { deleteExpired } from '../core/sessions.ts';
 import { sql } from '../db/index.ts';
+import { deleteOldRequests } from '../signup/requests.ts';
 import { certificatesConfig } from '../config.ts';
 import { communitiesReady } from '../site.ts';
 import { domains, domainTarget, provisioner } from './index.ts';
@@ -71,7 +72,7 @@ async function refreshCertificates(): Promise<void> {
 function jobs(): Job[] {
 	const list: Job[] = [
 		{ name: 'provisioning', everyMs: MINUTE, firstAfterMs: 15_000, run: sweepProvisioning },
-		{ name: 'housekeeping', everyMs: 60 * MINUTE, firstAfterMs: 2 * MINUTE, run: () => deleteExpired(sql) },
+		{ name: 'housekeeping', everyMs: 60 * MINUTE, firstAfterMs: 2 * MINUTE, run: () => Promise.all([deleteExpired(sql), deleteOldRequests(sql)]).then(() => {}) },
 		{ name: 'stats', everyMs: 60 * MINUTE, firstAfterMs: MINUTE, run: async () => recordStats(sql, (await communitiesReady()).all()) },
 		// A member handle is a member's: someone who left loses theirs after a grace period (`releaseFormerMembersHandles`).
 		{ name: 'member-handles', everyMs: 10 * MINUTE, firstAfterMs: 5 * MINUTE, run: async () => void (await communitiesReady()).releaseFormerMembersHandles() }

@@ -104,6 +104,37 @@ our form, on the platform host only. A community's "Create account" goes to the 
 4. "Sign in with your new password" is the ordinary sign-in with the new handle; the OAuth client
    sends it as `login_hint`. `prompt=create` is not used anywhere.
 
+### From another country
+
+`SIGNUP_COUNTRIES` names the countries the form is open to; dogpark.space has the US and its
+territories. The server looks the address up in `data/ip-countries.bin.gz` (DB-IP's free list, packed
+by `scripts/ip-countries.ts`; `signup/country.ts` reads it), so it is sent to nobody. From any other
+country, or when the list does not know, `/signup` shows a form to ask with instead, and
+`/signup/code` refuses (`needs-approval`): no account exists until somebody says yes.
+
+1. The person gives a name, an email and a note on who they are, past Turnstile. At most 10 requests
+   a day from one address and 50 for one community. They get a link of their own,
+   `<their community>/signup?request=<token>`, which shows the answer.
+2. **The admins of the community they came from** get a notification in its app and answer at
+   `/manage/<slug>`. They see the name, the country and the note, and never the email. Someone who came
+   to the platform itself is for the site admins, at `/admin/requests`, which also has every
+   community's; support@oniondao.dev is told at most once an hour. A suspended community's admins
+   cannot answer.
+3. A yes mints the single-use code there and then, takes one of the day's `SIGNUPS_PER_DAY`, and mails
+   the person their link (`RESEND_API_KEY`). The link then shows the ordinary form with the code in
+   place of Turnstile. The code is listed at `/admin/invites`, with who said yes and the account it
+   became, and the answer is in the audit log.
+4. The email is deleted with the answer, the rest 30 days later (`signup_requests`).
+
+What it does not do: a VPN with an exit in the US passes; someone from the US on a foreign network has
+to ask; and it is about accounts made here, so a person with an account on another server (Bluesky's)
+signs in from anywhere, and the community's own join policy decides about them.
+
+Bring the list up to date a few times a year: `bun scripts/ip-countries.ts`, then commit the file. The
+deploy script says when it is six months old. DB-IP's license asks for the link on `/signup`.
+
+### Without Turnstile
+
 With no Turnstile keys (a self-hosted install), or with `SIGNUP_INVITE_ONLY=1`, the form asks for an
 invite code instead, made by a site admin at `/admin/invites`. That switch is for when spam gets
 through: set it in `fly.toml` and deploy the web step. Turnstile keys without `PDS_ADMIN_PASSWORD` close sign-up and log
@@ -389,6 +420,8 @@ scope.
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare's | `/signup`'s bot check. Empty: an invite code is asked for. Test keys refused in production. |
 | `SIGNUP_INVITE_ONLY` | `0` | `1`: `/signup` takes only codes from `/admin/invites`. |
 | `SIGNUPS_PER_DAY` | `100` | New accounts a day, everyone together. |
+| `SIGNUP_COUNTRIES` | `US,PR,GU,VI,AS,MP` | Open sign-up is for these. Elsewhere a person asks and admins decide. Empty: every country. |
+| `RESEND_API_KEY`, `MAIL_FROM` | Resend's, `Dog Park <noreply@dogpark.space>` | Mail about approved requests. No key: none is sent. |
 | `ADMIN_EMAILS`, `SITE_ADMIN_DIDS` | | Who becomes a site admin on sign-in (email only if a trusted issuer confirmed it). |
 | `TRUSTED_EMAIL_ISSUERS` | empty | Empty means `PDS_URL` + `https://bsky.social`. Compared with the token's `iss`, as origins. |
 | `PLC_URL` | `https://plc.directory` | Resolves `did:plc`. |

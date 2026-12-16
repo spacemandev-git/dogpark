@@ -53,6 +53,7 @@ blanks; `--add` adds new names to an existing file). Keep a copy in a password m
 | `SITE_DID_PRIVATE_JWK` | web | The key in `did:web:dogpark.space` that vouches for members on the group host; admissions fail until the host refetches the document. |
 | `PDS_ADMIN_PASSWORD` | PDS **and** web | The web app mints a one-use invite code with it for every sign-up: change both together or nobody can sign up. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | web | **Required.** The web step stops without both: nobody could sign up. Cloudflare's test keys are refused in production by the app itself. |
+| `RESEND_API_KEY` | web | Optional. Mail to people whose request for an account was approved. Left out, the deploy uses the key inside `PDS_EMAIL_SMTP_URL`. |
 | `SERVICE_ACCOUNT_PASSWORD` | web; the accounts step | Run `--execute accounts` (it sets the account's password to match), then `--execute web`. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web | Every push subscription must be made again. |
 | `SITE_ADMIN_DIDS` | web | Not secret. The operators' DIDs, once their accounts exist on the new PDS. |

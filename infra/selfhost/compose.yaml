@@ -92,6 +92,7 @@ services:
       # Empty Turnstile keys: the sign-up form asks for an invite code (site admins make them).
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      SIGNUP_COUNTRIES: ${SIGNUP_COUNTRIES:-}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       SITE_ADMIN_DIDS: ${SITE_ADMIN_DIDS:-}
       SOCIAL_ENABLED: "1"

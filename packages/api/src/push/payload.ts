@@ -94,6 +94,9 @@ export async function notificationMessage(index: ServiceIndex, row: Notification
     case 'groupDeleted':
       // The group is gone, so its name and the community's reason come in the preview.
       return { ...base, title: 'A group you were in was deleted', body: preview, url: '/notifications' };
+    case 'accountRequest':
+      // Answered on the platform's site, which a push cannot open: the notification there links to it.
+      return { ...base, title: `Someone asked for an account in ${groupName}`, body: preview, url: '/notifications' };
     case 'chatAdded':
       // The chat's title is encrypted, so the push cannot name it.
       return { ...base, title: `${actor} added you to a chat`, body: '', url: row.subjectUri && !parseSpaceUri(row.subjectUri) ? chatPath(row.subjectUri) : '/chats' };

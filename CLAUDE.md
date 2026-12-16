@@ -26,7 +26,7 @@ is for setting it up and running it.
 | Record names | `space.dogpark.*`, permanent, and neutral: every deployment of this software writes them. |
 | Chats | End-to-end encrypted. The server stores ciphertext and wrapped keys only. Group channels are not encrypted, so they can be moderated. |
 | Design | Flat, modern, pastel. No drop shadows, no gradients. The logo is the dog in `scripts/brand/dog.png`. |
-| New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. Dog Park has had spam accounts before. |
+| New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. **From outside the US** (`SIGNUP_COUNTRIES`) there is no form: the person asks, and an admin of the community they came from has to say yes before an account exists (decided 2026-12-15). Dog Park has had spam accounts before. |
 | Hosting | Fly.io. Deploys are run by the owner, or by an agent only when the owner asked for exactly that. |
 
 ## Names and hosts
@@ -126,6 +126,7 @@ packages/
   client/                 Client logic with no UI
   api/                    The HTTP API (Hono), the atproto gateway, media, push, the reconciler
   communities/            Communities, hosts, domains, usage and limits
+data/                   Which country an address is in, for /signup (scripts/ip-countries.ts makes it)
 infra/                  pds/, groups/, postgres/: the other Fly apps. Dockerfile and fly.toml at the root are this app's
 lexicons/space/dogpark/ The record types
 scripts/                migrate, dev-db, deploy, secrets, lexicons, browser checks; atproto-dev/ is a local network
@@ -178,8 +179,8 @@ money, and a site admin can change any limit for one community. Code asks `Commu
 ## Rules for code here
 
 - SQL is Postgres.js tagged templates. Never concatenate a value into SQL.
-- A new migration is a new numbered file in its area. Until Dog Park's new database first exists in
-  production, the files may still be edited; after that, never.
+- A new migration is a new numbered file in its area. The production database exists, so a file that
+  is on `main` is never edited.
 - Validate at the boundary: anything from a client, a PDS, the group host, Turnstile or a `Host` header.
 - Never log tokens, cookies, emails, keys, passphrases, message text or anyone's location.
 - Never commit a secret. `.env` and `infra/.secrets.env` are git-ignored.

@@ -6,13 +6,23 @@
  *   spam gets through); the person brings an invite code from a site admin (`/admin/invites`);
  * - `closed`: Turnstile keys without the admin password to mint codes with, which is a mistake in
  *   the settings. Sign-up is never open with no check at all.
+ *
+ * With `SIGNUP_COUNTRIES`, `turnstile` is only for addresses in those countries. Anyone else asks
+ * for an account (`requests.ts`), and whoever runs the community they came from decides.
  */
 
-import { PDS_ADMIN_PASSWORD, PDS_HANDLE_DOMAIN, PDS_URL, SIGNUP_INVITE_ONLY, SIGNUPS_PER_DAY, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY } from '$app/env/private';
-import { platformHost } from '../config.ts';
+import { building } from '$app/env';
+import { PDS_ADMIN_PASSWORD, PDS_HANDLE_DOMAIN, PDS_URL, SIGNUP_COUNTRIES, SIGNUP_INVITE_ONLY, SIGNUPS_PER_DAY, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY } from '$app/env/private';
+import { countryName } from '#lib/platform/countries.ts';
+import { originOfHost, platformHost, publicUrl, socialEnabled } from '../config.ts';
+import { sql } from '../db/index.ts';
+import { mailConfigured, sendMail } from '../mail.ts';
 import { operator } from '../operator.ts';
 import { pdsAdmin } from '../pds.ts';
+import { communities } from '../site.ts';
 import { createRateLimiter, mintSignupCode } from './code.ts';
+import { loadCountries, type Countries } from './country.ts';
+import { ask, decide, type AskInput, type Decision } from './requests.ts';
 
 export type SignupMode = 'turnstile' | 'invite' | 'closed';
 
@@ -33,6 +43,28 @@ export const handleDomain = PDS_HANDLE_DOMAIN;
 /** Where the browser makes the account: our PDS answers CORS for createAccount. */
 export const pdsUrl = PDS_URL;
 
+/** Whether some people have to ask for an account. */
+export const approvalsOn = signupMode === 'turnstile' && SIGNUP_COUNTRIES.length > 0;
+
+/** Without its list the server cannot tell where anyone is, so everyone asks: sign-up never opens by failing. */
+let countries: Countries | null = null;
+if (approvalsOn && !building) {
+	try {
+		countries = loadCountries();
+	} catch (error) {
+		console.error('[signup] the list of countries could not be read, so every new account needs approval', error instanceof Error ? error.message : '');
+	}
+}
+
+/** Two letters, or null when the list does not say. */
+export const countryOf = (address: string | null): string | null => countries?.of(address) ?? null;
+
+export function needsApproval(address: string | null): boolean {
+	if (!approvalsOn) return false;
+	const country = countryOf(address);
+	return !country || !SIGNUP_COUNTRIES.includes(country);
+}
+
 // Ten tries in ten minutes per address: a person who mistypes gets several, a script does not.
 const limiter = createRateLimiter({ max: 10, windowMs: 10 * 60_000 });
 const DAY = 24 * 60 * 60_000;
@@ -44,10 +76,88 @@ const daily = {
 
 export async function mintCode(bodyText: string, remoteIp: string | null) {
 	const result = await mintSignupCode(
-		{ pdsUrl: PDS_URL, handleDomain: PDS_HANDLE_DOMAIN, turnstileSecret: TURNSTILE_SECRET_KEY, platformHost, terms: operator?.terms ?? null, pdsAdmin, limiter, daily },
+		{ pdsUrl: PDS_URL, handleDomain: PDS_HANDLE_DOMAIN, turnstileSecret: TURNSTILE_SECRET_KEY, platformHost, terms: operator?.terms ?? null, pdsAdmin, needsApproval, limiter, daily },
 		bodyText,
 		remoteIp
 	);
 	if (!result.ok && result.reason === 'full-today') console.warn('[signup] a daily limit on new accounts was reached (SIGNUPS_PER_DAY, or 20 from one address)');
 	return result;
+}
+
+const askDaily = {
+	// Phone networks in many countries put a whole neighborhood behind one address.
+	perAddress: createRateLimiter({ max: 10, windowMs: DAY }),
+	perCommunity: createRateLimiter({ max: 50, windowMs: DAY })
+};
+/** The operator hears about requests only site admins can answer at most once an hour. */
+const operatorMail = createRateLimiter({ max: 1, windowMs: 60 * 60_000 });
+
+/** Takes a request for an account and tells whoever decides. `community` is the one that sent the person, if any. */
+export async function askForAccount(input: AskInput, remoteIp: string | null, community: { id: string; name: string } | null) {
+	const country = countryOf(remoteIp);
+	const result = await ask(
+		{ db: sql, turnstileSecret: TURNSTILE_SECRET_KEY, platformHost, terms: operator?.terms ?? null, mail: mailConfigured, limiter, daily: askDaily },
+		input,
+		{ address: remoteIp, country, communityId: community?.id ?? null }
+	);
+	if (result.ok) {
+		// The request is kept either way: the list it is on is what counts, not the message about it.
+		await (community ? tellAdmins(community.id, `From ${countryName(country)}`) : tellOperator()).catch((error: unknown) =>
+			console.error('[signup] nobody could be told of a request for an account', error instanceof Error ? error.message : '')
+		);
+	}
+	return result;
+}
+
+/**
+ * A notification, in the community's app, for everyone who can answer. It carries nothing the person
+ * wrote: notifications stay longer than requests do.
+ */
+async function tellAdmins(communityId: string, preview: string): Promise<void> {
+	const community = communities().all().find((c) => c.id === communityId);
+	const groupDid = community?.homeGroupDid;
+	if (!socialEnabled || !community || !groupDid) return;
+	const [{ socialRuntime }, { holdersOf }] = await Promise.all([import('../social/runtime.ts'), import('@dogpark/api')]);
+	const { index } = await socialRuntime();
+	const at = Date.now();
+	await index.notify(
+		(await holdersOf(index, groupDid, 'manageGroup')).map((recipientDid) => ({
+			recipientDid,
+			kind: 'accountRequest',
+			actorDid: '',
+			groupDid,
+			subjectUri: community.slug,
+			preview,
+			createdAt: at
+		}))
+	);
+}
+
+async function tellOperator(): Promise<void> {
+	if (!operator || !mailConfigured || !operatorMail.take('all')) return;
+	await sendMail({
+		to: operator.support,
+		subject: 'Someone is asking for a Dog Park account',
+		text: `Someone outside the countries sign-up is open to has asked for an account on Dog Park itself, not for a community.\n\nAnswer them, and anyone else waiting: ${publicUrl}/admin/requests\n\nYou get this at most once an hour.\n`
+	});
+}
+
+/** A person's own link: on their community's host, so that they end up signed in there. */
+export function requestLink(token: string, communityId: string | null): string {
+	const community = communityId ? communities().all().find((c) => c.id === communityId) : undefined;
+	return `${community ? originOfHost(community.primaryHost) : publicUrl}/signup?request=${token}`;
+}
+
+/** Answers a request. The message says what happened, for whoever pressed the button. Throws `DecisionError`. */
+export async function answerRequest(input: Decision): Promise<string> {
+	const { name, email, token, communityId } = await decide({ db: sql, pdsAdmin, perDay: daily.total }, input);
+	if (!input.approve) return `Declined ${name}. Their link now says so.`;
+	if (!email) return `${name} can now make an account. They will see that on the page they asked from.`;
+	const place = (communityId && communities().all().find((c) => c.id === communityId)?.name) || 'Dog Park';
+	const sent = await sendMail({
+		to: email,
+		subject: `You can now make your ${place} account`,
+		text: `The people who run ${place} said yes to your request.\n\nMake your account here:\n${requestLink(token, communityId)}\n\nThe link works for 30 days and makes one account. If you did not ask for one, ignore this message.\n`
+	});
+	return sent ? `${name} can now make an account. We emailed them.` : `${name} can now make an account, but the email did not go out. They will see it on the page they asked from.`;
 }

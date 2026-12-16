@@ -67,3 +67,4 @@ export { createReconciler, syncRoutes } from './sync/index.ts';
 export { createSecrets } from './secrets.ts';
 export { createLogger, type LoggerOptions } from './logger.ts';
 export { ApiError } from './errors.ts';
+export { holdersOf } from './domain/access.ts';

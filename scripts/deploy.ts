@@ -50,6 +50,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { Resolver } from 'node:dns/promises';
 import { connect } from 'node:net';
 import { join, relative, resolve } from 'node:path';
+import { loadCountries } from '../src/lib/server/signup/country.ts';
 import { ensureAccount, type SiteAccount } from './lib/pds-accounts.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -145,6 +146,7 @@ const SECRETS: Record<Step, { required: string[]; optional: string[] }> = {
 			'SITE_DID_PRIVATE_JWK',
 			'SITE_ADMIN_DIDS',
 			'FLY_CERTS_TOKEN',
+			'RESEND_API_KEY',
 			...VAPID_SECRETS,
 			...BUCKET_SECRETS
 		]
@@ -664,6 +666,9 @@ async function dnsReport(fleet: Fleet, values: Map<string, string>) {
 		else if (expected && got.every((ip) => expected.has(ip))) ok(`${label}: ${app}`);
 		else note(`${label}: ${got.join(', ')} (${holders === '?' ? 'not a known app' : holders}; should be ${app})`);
 	}
+	// Networks change hands: an old list sends a few people here to ask for an account, and lets a few past.
+	const { month } = loadCountries(join(ROOT, 'data/ip-countries.bin.gz'));
+	if (Date.now() - Date.parse(`${month}-01`) > 180 * 86_400_000) warn(`the list of countries /signup reads is from ${month}: bun scripts/ip-countries.ts, then commit it`);
 	const db = await lookup(`db.${DOMAIN}`);
 	if (db.length) note(`db.${DOMAIN}: ${db.join(', ')} (the old SpacetimeDB; delete these records at the changeover)`);
 	for (const base of [DOMAIN, HANDLES, `groups.${DOMAIN}`]) {
@@ -1106,6 +1111,10 @@ async function stepCleanup(plan: Plan, { fleet }: Context) {
 
 const { execute, steps } = parseArgs(process.argv.slice(2));
 const values = readSecrets();
+// The web app writes to people whose request for an account was approved with the key the PDS already
+// sends its mail with, unless the file gives it one of its own.
+const smtp = values.get('PDS_EMAIL_SMTP_URL') ?? '';
+if (!values.get('RESEND_API_KEY') && URL.canParse(smtp) && new URL(smtp).hostname === 'smtp.resend.com') values.set('RESEND_API_KEY', decodeURIComponent(new URL(smtp).password));
 const fleet = await preflight(steps, values);
 
 if (execute) {

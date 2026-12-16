@@ -118,6 +118,24 @@ export const variables = defineEnvVars({
 		description: 'How many new accounts /signup allows in a day, everyone together (default 100, the emails a day Resend sends for free).',
 		schema: v.pipe(optional('100'), v.transform((value) => Number(value || '100')), v.integer('SIGNUPS_PER_DAY must be a whole number'), v.minValue(1, 'SIGNUPS_PER_DAY must be at least 1; to close sign-up, set SIGNUP_INVITE_ONLY=1'))
 	},
+	SIGNUP_COUNTRIES: {
+		description:
+			'The countries /signup is open to, as two-letter codes (US,PR). From anywhere else, or where we cannot tell, a person asks for an account, ' +
+			'and the admins of the community they came from say yes or no (site admins, when they came to the platform itself). Empty: open to every country.',
+		schema: v.pipe(
+			commaList(''),
+			v.transform((codes) => codes.map((code) => code.toUpperCase())),
+			v.check((codes) => codes.every((code) => /^[A-Z]{2}$/.test(code)), 'SIGNUP_COUNTRIES must be two-letter country codes, separated by commas')
+		)
+	},
+	RESEND_API_KEY: {
+		description: 'A Resend API key (resend.com), to write to people whose request for an account was approved. Secret. Empty: no mail is sent, and they look at their own link.',
+		schema: optional()
+	},
+	MAIL_FROM: {
+		description: 'Who that mail is from: an address on a domain verified at Resend.',
+		schema: optional('Dog Park <noreply@dogpark.space>')
+	},
 	ADMIN_EMAILS: {
 		description:
 			'Comma-separated emails that become a site admin when they sign in with an email confirmed by a trusted issuer.',

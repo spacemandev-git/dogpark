@@ -1,14 +1,16 @@
 <!--
   /manage/<slug>: running a community. While it is being made, its progress (Progress.svelte).
-  Once made: details, icon, usage, custom domain, and deleting it, each a plain form, with a list
+  Once made: people asking for an account, details, icon, usage, custom domain, and deleting it, each a plain form, with a list
   of sections to jump between.
 -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import ActionMessage from '#lib/components/admin/ActionMessage.svelte';
 	import CommunityMark from '#lib/platform/CommunityMark.svelte';
 	import Domains from '#lib/platform/manage/Domains.svelte';
 	import Progress from '#lib/platform/manage/Progress.svelte';
 	import Usage from '#lib/platform/manage/Usage.svelte';
+	import RequestList from '#lib/platform/RequestList.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -63,6 +65,7 @@
 
 		<div class="layout">
 			<nav class="toc" aria-label="Sections">
+				{#if data.requests}<a href="#requests">Requests{data.requests.length ? ` (${data.requests.length})` : ''}</a>{/if}
 				<a href="#details">Details</a>
 				<a href="#icon">Icon</a>
 				<a href="#usage">Usage</a>
@@ -71,6 +74,22 @@
 			</nav>
 
 			<div class="sections">
+				{#if data.requests}
+					<section id="requests" class="panel" aria-labelledby="requests-h">
+						<h2 id="requests-h">Requests for an account</h2>
+						<p class="muted">
+							Because of spam, people connecting from another country have to ask for an account, and you decide. Say yes to people you
+							know or can place: their account works in every community on Dog Park. They join {c.name} the way anyone does.
+						</p>
+						<ActionMessage form={form?.action === 'requests' ? form : null} action="requests" />
+						{#if data.requests.length}
+							<RequestList requests={data.requests} />
+						{:else}
+							<p>Nobody is waiting.</p>
+						{/if}
+					</section>
+				{/if}
+
 				<section id="details" class="panel" aria-labelledby="details-h">
 					<h2 id="details-h">Details</h2>
 					<form method="POST" action="?/details" class="stack" style="--gap: 18px" use:enhance={() => async ({ update }) => update({ reset: false })}>
@@ -361,8 +380,13 @@
 		align-items: flex-start;
 	}
 
+	.icon-row > .stack {
+		flex: 1 1 14rem;
+		min-width: 0;
+	}
+
 	.file {
-		max-width: 100%;
+		width: 100%;
 		min-height: 44px;
 		font: inherit;
 	}

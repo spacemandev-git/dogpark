@@ -20,6 +20,7 @@ import { acceptPath, needsTerms } from './terms.ts';
 export interface HandoffTarget {
 	host: string;
 	binding: string;
+	id: string;
 	name: string;
 }
 
@@ -31,17 +32,18 @@ export function handoffTarget(host: unknown, binding: unknown): HandoffTarget | 
 	// Only a host the community answers on exactly: the code is bound to it, and the browser's
 	// binding cookie lives there.
 	if (!site.community.hosts.includes(exact)) return null;
-	return { host: exact, binding: binding as string, name: site.community.name };
+	return { host: exact, binding: binding as string, id: site.community.id, name: site.community.name };
 }
 
 /**
  * From a community host to the same page on the platform (`/login`, `/signup`): the browser gets
  * a binding token in this host's cookie, and the platform gets this host and the token's hash.
+ * `extra` is whatever else that page reads from its address.
  */
-export function sendToPlatform(cookies: Cookies, host: string, path: '/login' | '/signup', returnTo: string): never {
+export function sendToPlatform(cookies: Cookies, host: string, path: '/login' | '/signup', returnTo: string, extra: Record<string, string> = {}): never {
 	const token = bindingToken(readCookie(cookies, 'handoff'));
 	setCookie(cookies, 'handoff', token);
-	redirect(303, `${publicUrl}${path}?${new URLSearchParams({ host, bind: hashBinding(token), returnTo })}`, { external: true });
+	redirect(303, `${publicUrl}${path}?${new URLSearchParams({ host, bind: hashBinding(token), returnTo, ...extra })}`, { external: true });
 }
 
 /**
