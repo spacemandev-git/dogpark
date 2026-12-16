@@ -1,7 +1,7 @@
 /**
  * The parts of sign-in that decide who someone is: the browser binding (login CSRF), and where the
  * issuer and email in a `SignInIdentity` come from. The PDS and the OAuth client are stand-ins;
- * scripts/atproto-dev/e2e.ts runs the same code against a real PDS.
+ * scripts/atproto-dev/check.ts runs the same code against a real PDS.
  */
 
 import { describe, expect, test } from 'bun:test';

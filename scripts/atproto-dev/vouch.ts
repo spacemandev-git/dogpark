@@ -5,7 +5,7 @@
  * It plays the site itself (site-did.mjs signs with the key the network made for the site), so it
  * needs no dev server and nothing of the app.
  *
- *   ./scripts/atproto-dev/start.sh
+ *   DOGPARK_SITE_SERVES_DID=0 ./scripts/atproto-dev/start.sh      (the app is not there to serve it)
  *   bun scripts/atproto-dev/vouch.ts
  *
  * Two new accounts on the local PDS: one the site vouches for, one it does not. Calls to the host

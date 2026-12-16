@@ -1,7 +1,7 @@
 /**
  * The reconciler against the in-memory gateway and index: what it indexes, what it leaves alone,
  * and that a pass which reads slowly never puts older state over what a route wrote meanwhile.
- * (`scripts/atproto-dev/e2e.ts` checks it against real servers.)
+ * (`scripts/atproto-dev/check.ts` checks it against real servers.)
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -308,7 +308,7 @@ describe('a route writing while a pass reads', () => {
   });
 
   test('someone who joined and was removed while the pass read is not put back', async () => {
-    // Found by scripts/atproto-dev/social-e2e.ts: the host's notice of a join starts a pass before
+    // Found against real servers: the host's notice of a join starts a pass before
     // the join route writes the index, and the admin removes the member before the pass writes.
     // The index is then as the pass noted it (no row), so the row it read could be put back.
     const { h, owner, groupDid } = await setup();

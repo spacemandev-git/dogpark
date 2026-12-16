@@ -472,62 +472,32 @@ DATABASE_URL=… DEV_AUTH=1 ./app-dev.sh          # the app on :5173 with .data/
   - the Vite allowed host.
 - Codes the PDS would email can be read at `http://127.0.0.1:2584/mail?to=<email>`.
 
-### The end-to-end test
+### The live check
 
-With the network and the app running as above, against a dev database:
-
-```sh
-DATABASE_URL=postgres://…/dogpark_dev bun scripts/atproto-dev/e2e.ts
-```
-
-It drives the system Chrome with puppeteer-core and uses only made-up `*.test` accounts on the
-local PDS. With no Turnstile keys in `.data/app.env`, `/signup` asks for an invite code, so nothing
-calls Cloudflare. It checks, in order:
-
-1. The confidential metadata and a public-only JWKS.
-2. `/signup` with an invite code makes the account at the PDS from the browser, and the password
-   is sent to no URL of ours.
-3. A callback replayed in another browser is refused before any exchange, makes no account and no
-   OAuth session, and is then spent.
-4. "Sign in with your new password" reaches the PDS with the handle filled in, and comes back to
-   `/auth/verify-email`. The account row, issuer, host-bound session and sealed OAuth row are right.
-5. The code from the mailbox confirms the email.
-6. Logging out forgets both the app session and the OAuth session.
-
-The community hand-off, the terms, starting communities and the rest run in `check.ts`, which
-starts the app itself: the front answers `*.app.dogpark.internal` too, so each community has a host
-of its own. Its header says how to run it.
-
-Unit tests: `bun run test src/lib/server`.
-
-### The social space, end to end
-
-`social-e2e.ts` runs the social space against the same network with real sign-ins and no
-`DEV_AUTH`. It starts and stops the dev server itself (twice: once with the social space off),
-so nothing may be listening on the app port, and it needs the group host and the site's DID
-document, which `start.sh` sets up with `DOGPARK_SITE_SERVES_DID=1`:
+`scripts/atproto-dev/check.ts` runs the whole product against that network, with nothing mocked:
+people sign up and sign in through the site's pages in Chrome and the PDS's own screens, start
+communities, and use them. Results are read back from the API, the database, the PDS and the group
+host. It starts, kills and restarts the app itself, so nothing may be listening on the app port, and
+it wants a database of its own:
 
 ```sh
+DOGPARK_APP_PORT=5183 ./scripts/atproto-dev/start.sh
+bun scripts/dev-db.ts dogpark_live --no-seed
+DATABASE_URL=postgres://…/dogpark_live bun scripts/atproto-dev/check.ts
 ./scripts/atproto-dev/stop.sh
-DOGPARK_APP_PORT=5183 DOGPARK_SITE_SERVES_DID=1 ./scripts/atproto-dev/start.sh
-DATABASE_URL=postgres://…/dogpark_dev_live bun scripts/atproto-dev/social-e2e.ts
 ```
 
-Use a dev database of its own (`bun scripts/dev-db.ts <name>`): it makes one of its accounts an
-admin there. `E2E_LOG_FILE=<path>` keeps the dev server's log. About a minute, 131 checks: the
-metadata and the site's DID document; a sign-in with the social space off, then its `403
-SocialConsentNeeded` and the second sign-in; a PDS holding the old metadata (no refusal recorded);
-a PDS that cannot resolve the permission sets (the network helper withdraws the `space.dogpark`
-lexicons: refusal recorded, `SocialUnsupported`, the rest of the site works); vouching once on the
-closed host; groups, joining, invites, roles and powers, posts, polls, channels, events with
-approval, tickets and check-in, shared links, moderation; the reconciler picking up writes made
-straight to a PDS and to the host, and not undoing routes' own writes; sign-out and a suspension
-revoking the OAuth session; and that the log holds no key or JWT.
+About 170 checks in two and a half minutes, then an eleven-minute wait for a registration at the
+group host to lapse; `CHECK_SKIP_EXPIRY=1` leaves that last part out. The script's header lists the
+parts and how to run some of them. Run it before a deploy that touches sign-in, the gateway or the
+reconciler, and after moving the PDS or the group host to a new version.
 
 Not covered: a member on a second PDS (`safe-fetch` admits only `PDS_URL` and `PLC_URL` among
 non-public hosts, so it would need a dev-only allowance there and in the API's own guarded fetch,
-and one more port), a PDS without spaces (`SpacesUnsupported`), a token refresh during a call,
-realtime, media uploads and push.
+and one more port), a PDS without spaces (`SpacesUnsupported`), a token refresh during a call, and
+push.
+
+Unit tests: `bun run test src/lib/server`.
 
 ## Fetching other servers
 

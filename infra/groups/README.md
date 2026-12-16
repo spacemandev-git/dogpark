@@ -151,8 +151,7 @@ sign-in must ask for it as the other group-host methods are asked for:
 member signed in before that change is missing the scope until they sign in again (they are
 `consent`, and the site sends them to sign in). Verified on the local network both with a
 password session (`vouch.ts`) and with members' OAuth sessions through the site's own API
-(`social-e2e.ts`: a member who is not a founder starts a group, the site vouches once, and their
-second group needs no vouching).
+(`check.ts`: members who are not founders start communities and groups).
 
 **Configured where:**
 

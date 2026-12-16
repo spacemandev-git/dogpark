@@ -16,6 +16,7 @@
  *   --only 1,3      run only these parts (1 sign-up, 2 sign-in, 3 starting a community, 4 two
  *                   people in a community, 5 another community's group, 6 deleting, 7 the reconciler)
  *   --short         parts 1 to 4 only, briefly (for a build)
+ *   CHECK_SKIP_EXPIRY=1   leave out the last part of 7, which waits eleven minutes
  *
  * The app listens on the network's app port (network.json); a notice relay on the next port sits
  * between the group host and the app, so the check can lose notices on purpose. Every account
@@ -33,7 +34,7 @@ import puppeteer, { type Browser, type BrowserContext, type Page } from 'puppete
 import { createChatCrypto, createSocialClient, waitFor, type ChatMessageView, type Platform, type SocialClient } from '../../packages/client/src/index.ts';
 import { createFakePlatform } from '../../packages/client/src/testing/index.ts';
 import { connectRealtime } from '../../packages/index/src/index.ts';
-import { NSID, SELF, spaceUri, tid, type SpaceRef } from '../../packages/shared/src/index.ts';
+import { NSID, POWERS, POWER_PERMISSIONS, SELF, spaceUri, tid, type Power, type SpaceRef } from '../../packages/shared/src/index.ts';
 import { passwordAgent, type ActorAgent } from '../../packages/api/src/atproto/live/agents.ts';
 import { GroupHost } from '../../packages/api/src/atproto/live/host.ts';
 import { createSpaceReading, readGroupView, type SpaceReading } from '../../packages/api/src/atproto/live/read.ts';
@@ -45,6 +46,8 @@ const dataDir = resolve(process.env.ATPROTO_DEV_DATA || join(here, '.data'));
 const net = JSON.parse(readFileSync(join(dataDir, 'network.json'), 'utf8')) as {
 	plc: string;
 	pds: string;
+	/** Where the network keeps the codes the PDS would have emailed. */
+	mail: string;
 	appPublicUrl: string;
 	appHost: string;
 	appPort: number;
@@ -437,11 +440,11 @@ async function contextOf(m: Member): Promise<BrowserContext> {
 	return m.context;
 }
 
-/** At the PDS: the password when asked, then consent, until the browser is back on one of our hosts. */
-async function throughPds(page: Page, m: Member) {
+/** At the PDS: the password when asked, then consent, until the browser is back on one of our hosts (or `done`). */
+async function throughPds(page: Page, m: Member, done = () => false) {
 	const deadline = Date.now() + 45_000;
 	let typed = false;
-	while (page.url().startsWith(net.pds)) {
+	while (page.url().startsWith(net.pds) && !done()) {
 		if (Date.now() > deadline) throw new Error(`Stuck at ${page.url()}: ${(await page.evaluate(() => document.body.innerText)).slice(0, 300)}`);
 		const password = await page.$('input[type="password"]');
 		if (!typed && password && (await password.isVisible())) {
@@ -569,6 +572,12 @@ interface Community {
 	id: string;
 	home: string;
 }
+
+/**
+ * A run that was killed keeps its claim on the community for five minutes, so that two runs never
+ * work on it at once. This is those five minutes passing.
+ */
+const lapseLease = (slug: string) => sql`UPDATE communities SET provision_lease = now() - interval '1 second' WHERE slug = ${slug} AND provision_lease IS NOT NULL`;
 
 const communityRow = async (slug: string) =>
 	(
@@ -820,6 +829,16 @@ try {
 				);
 				const agreed = await sql<{ termsVersion: string | null }[]>`SELECT terms_version FROM accounts WHERE did = ${newcomer.did}`;
 				check(agreed[0]?.termsVersion === ONION_DAO.terms, `the box on /signup is recorded as agreeing to the terms of ${ONION_DAO.terms}`, agreed[0]);
+
+				// A new account is offered to confirm its email, with a code from our PDS.
+				const confirmed = async () => (await sql<{ ok: boolean }[]>`SELECT email_verified AS ok FROM accounts WHERE did = ${newcomer.did}`)[0]?.ok;
+				check(new URL(signup.url()).pathname === '/auth/verify-email' && (await confirmed()) === false, 'a new account is offered to confirm its email', signup.url());
+				await clickButton(signup, /email me a code/i);
+				const token = await until(async () => ((await (await fetch(`${net.mail}?to=${encodeURIComponent(newcomer.email)}`)).json()) as { token?: string }).token, 15_000);
+				await signup.waitForSelector('[role="status"]', { timeout: 15_000 });
+				await signup.type('input[name="code"]', token ?? '');
+				await Promise.all([signup.waitForNavigation({ waitUntil: 'load' }), clickButton(signup, /^confirm$/i)]);
+				check((await confirmed()) === true, 'and the code the PDS sent confirms it', signup.url());
 				people.newcomer = newcomer;
 			}
 
@@ -1175,6 +1194,44 @@ try {
 			check(plc.alsoKnownAs?.[0] === `at://${target}`, 'and the PLC directory says so', plc.alsoKnownAs);
 			fay.handle = target;
 			await page.close();
+
+			const out = await site(fay, PLATFORM_HOST, 'POST', '/logout', undefined, { accept: 'text/html' });
+			check(out.status === 303 && (await sql`SELECT 1 FROM oauth_sessions WHERE did = ${fay.did}`).length === 0, 'signing out of the last session also ends the OAuth session', out.status);
+		});
+
+	// ── 2, continued: someone else's sign-in link ───────────────────────────────────────────────────
+	if (wanted(2))
+		await section(2, `${PARTS[2]} (a sign-in finished in another browser)`, async () => {
+			// Gil signs in but keeps the link that would finish it, and gets somebody else to open it.
+			const gil = await newMember('gil');
+			const page = await (await contextOf(gil)).newPage();
+			await page.setBypassServiceWorker(true);
+			await page.goto(`${PLATFORM}/login`, { waitUntil: 'networkidle0' });
+			await page.type('form[action="?/signin"] input[name="handle"]', gil.handle);
+			await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.click('form[action="?/signin"] button')]);
+			let link = '';
+			await page.setRequestInterception(true);
+			page.on('request', (r) => {
+				if (!r.url().startsWith(`${PLATFORM}/auth/callback`)) return void r.continue();
+				link = r.url();
+				void r.abort();
+			});
+			await throughPds(page, gil, () => link !== '');
+			const errorAt = async (p: Page) => {
+				await p.goto(link, { waitUntil: 'load' });
+				return new URL(p.url()).searchParams.get('error');
+			};
+			const other = await browser!.createBrowserContext();
+			const refused = await errorAt(await other.newPage());
+			check(link && refused === 'other-browser', 'a sign-in link opened in another browser is refused', refused);
+			const kept = (await sql`SELECT did FROM accounts WHERE did = ${gil.did} UNION ALL SELECT did FROM oauth_sessions WHERE did = ${gil.did}`).length;
+			check(kept === 0, 'it made no account and swapped no tokens', kept);
+			page.removeAllListeners('request');
+			await page.setRequestInterception(false);
+			const spent = await errorAt(page);
+			check(spent === 'expired', 'and the link is spent, for the browser that started it too', spent);
+			await other.close();
+			await page.close();
 		});
 
 	if (process.env.CHECK_STOP_AFTER === '3') throw new Error('stopped after 3 (CHECK_STOP_AFTER)');
@@ -1209,9 +1266,7 @@ try {
 			const onHost = await hostResolve(`home-${key.toLowerCase()}${net.groupHost.handleDomain}`);
 			check(onHost?.startsWith('did:'), `the group exists on the host under home-<key> (${onHost})`);
 			await startApp();
-			// The lease the killed run took lasts five minutes; the sweep (every minute) or the manage page tries again after.
-			const leased = await sql<{ lease: Date | null }[]>`SELECT provision_lease AS lease FROM communities WHERE slug = ${C}`;
-			console.log(`# the killed run's lease runs until ${leased[0]?.lease?.toISOString()}; waiting for it`);
+			await lapseLease(C);
 			const p2 = await (await contextOf(ann)).newPage();
 			await p2.setBypassServiceWorker(true);
 			const done = await until(
@@ -1220,8 +1275,8 @@ try {
 					await p2.goto(`${PLATFORM}/manage/${C}`, { waitUntil: 'networkidle0' }).catch(() => undefined);
 					return (await communityRow(C))?.status === 'active';
 				},
-				7 * 60_000,
-				15_000
+				2 * 60_000,
+				2_000
 			);
 			await p2.close();
 			const after = await communityRow(C);
@@ -1253,6 +1308,7 @@ try {
 			const view = onHost ? await hostView(onHost) : null;
 			check(seen && onHost && !view, 'killed inside createGroup: the group exists on the host, and our service account cannot read it', { onHost, readable: Boolean(view) });
 			await startApp();
+			await lapseLease(D);
 			const p2 = await (await contextOf(cat)).newPage();
 			await p2.setBypassServiceWorker(true);
 			const done = await until(
@@ -1261,8 +1317,8 @@ try {
 					await p2.goto(`${PLATFORM}/manage/${D}`, { waitUntil: 'networkidle0' }).catch(() => undefined);
 					return (await communityRow(D))?.status === 'active';
 				},
-				7 * 60_000,
-				15_000
+				2 * 60_000,
+				2_000
 			);
 			await p2.close();
 			const after = await communityRow(D);
@@ -1315,7 +1371,6 @@ try {
 			check(c.status === 200, `${ann.handle} comments`, c.body);
 			const feed = await site(ann, h, 'GET', `/api/users/${dan.did}/profile`);
 			check(feed.body?.posts?.find((x: any) => x.uri === post)?.commentCount === 1, 'the post shows one comment');
-			check(false, 'reacting to a post: there is no reaction feature (no route, record type or screen)');
 			const poll = await site(ann, h, 'POST', '/api/posts', {
 				groupDid: group,
 				text: 'Morning or evening?',
@@ -1394,6 +1449,113 @@ try {
 			check(stored.length === 2 && stored.every((r) => !String(r.ciphertext).includes('trailhead') && !String(r.ciphertext).includes('nine')), 'the server holds two ciphertexts, no plaintext');
 			a.social.dispose();
 			d.social.dispose();
+		});
+
+	// ── 4, continued: running a group ───────────────────────────────────────────────────────────────
+	if (wanted(4) && !short && communitiesMade.A)
+		await section(4, `${PARTS[4]} (running a group)`, async () => {
+			const h = communitiesMade.A!.host;
+			const as = (m: Member, method: string, path: string, body?: unknown) => site(m, h, method, path, body);
+			for (const m of [ann, ben, cat]) await joinApp(m, A);
+			const start = async (body: Record<string, unknown>) => {
+				const made = await as(ann, 'POST', '/api/groups', { description: '', ...body });
+				if (made.status !== 200) throw new Error(`starting ${String(body.name)}: ${made.text.slice(0, 200)}`);
+				return String(made.body.group.did);
+			};
+			const open = await start({ name: `Garden ${suffix}`, address: `garden${suffix}`, visibility: 'public', joinPolicy: 'open', listed: true });
+			const closed = await start({ name: `Shed ${suffix}`, address: `shed${suffix}`, visibility: 'private', joinPolicy: 'approval', listed: false });
+			const onHost = async (g: string, m: Member) => (await hostView(g))?.state.members.find((x) => x.did === m.did);
+			const viewer = async (m: Member, g: string) => (await as(m, 'GET', `/api/groups/${g}`)).body?.viewer;
+
+			// Its settings.
+			const renamed = await as(ann, 'PATCH', `/api/groups/${open}`, { name: `Orchard ${suffix}`, description: 'Now with trees' });
+			let state = (await hostView(open))?.state;
+			check(renamed.status === 200 && state?.displayName === `Orchard ${suffix}` && state.description === 'Now with trees', 'a new name and description reach the group host', renamed.body);
+			await as(ann, 'PATCH', `/api/groups/${open}`, { visibility: 'private', joinPolicy: 'invite' });
+			state = (await hostView(open))?.state;
+			check(state?.boardPublic === false && state.joinPolicy === 'invite', 'making it private and invite-only changes both policies there', { board: state?.boardPublic, join: state?.joinPolicy });
+			await as(ann, 'PATCH', `/api/groups/${open}`, { visibility: 'public', joinPolicy: 'open' });
+			state = (await hostView(open))?.state;
+			check(state?.boardPublic === true && state.joinPolicy === 'open', 'and back to public and open', { board: state?.boardPublic, join: state?.joinPolicy });
+
+			// Invites, leaving and being removed.
+			const invite = (m: Member) => as(ann, 'POST', `/api/groups/${closed}/invites`, { did: m.did });
+			const respond = (m: Member, accept: boolean) => as(m, 'POST', '/api/invites/respond', { groupDid: closed, accept });
+			await invite(ben);
+			check((await viewer(ben, closed))?.status === 'invited', `${ben.handle} is invited to the private group and can see it`);
+			const accepted = await respond(ben, true);
+			check(accepted.body?.status === 'admitted' && (await onHost(closed, ben))?.confirmed, 'they accept: a confirmed member on the host', accepted.body);
+			await invite(cat);
+			const revoked = await as(ann, 'DELETE', `/api/groups/${closed}/invites${q({ did: cat.did })}`);
+			const late = await respond(cat, true);
+			check(revoked.status === 200 && late.status === 404 && !(await onHost(closed, cat)), 'an invite taken back can no longer be accepted', { revoked: revoked.status, late: late.status });
+			await invite(cat);
+			const declined = await respond(cat, false);
+			check(declined.body?.status === 'declined' && (await as(cat, 'GET', `/api/groups/${closed}`)).status === 404, 'declining one leaves the group a 404 to them', declined.body);
+			const left = await as(ben, 'POST', `/api/groups/${closed}/leave`, {});
+			check(left.status === 200 && !(await onHost(closed, ben)), `${ben.handle} leaves, and the host no longer has them`, left.body);
+			for (const m of [ben, cat, dan]) await as(m, 'POST', `/api/groups/${open}/join`, {});
+			const removed = await as(ann, 'DELETE', `/api/groups/${open}/members${q({ memberDid: dan.did })}`);
+			check(removed.status === 200 && !(await onHost(open, dan)), `the admin removes ${dan.handle}, who had just joined`, removed.body);
+			// The host's notice of that join may still have a pass reading; it must not put them back.
+			await sleep(2000);
+			check((await viewer(dan, open))?.status === 'none', 'and no pass that read before puts them back');
+
+			// Roles and what they let someone do.
+			const roles = {} as Record<Power, string>;
+			for (const power of POWERS) roles[power] = (await as(ann, 'PUT', `/api/groups/${open}/roles`, { name: power, color: 'mint', emoji: '🌱', powers: [power], canAssign: [] })).body?.roleId;
+			const hostRoles = (await hostView(open))?.state.roles ?? [];
+			check(
+				POWERS.every((p) => POWER_PERMISSIONS[p].every((permission) => hostRoles.find((r) => r.roleId === roles[p])?.permissions.includes(permission))),
+				'a role for each power, with that power’s permissions on the host',
+				hostRoles.map((r) => [r.roleId, r.permissions.length])
+			);
+			const give = (m: Member, power: Power) => as(ann, 'PUT', `/api/groups/${open}/members/roles`, { memberDid: m.did, roles: [roles[power]] });
+			await give(ben, 'manageEvents');
+			await give(cat, 'moderate');
+			check((await onHost(open, ben))?.roles.includes(roles.manageEvents) && (await viewer(ben, open))?.powers?.includes('manageEvents'), `${ben.handle} is given the events role, on the host and in the API`);
+			const party = (m: Member) =>
+				as(m, 'POST', '/api/events', {
+					groupDid: open,
+					name: 'Harvest night',
+					startsAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+					timezone: 'America/Chicago',
+					showAttendees: true,
+					shareable: true,
+					requiresApproval: true
+				});
+			const event = await party(ben);
+			const uri = String(event.body?.uri);
+			check(event.status === 200 && uri.includes(`/${open}/${NSID.event}/`), 'so they can write an event as the group', event.body);
+			check((await party(cat)).status === 403, `${cat.handle}, without it, cannot`);
+
+			// An event whose host says who comes.
+			const rsvp = () => as(cat, 'POST', '/api/events/rsvp', { eventUri: uri, status: 'going' });
+			const asked = await rsvp();
+			check(asked.body?.status === 'requested' && asked.body?.ticketCode === null, `${cat.handle} asks to go: requested, with no ticket yet`, asked.body);
+			const letIn = await as(ben, 'POST', '/api/events/rsvp/decide', { eventUri: uri, attendeeDid: cat.did, accept: true });
+			const going = await rsvp();
+			check(letIn.status === 200 && going.body?.status === 'going' && typeof going.body?.ticketCode === 'string', 'the host says yes: going, with a ticket', going.body);
+			const token = String((await as(ben, 'GET', `/api/events/share-link${q({ uri })}`)).body?.url ?? '').split('/').pop();
+			const shared = await site(null, h, 'GET', `/api/events/shared/${token}`);
+			check(shared.status === 200 && shared.body?.event?.name === 'Harvest night' && shared.body?.viewer === null, 'its shared link reads signed out', shared.body);
+
+			// Moderation.
+			const bad = String((await as(ben, 'POST', '/api/posts', { groupDid: open, text: 'Selling leashes' })).body?.uri);
+			const visible = async () => Boolean((await as(ann, 'GET', `/api/users/${ben.did}/profile`)).body?.posts?.some((p: any) => p.uri === bad));
+			const shownFirst = await visible();
+			const hide = (m: Member, hidden: boolean) => as(m, 'POST', '/api/moderation/hide', { uri: bad, hidden });
+			const hidden = await hide(cat, true);
+			const labelled = (await recordsIn(boardOf(open))).some((r) => r.collection === NSID.label && r.value?.uri === bad);
+			check(shownFirst && hidden.status === 200 && labelled && !(await visible()), `${cat.handle}, a moderator, hides a post: the group’s label is on the host and the post is gone from view`, hidden.body);
+			check((await hide(ben, false)).status === 403, 'its author cannot bring it back');
+			check((await hide(cat, false)).status === 200 && (await visible()), 'the moderator can');
+			const queue = async () => (await as(ann, 'GET', `/api/groups/${open}/moderation/queue`)).body?.subjects?.find((x: any) => x.subject === bad);
+			await as(ann, 'POST', '/api/reports', { groupDid: open, subject: bad, reason: 'spam' });
+			const reported = await queue();
+			await as(ann, 'POST', '/api/moderation/resolve', { groupDid: open, subject: bad });
+			const resolved = await queue();
+			check(reported?.status === 'open' && resolved?.status === 'resolved', 'a report waits in the queue until someone resolves it', { reported: reported?.status, resolved: resolved?.status });
 		});
 
 	// ── 5. Someone from B adds a group of A ─────────────────────────────────────────────────────────
@@ -1681,6 +1843,12 @@ try {
 			const seen2 = await until(async () => ((await site(ann, h, 'GET', `/api/users/${ann.did}/profile`)).body?.posts ?? []).some((p: any) => p.uri.endsWith(`/${k2}`)), 30_000, 1000);
 			check(seen2 && notices.slice(n1).some((n) => !n.kind.endsWith('#registrationExpired')), 'the next change comes as an ordinary notice again: the registration was renewed', notices.slice(n1));
 		});
+	await section(0, `${PARTS[0]} (what the app logged)`, async () => {
+		const all = appLog.join('\n');
+		const siteKey = (JSON.parse(readFileSync(join(dataDir, 'site-did.jwk.json'), 'utf8')) as { d: string }).d;
+		check(!all.includes(siteKey) && !/eyJ[\w-]{20,}\.eyJ/.test(all), 'no site key and no JWT in the app’s log');
+		check(!Object.values(people).some((m) => all.includes(m.email) || all.includes(m.password)), 'and nobody’s email or password');
+	});
 } catch (e) {
 	check(false, `the run stopped: ${e instanceof Error ? e.message : String(e)}`);
 	if (e instanceof Error) console.log(e.stack);

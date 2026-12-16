@@ -24,13 +24,6 @@
 //   DOGPARK_LEXICONS            `unpublished`: start without the space.dogpark lexicons, so the PDS
 //                                refuses `include:space.dogpark.authFull` as production's will until
 //                                they are published (default `published`)
-//
-// The helper (127.0.0.1:2584) also takes two POSTs that the social end-to-end script uses:
-//   /lexicons/dogpark?state=withdrawn|published   take the space.dogpark lexicons out of the lexicon
-//                                account, or put them back, and make the PDS forget what it resolved
-//                                (it keeps a lexicon it once resolved even after it goes)
-//   /client-metadata/refresh     make the PDS fetch the app's client metadata again now, rather
-//                                than within the ten minutes it caches it for
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -197,36 +190,14 @@ for (const name of ['alice', 'bob', 'carol']) {
 // _lexicon.dogpark.space TXT record and org.atgrp.* through _lexicon.atgrp.org instead). It grants a
 // space scope only for a space type whose declaration it can read, and an `include:` only for a
 // permission set it can read.
-// Not execFileSync: the PDS answering the script runs in this process, so it must not be blocked.
-async function publishOniondao() {
+if (LEXICONS_PUBLISHED) {
+  // Not execFileSync: the PDS answering the script runs in this process, so it must not be blocked.
   const published = spawn('bun', [join(repoRoot, 'scripts/publish-lexicons.ts'), '--pds', net.pds.url, '--identifier', `lexicons${HANDLE_DOMAIN}`], {
     env: { ...process.env, LEXICON_ACCOUNT_PASSWORD: PASSWORD },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
-  const publishedCode = await new Promise((r) => published.on('exit', r));
-  if (publishedCode !== 0) throw new Error(`scripts/publish-lexicons.ts failed (exit ${publishedCode}).`);
-}
-const dogparkIds = readdirSync(join(repoRoot, 'lexicons/space/dogpark'))
-  .filter((f) => f.endsWith('.json'))
-  .map((f) => JSON.parse(readFileSync(join(repoRoot, 'lexicons/space/dogpark', f), 'utf8')).id);
-let dogparkLexicons = LEXICONS_PUBLISHED ? 'published' : 'withdrawn';
-if (LEXICONS_PUBLISHED) await publishOniondao();
-
-/** Takes the space.dogpark lexicons out of the lexicon account, or puts them back, and drops what the PDS remembers of them. */
-async function setOniondaoLexicons(wanted) {
-  if (wanted === 'published') {
-    await publishOniondao();
-  } else {
-    const session = await xrpc('POST', 'com.atproto.server.createSession', { identifier: `lexicons${HANDLE_DOMAIN}`, password: PASSWORD });
-    for (const id of dogparkIds) {
-      await xrpc('POST', 'com.atproto.repo.deleteRecord', { repo: lexiconDid, collection: 'com.atproto.lexicon.schema', rkey: id }, session.accessJwt);
-    }
-  }
-  // The PDS keeps the last lexicon it resolved even once it is gone, and a failure for five
-  // minutes: forget both, so the next sign-in resolves afresh.
-  const getter = net.pds.ctx.oauthProvider.lexiconManager.lexiconGetter;
-  for (const id of dogparkIds) await getter.delStored(id);
-  dogparkLexicons = wanted;
+  const code = await new Promise((r) => published.on('exit', r));
+  if (code !== 0) throw new Error(`scripts/publish-lexicons.ts failed (exit ${code}).`);
 }
 const lexSession = await xrpc('POST', 'com.atproto.server.createSession', { identifier: `lexicons${HANDLE_DOMAIN}`, password: PASSWORD });
 const atgrpDir = join(here, 'atgrp-lexicons');
@@ -254,7 +225,7 @@ const sitePrivateJwk = readFileSync(siteKeyFile, 'utf8').trim();
 const siteDidDocument = didDocument(siteDid, sitePrivateJwk);
 
 // The PDS has no SMTP server here. Keep the last confirmation code sent to each address, so a
-// person (or e2e.ts) can read it at http://127.0.0.1:2584/mail?to=<address>.
+// person (or check.ts) can read it at http://127.0.0.1:2584/mail?to=<address>.
 const mail = new Map();
 const mailer = net.pds.ctx.mailer;
 const sendConfirmEmail = mailer.sendConfirmEmail.bind(mailer);
@@ -263,30 +234,8 @@ mailer.sendConfirmEmail = async (params, opts) => {
   console.log(`mail: confirmation code for ${opts.to} is ${params.token}`);
   return sendConfirmEmail(params, opts);
 };
-const helper = http.createServer(async (req, res) => {
+const helper = http.createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-  const answer = (status, body) => {
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body));
-  };
-  if (req.method === 'POST' && url.pathname === '/lexicons/dogpark') {
-    const wanted = url.searchParams.get('state');
-    if (wanted !== 'published' && wanted !== 'withdrawn') return answer(400, { error: 'state must be published or withdrawn' });
-    try {
-      await setOniondaoLexicons(wanted);
-      return answer(200, { dogpark: dogparkLexicons });
-    } catch (e) {
-      return answer(500, { error: String(e?.message ?? e) });
-    }
-  }
-  if (req.method === 'POST' && url.pathname === '/client-metadata/refresh') {
-    try {
-      const metadata = await net.pds.ctx.oauthProvider.clientManager.metadataGetter.get(`${appOrigin}/oauth/client-metadata.json`, { noCache: true });
-      return answer(200, { scope: metadata.scope });
-    } catch (e) {
-      return answer(502, { error: String(e?.message ?? e) });
-    }
-  }
   if (url.pathname === '/.well-known/did.json' && SITE_SERVES_DID) {
     // The app's own document, asked for under the platform's name: the app answers only its own hosts.
     const upstream = http.request(
@@ -296,7 +245,10 @@ const helper = http.createServer(async (req, res) => {
         answer.pipe(res);
       },
     );
-    upstream.on('error', () => answer(502, { error: `Nothing is listening on localhost:${APP_PORT}.` }));
+    upstream.on('error', () => {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: `Nothing is listening on localhost:${APP_PORT}.` }));
+    });
     return upstream.end();
   }
   if (url.pathname === '/.well-known/did.json') {
@@ -341,8 +293,8 @@ const hostEnv = {
   // Closed, as production: only founders start groups, and the site makes its members founders.
   INVITE_REQUIRED: String(INVITE_REQUIRED),
   FOUNDER_ISSUERS: siteDid,
-  // Where the host reads the site's DID document: the helper, which hands over the app's own when
-  // DOGPARK_SITE_SERVES_DID=1.
+  // Where the host reads the site's DID document: the helper, which hands over the app's own unless
+  // DOGPARK_SITE_SERVES_DID=0.
   DID_WEB_HOSTS: `${APP_HOST}:${PORTS.front}=127.0.0.1:${PORTS.helper}`,
   DATA_DIR: '/data',
 };
@@ -429,7 +381,7 @@ const state = {
     didDocument: `http://127.0.0.1:${PORTS.helper}/.well-known/did.json`,
     keyFile: siteKeyFile,
   },
-  lexicons: { authority: lexiconDid, handle: `lexicons${HANDLE_DOMAIN}`, atgrp: atgrpIds, dogpark: dogparkLexicons },
+  lexicons: { authority: lexiconDid, handle: `lexicons${HANDLE_DOMAIN}`, atgrp: atgrpIds, dogpark: LEXICONS_PUBLISHED ? 'published' : 'unpublished' },
   helper: `http://127.0.0.1:${PORTS.helper}`,
   serviceAccount: { did: serviceDid, handle: `app${HANDLE_DOMAIN}`, password: PASSWORD },
   accounts: people,
@@ -441,7 +393,7 @@ writeFileSync(
     `PUBLIC_URL=${appOrigin}`,
     `PDS_URL=${net.pds.url}`,
     `PDS_HANDLE_DOMAIN=${HANDLE_DOMAIN}`,
-    // Site admins make invite codes; with no Turnstile keys, /signup asks for one (e2e.ts mints it).
+    // Site admins make invite codes; with no Turnstile keys, /signup asks for one (check.ts mints it).
     `PDS_ADMIN_PASSWORD=${ADMIN_PASSWORD}`,
     `PLC_URL=${net.plc.url}`,
     `TRUSTED_EMAIL_ISSUERS=${issuer}`,

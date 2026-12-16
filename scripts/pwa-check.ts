@@ -62,7 +62,9 @@ const APP_SECRET = process.env.APP_SECRET ?? randomBytes(32).toString('base64url
 async function startServer() {
 	server = Bun.spawn(['bun', './build'], {
 		cwd: process.env.BUILD_DIR ?? ROOT,
-		env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', PUBLIC_URL: PLATFORM, APP_SECRET, BODY_SIZE_LIMIT: '6M' },
+		// With the social space off every page of a community is a 404. It has no group host here, so
+		// its API answers 503 and says why in the log; the pages are all this needs.
+		env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', PUBLIC_URL: PLATFORM, APP_SECRET, BODY_SIZE_LIMIT: '6M', SOCIAL_ENABLED: '1' },
 		stdout: 'ignore',
 		stderr: 'inherit'
 	});
@@ -189,7 +191,7 @@ try {
 	await page.setCookie({ name: cookieName('session', false), value: token, url: BONFIRE, httpOnly: true, sameSite: 'Lax' });
 	for (const path of ['/home', '/groups', '/events', '/chats', '/notifications', '/settings', '/community']) {
 		const response = await goto(page, `${BONFIRE}${path}`);
-		console.log(`    ${path} → ${response?.status()} ${response?.headers()['cache-control'] ?? '(no cache-control)'}`);
+		check(response?.status() === 200 && new URL(page.url()).pathname === path, `${path} → ${response?.status()} ${response?.headers()['cache-control'] ?? '(no cache-control)'}`);
 	}
 	await settle();
 	const stored = await cacheContents(page);
