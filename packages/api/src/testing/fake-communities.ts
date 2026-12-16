@@ -23,6 +23,8 @@ export interface FakeCommunities extends CommunityDirectory, Pick<Communities, '
   /** Adds a community. Its origin is `http://<slug>.test`. */
   add(input: { id: string; name?: string; slug?: string; homeGroupDid?: string | null; accent?: string; origin?: string }): Community;
   setHome(communityId: string, groupDid: string): void;
+  /** Suspends or restores a community, as a site admin does (`Communities.suspend`, `restore`). */
+  setStatus(communityId: string, status: Community['status']): void;
   /** Moves a group to another community, as a transfer does. */
   moveGroup(groupDid: string, toCommunityId: string): void;
   /** Called after every change, as the runtime's hub wants to hear. */
@@ -181,6 +183,12 @@ export function createFakeCommunities(options: { usage?: (communityId: string, h
       unclaim(groupDid);
       communities.set(id, { ...community, homeGroupDid: groupDid });
       owner.set(groupDid, id);
+      emit({ communityId: id });
+    },
+    setStatus(id, status) {
+      const community = communities.get(id);
+      if (!community) throw new Error(`no community ${id}`);
+      communities.set(id, { ...community, status });
       emit({ communityId: id });
     },
     moveGroup(groupDid, to) {

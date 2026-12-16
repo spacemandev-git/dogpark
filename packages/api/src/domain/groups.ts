@@ -112,13 +112,15 @@ export async function indexGroupState(
     positions.push(input.position);
     await index.putRole(input);
   }
+  const unread = new Set(state.unreadWriters);
   for (const member of state.members) {
     await index.putMembership({
       groupDid: state.did,
       memberDid: member.did,
       roles: JSON.stringify(member.roles),
       joinedAt: member.joinedAt,
-      confirmed: member.confirmed,
+      // A confirmation that could not be read this time is not taken back (as in the reconciler).
+      confirmed: member.confirmed || (unread.has(member.did) && (index.getMembership(state.did, member.did)?.confirmed ?? false)),
     });
   }
 }

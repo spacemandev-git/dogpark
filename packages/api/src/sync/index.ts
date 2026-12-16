@@ -11,6 +11,7 @@ import { clientIp, RateLimiter } from '../http/rate-limit.ts';
 import { readTextCapped } from '../http/streams.ts';
 
 export { createReconciler } from './reconciler.ts';
+export { blockedAuthors } from './blocks.ts';
 
 /** Same purpose as the live gateway's notify registrations: a token is valid for one space only. */
 const NOTIFY_PURPOSE = 'space-notify';

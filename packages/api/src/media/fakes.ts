@@ -100,6 +100,8 @@ export function fakeIndex(): FakeIndex {
     getChatMember: (c, m) => chatMembers.get(`${c}#${m}`),
     listChatMembers: (c) => [...chatMembers.values()].filter((m) => m.chatId === c),
     getMedia: (id) => media.get(id),
+    // No posts here: a group's file is carried by nothing, and its scope alone decides.
+    findMediaCarrier: async () => undefined,
     listMediaOf: (did) => [...media.values()].filter((m) => m.ownerDid === did),
     async putMedia(row) {
       media.set(row.id, { ...row });
@@ -188,12 +190,12 @@ export function testDeps(index: FakeIndex, config: Config = testConfig()): Omit<
   };
 }
 
-/** Auth that trusts an `x-test-did` header. Missing header: 401, as the real middleware answers. */
+/** Auth that trusts an `x-test-did` header (and `x-test-session`). Missing header: 401, as the real middleware answers. */
 export const fakeAuth: AuthMiddleware = {
   async requireViewer(c, next) {
     const did = c.req.header('x-test-did');
     if (!did) throw new ApiError('AuthRequired', 'Sign in first.');
-    c.set('viewer', { did, handle: 'x.test', onboarded: true, sessionId: 'test-session' });
+    c.set('viewer', { did, handle: 'x.test', onboarded: true, sessionId: c.req.header('x-test-session') ?? 'test-session' });
     await next();
   },
   async requireOnboarded(c, next) {

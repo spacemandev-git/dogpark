@@ -282,6 +282,39 @@ describe('video and audio', () => {
     expect(new TextDecoder('latin1').decode(stored)).not.toContain('37.7749');
   }, 60_000);
 
+  test('a video larger than 4K is refused before it is decoded; 4K filmed upright is kept', async () => {
+    const big = join(dir, 'huge.mp4');
+    await ffmpeg(['-f', 'lavfi', '-i', 'color=c=red:size=4608x2592:rate=2', '-t', '0.5', '-c:v', 'libx264', '-preset', 'ultrafast', '-f', 'mp4', big]);
+    const res = await upload(new Uint8Array(await Bun.file(big).arrayBuffer()), { type: 'video/mp4', name: 'huge.mp4' });
+    expect(res.status).toBe(415);
+    expect(((await res.json()) as { message: string }).message).toContain('larger than 4K');
+
+    const phone = join(dir, 'portrait4k.mp4');
+    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=2160x3840:rate=2', '-t', '1', '-vf', 'noise=alls=40:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '20M', '-f', 'mp4', phone]);
+    const info = await uploadOk(new Uint8Array(await Bun.file(phone).arrayBuffer()), { type: 'video/mp4', name: 'portrait4k.mp4' });
+    expect([info.width, info.height]).toEqual([720, 1280]);
+  }, 60_000);
+
+  test('frames that grow larger than the probe said are not decoded', async () => {
+    // Raw H.264 can change size at any key frame: a small header first, then frames over 4K.
+    const small = join(dir, 'grow-a.h264');
+    const large = join(dir, 'grow-b.h264');
+    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10', '-t', '1', '-vf', 'noise=alls=60:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '8M', '-f', 'h264', small]);
+    await ffmpeg(['-f', 'lavfi', '-i', 'color=c=red:size=4608x2592:rate=10', '-t', '0.3', '-c:v', 'libx264', '-preset', 'ultrafast', '-f', 'h264', large]);
+    const joined = join(dir, 'grow.h264');
+    await Bun.write(joined, new Blob([await Bun.file(small).arrayBuffer(), await Bun.file(large).arrayBuffer()]));
+    const mov = join(dir, 'grow.mov');
+    await ffmpeg(['-r', '10', '-f', 'h264', '-i', joined, '-c', 'copy', '-f', 'mov', mov]);
+    expect((await probe('ffprobe', mov)).video).toMatchObject({ width: 320, height: 240 });
+
+    const info = await uploadOk(new Uint8Array(await Bun.file(mov).arrayBuffer()), { type: 'video/quicktime', name: 'grow.mov' });
+    const out = await saveTemp(await download(info.id), 'grow-out.mp4');
+    const sizes = await run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=width,height', '-of', 'csv=p=0', out], { timeoutMs: 30_000, captureStdout: true });
+    // The ten small frames, and none of the large ones scaled down.
+    // (ffprobe 7 ends a line with a comma when the frame has side data.)
+    expect(sizes.trim().split('\n').map((line) => line.replace(/,$/, ''))).toEqual(Array(10).fill('320,240'));
+  }, 60_000);
+
   test('a video too long to fit at a watchable bitrate is refused with a clear message', async () => {
     // 30 minutes at 1 fps and tiny size encodes fast but is still 30 minutes long.
     const src = join(dir, 'long.mp4');
@@ -298,6 +331,19 @@ describe('video and audio', () => {
     expect(json.message).toContain('too long');
     expect([...index.media.values()].some((m) => m.name === 'long.mp4' && m.status === 'failed')).toBe(true);
   }, 120_000);
+
+  test('Vorbis in WebM is encoded again, never copied: its header holds tags a copy would keep', async () => {
+    for (const [name, source, kind] of [
+      ['sound', ['-f', 'lavfi', '-i', 'sine=f=440:d=1'], 'audio/webm'],
+      ['clip', ['-f', 'lavfi', '-i', 'sine=f=440:d=1', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=5:d=1', '-c:v', 'libvpx'], 'video/webm'],
+    ] as const) {
+      const src = join(dir, `${name}.webm`);
+      await ffmpeg([...source, '-ac', '2', '-c:a', 'vorbis', '-strict', '-2', '-f', 'webm', src]);
+      const info = await uploadOk(new Uint8Array(await Bun.file(src).arrayBuffer()), { type: kind, name: `${name}.webm` });
+      const out = await saveTemp(await download(info.id), `${name}-out.mp4`);
+      expect((await probe('ffprobe', out)).audio?.codec).toBe('aac');
+    }
+  }, 60_000);
 
   test('audio over the limit is transcoded to AAC under it', async () => {
     const src = join(dir, 'big.wav');
@@ -520,11 +566,11 @@ function openForm(parts: FormPart[], to: { request: typeof app.request } = app) 
   });
   return {
     /** Sends what there is so far. The answer may come before the form ends. */
-    send: (did: string) =>
+    send: (did: string, session = 'test-session') =>
       to.request('/api/media', {
         method: 'POST',
         body,
-        headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, 'x-test-did': did },
+        headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, 'x-test-did': did, 'x-test-session': session },
         duplex: 'half',
       } as RequestInit),
     finish() {
@@ -555,6 +601,37 @@ describe('bounds on uploads', () => {
     const res = await form.send(CAROL);
     expect(res.status).toBe(403);
     form.finish();
+  });
+
+  test('the form has only its own fields, once each and short in all, refused as they arrive', async () => {
+    const refused = async (parts: FormPart[], message: string) => {
+      // Never finished: an answer that waited for the end of the form would never come.
+      const res = await openForm(parts).send(ALICE);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { message: string }).message).toContain(message);
+    };
+    await refused([...into(PRIVATE_GROUP), { field: 'x0', value: 'a' }], 'fields it should not have');
+    await refused([...into(PRIVATE_GROUP), { field: 'scopeId', value: PRIVATE_GROUP }], 'fields it should not have');
+    await refused([{ field: '', value: 'a' }], 'fields it should not have');
+    await refused([...into(PRIVATE_GROUP), { field: 'file', value: 'not a file' }], 'Choose a file');
+    // Each field under its own cap, all of them together over the total.
+    await refused([{ field: 'scopeKind', value: '€'.repeat(2000) }, { field: 'scopeId', value: '€'.repeat(2000) }], 'too long');
+    // A form as the app sends it is still taken.
+    const ok = openForm([...into(PRIVATE_GROUP), { field: 'alt', value: 'ü'.repeat(1000) }, { file: 'a.png', type: 'image/png', bytes: await smallPng() }]);
+    ok.finish();
+    expect((await ok.send(ALICE)).status).toBe(200);
+  });
+
+  test('a member of another deployment uploads to groups here, not to a profile', async () => {
+    const png = await smallPng();
+    // The federation home's sessions are the ones whose ID starts `fed:`.
+    const federated = (scope: FormPart[]) => {
+      const form = openForm([...scope, { file: 'a.png', type: 'image/png', bytes: png }]);
+      form.finish();
+      return form.send(ALICE, 'fed:abc');
+    };
+    expect((await federated([{ field: 'scopeKind', value: 'profile' }, { field: 'scopeId', value: '' }])).status).toBe(403);
+    expect((await federated(into(PRIVATE_GROUP))).status).toBe(200);
   });
 
   test('a person has only so many uploads under way', async () => {

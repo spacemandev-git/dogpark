@@ -160,10 +160,17 @@ function putRecord(asked: AskedFor, input: Record<string, unknown>): MemberWrite
     space = BOARD(ref.authority);
     collection = NSID.post;
     rkey = ref.rkey;
-    // A poll stays through an edit of its question. Only the home has it at hand.
+    // A poll stays through an edit of its question. Only the home has its end at hand; its options
+    // must be the ones the member was shown (`poll` in the request), or the home would have the
+    // member sign answers they never wrote.
     if (record.poll !== undefined) {
       const at = Date.parse(createdAt(record, false, now));
-      links.poll = pollRecord(pollFromRecord(record.poll, at) ?? refused('the poll is not valid'));
+      const poll = pollFromRecord(record.poll, at) ?? refused('the poll is not valid');
+      const shown = object(body.poll)?.options;
+      if (!Array.isArray(shown) || shown.length !== poll.options.length || shown.some((o, i) => o !== poll.options[i])) {
+        refused('a poll the member was not shown');
+      }
+      links.poll = pollRecord(poll);
     }
   } else if (asked.route === 'POST /api/comments') {
     const post = parseRecordUri(text(body.postUri));

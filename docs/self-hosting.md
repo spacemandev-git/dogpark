@@ -28,7 +28,8 @@ with sign-up by invite code only: read [Keep sign-up closed](#keep-sign-up-close
 ## What you need
 
 - **A server:** x86-64 (the group host image is amd64 only), 2 vCPU, 4 GB RAM, 20 GB disk or more,
-  with Docker Engine and Compose v2, and ports 80 and 443 open. About $5–10 a month at Hetzner,
+  with Docker Engine 27 or newer (the compose network uses IPv6, so visitors' own addresses reach
+  the rate limits) and Compose v2, and ports 80 and 443 open. About $5–10 a month at Hetzner,
   OVH or DigitalOcean.
 - **A domain** whose DNS you control.
 - **Email for the PDS** (confirmations, password resets): any SMTP service. Resend, Postmark and
@@ -144,7 +145,14 @@ Then:
    ```
 2. Put your DID in `SITE_ADMIN_DIDS` and `GROUP_HOST_ADMINS` in `.env`, then run
    `docker compose up -d`.
-3. Make the community with the slug you chose. Until then `<slug>.<domain>` answers 404.
+3. Make the community with the slug you chose, at `https://<domain>/start`. Until then
+   `<slug>.<domain>` answers 404. Only site admins can start a community here, so a stranger who
+   signs in cannot take the slug first; `SELF_HOSTED_OPEN_START=1` lets anyone who signs in start
+   one (three each).
+
+A self-hosted install has no limits, except one: what a person keeps in chats and in groups no
+community here owns is capped at 5 GB, as on the hosted platform, because anyone with an atproto
+account can sign in and the disk is shared with Postgres and the PDS.
 
 The PDS tells `bsky.network` about itself (`PDS_CRAWLERS`), and identities are registered at
 plc.directory, so accounts here are real atproto accounts that the rest of the network sees. The

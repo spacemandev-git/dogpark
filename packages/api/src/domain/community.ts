@@ -13,6 +13,7 @@ import type { LimitName } from '@dogpark/communities';
 import type { Context } from 'hono';
 import type { AppEnv, Deps, RequestCommunity } from '../context.ts';
 import { ApiError } from '../errors.ts';
+import { currentLimit } from './own-domain.ts';
 
 /** The request's community, as the site resolved it from the host. Null on the platform's site. */
 export function requestCommunity(c: Context<AppEnv>): RequestCommunity | null {
@@ -25,6 +26,8 @@ export function requestCommunity(c: Context<AppEnv>): RequestCommunity | null {
  */
 export function listedGroups(deps: Pick<Deps, 'communities'>, communityId: string | null, did: string): Set<string> {
   if (!communityId) return new Set();
+  // On a community's own domain, its own groups only: added ones stay at its platform address (own-domain.ts).
+  if (currentLimit()) return new Set(deps.communities.groupsOf(communityId));
   return new Set([...deps.communities.groupsOf(communityId), ...deps.communities.addedGroups(communityId, did)]);
 }
 

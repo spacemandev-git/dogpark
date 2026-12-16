@@ -257,6 +257,44 @@ recheck finally fails (docs/communities.md).
 A wildcard covers one level only: `alice.club.example.org`, not `a.b.club.example.org`, and not
 `club.example.org` itself, which keeps its own certificate.
 
+## Sessions on a community's own domain
+
+The domain is its owner's, not ours: they can point it at their own server whenever they like, and
+a browser that has signed in there sends its session cookie to whoever answers. So:
+
+- **Signing in** names the host on the Continue and terms steps, and says it is the community's own
+  domain and not run by the platform.
+- **A session made there** stores the domain row's ID (`sessions.domain_id`) and is good only while
+  that row is the verified one for the host and its last recheck passed (`misses = 0`). A later claim
+  of the same name is a new row, so it never revives an old session.
+- **A recheck that misses** (the TXT token gone, or the host not pointing here) stops those sessions
+  at once; a later pass brings them back. When DNS cannot be asked at all, the domain gets a day
+  since its last answer (`DNS_UNAVAILABLE_GRACE_MS`); after that every try is a miss, so an owner whose
+  servers fail only our resolver's questions is not given forever.
+- **Removing the domain, or its final failure,** deletes its sessions and its hand-off codes.
+- **What such a session can reach** is that community's own groups only: chats, the chat key and
+  its backup, and groups added from elsewhere (other communities, other deployments, `/remote`)
+  stay on the community's dogpark.space address. The account-wide things that would reach past the
+  community are refused there too: setting or clearing a location, push devices, a profile picture,
+  encrypted uploads, deleting files, signing out everywhere. The site's pages there never carry the
+  person's email or whether they are a site admin (`asSeenOnOwnDomain`). The request's host decides (`mount.ts` sets
+  `RequestCommunity.ownDomain` for any host that is one of the community's domains, whatever its
+  state), never anything the client sends.
+- **One place decides it,** `packages/api/src/domain/own-domain.ts`, and fails closed:
+  - every API route is named there, allowed or refused, and one not named is refused
+    (`src/lib/server/social/own-domain.test.ts` fails until a new route is named);
+  - every group an allowed request names (path, query, JSON body, a share token) must belong to the
+    community, and while it runs every other group counts as closed (`isClosed`, `rolesOf`), so
+    no one has powers there either;
+  - every live view and client call is named (a missing one does not compile). Chat views and
+    calls are refused; the rest are kept to the community's groups on every run, the person's key
+    backup and location are blanked, and notifications about anything else are not sent to
+    the stream. Marking notifications read marks only the community's.
+- **In the app** there, the chats pages, the "groups from other communities" part of Groups, and the
+  account-wide part of Settings show one line with a link to the dogpark.space address instead.
+- **Signing in** at an own domain cannot be turned into a session at the dogpark.space address: the
+  cookie is host-only, and a hand-off code is good for the host it was made for.
+
 ## What is not tested
 
 - No POST or DELETE has been sent to Fly from this repository. The deploy and the docs above are

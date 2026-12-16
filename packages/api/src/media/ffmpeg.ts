@@ -130,10 +130,13 @@ const rate = (value: unknown): number => {
   return a && b ? a / b : 0;
 };
 
-/** `demuxer` forces the input format, so a crafted file cannot select a playlist or concat demuxer. */
-export async function probe(ffprobe: string, path: string, demuxer?: string): Promise<ProbeResult> {
+/**
+ * `demuxer` forces the input format, so a crafted file cannot select a playlist or concat demuxer.
+ * `decoder` is input options for the frames ffprobe decodes to fill in what a header leaves out.
+ */
+export async function probe(ffprobe: string, path: string, demuxer?: string, decoder: string[] = []): Promise<ProbeResult> {
   const out = await run(
-    [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', ...(demuxer ? ['-f', demuxer] : []), '-print_format', 'json', '-show_format', '-show_streams', '-i', path],
+    [ffprobe, '-v', 'error', ...decoder, '-protocol_whitelist', 'file', ...(demuxer ? ['-f', demuxer] : []), '-print_format', 'json', '-show_format', '-show_streams', '-i', path],
     { timeoutMs: 60_000, captureStdout: true },
   );
   let json: { format?: { duration?: unknown; format_name?: unknown }; streams?: RawStream[] };

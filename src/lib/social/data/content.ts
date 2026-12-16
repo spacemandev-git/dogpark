@@ -4,7 +4,7 @@
  * one tells the person how it went.
  */
 
-import type { ContentView, SocialClient } from '@dogpark/client';
+import type { ContentView, PostView, SocialClient } from '@dogpark/client';
 import { NSID, buildFacets, type ContentInput, type Facet, type ReportReason, type ResolvedMention } from '@dogpark/shared';
 import type { PostActions } from '../actions.ts';
 import { act } from './act.ts';
@@ -52,7 +52,10 @@ export function postActions(find: (uri: string) => ContentView | undefined, clie
   return {
     onedit(uri, text) {
       const post = find(uri);
-      if (post) void act(() => client.feed.editPost(uri, editedContent(post, text)), 'Post updated.');
+      if (!post) return;
+      // The poll as shown goes along: a group's home elsewhere must not add or change one in an edit.
+      const poll = 'poll' in post && (post as PostView).poll ? { options: (post as PostView).poll!.options.map((o) => o.text) } : undefined;
+      void act(() => client.feed.editPost(uri, editedContent(post, text), poll), 'Post updated.');
     },
     ondelete(uri) {
       void act(() => client.feed.deletePost(uri), 'Post deleted.');

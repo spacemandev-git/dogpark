@@ -8,7 +8,7 @@ import { createTestDb, type TestDb } from '../db/testing.ts';
 import { completeSignIn } from '../core/signin.ts';
 import { createSession, getSessionUser } from '../core/sessions.ts';
 import type { PdsAdmin } from '../atproto/pds-admin.ts';
-import { onSignedOut, type SignedOut } from '../social/identity/signed-out.ts';
+import { onSignedOut, onSuspensionChanged, type SignedOut } from '../social/identity/signed-out.ts';
 import { AdminActionError, disableInvite, issueInvite, restoreAccount, signOutEverywhere, suspendAccount } from './actions.ts';
 
 let t: TestDb;
@@ -22,7 +22,7 @@ async function account(admin = false) {
 	n++;
 	const did = `did:plc:admintest${String(n).padStart(15, '0')}`;
 	const policy = { trustedEmailIssuers: ['https://pds.test'], adminEmails: admin ? [`a${n}@example.com`] : [], adminDids: [] };
-	const { account } = await completeSignIn(t.sql, { did, handle: `a${n}.pack.dogpark.space`, pdsUrl: null, issuer: 'https://pds.test', email: `a${n}@example.com`, emailConfirmed: true }, policy);
+	const { account } = await completeSignIn(t.sql, { did, handle: `a${n}.pack.dogpark.space`, pdsUrl: 'https://pds.test', issuer: 'https://pds.test', email: `a${n}@example.com`, emailConfirmed: true }, policy);
 	return account;
 }
 const auditOf = async (id: string) => [
@@ -38,6 +38,9 @@ test('suspending ends every session, the hand-off codes and the OAuth session, a
 	await t.sql`INSERT INTO oauth_sessions (did, value) VALUES (${target.did}, 'sealed')`;
 	const heard: SignedOut[] = [];
 	const stop = onSignedOut((e) => void heard.push(e));
+	// What they wrote is hidden, and shown again, when this is heard.
+	let suspensions = 0;
+	const stopSuspensions = onSuspensionChanged(() => void suspensions++);
 	const revoked: string[] = [];
 
 	const { sessionsEnded } = await suspendAccount(t.sql, { actorId: admin.id, accountId: target.id, reason: 'spam' }, { revokeOAuth: async (did) => void revoked.push(did) });
@@ -49,9 +52,12 @@ test('suspending ends every session, the hand-off codes and the OAuth session, a
 	expect((await t.sql`SELECT 1 FROM oauth_sessions WHERE did = ${target.did}`).length).toBe(0);
 	expect(revoked).toEqual([target.did]);
 	expect(heard).toEqual([{ did: target.did, sessionId: null }]);
+	expect(suspensions).toBe(1);
 	expect(await auditOf(target.id)).toEqual([{ action: 'account.suspend', actorId: admin.id }]);
 
 	await restoreAccount(t.sql, { actorId: admin.id, accountId: target.id });
+	expect(suspensions).toBe(2);
+	stopSuspensions();
 	expect((await auditOf(target.id)).map((a) => a.action)).toEqual(['account.suspend', 'account.restore']);
 });
 

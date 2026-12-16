@@ -30,9 +30,11 @@
     canCreate?: boolean;
     /** Groups added from other communities, shown apart. */
     outside?: Snippet;
+    /** On the community's own domain: groups from elsewhere are not here. */
+    ownDomain?: boolean;
   }
 
-  let { query = $bindable(''), results, searchStatus = 'ready', myGroups, suggested, suggestedStatus = 'ready', statusOf, onsearch, onretry, communityName, canCreate = true, outside }: Props = $props();
+  let { query = $bindable(''), results, searchStatus = 'ready', myGroups, suggested, suggestedStatus = 'ready', statusOf, onsearch, onretry, communityName, canCreate = true, outside, ownDomain = false }: Props = $props();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function oninput() {
@@ -55,7 +57,7 @@
   </div>
 {/snippet}
 
-<PageHeader title="Groups" subtitle={`Groups in ${communityName}, and the ones you added from elsewhere.`}>
+<PageHeader title="Groups" subtitle={ownDomain ? `Groups in ${communityName}.` : `Groups in ${communityName}, and the ones you added from elsewhere.`}>
   {#snippet actions()}{#if canCreate}<Button variant="primary" icon="plus" href="/groups/new">Create a group</Button>{/if}{/snippet}
 </PageHeader>
 

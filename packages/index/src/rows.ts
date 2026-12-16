@@ -349,7 +349,7 @@ export interface ChatRow {
   id: string;
   /** `dm` or `group`. */
   kind: string;
-  /** Encrypted with the chat key of `keyedEpoch`: base64url of nonce followed by ciphertext. Empty for a DM. */
+  /** Encrypted with the chat key of `titleEpoch`: base64url of nonce followed by ciphertext. Empty for a DM. */
   title: string;
   createdBy: string;
   createdAt: number;
@@ -364,6 +364,12 @@ export interface ChatRow {
    * before this column) reads as `keyEpoch`.
    */
   keyedEpoch: number;
+  /**
+   * The epoch whose key `title` is encrypted with. 0 or absent reads as `keyedEpoch`. Only an
+   * owner or admin sets the title; when an ordinary member supplies a new key (after someone
+   * left), the title stays as it was, under the key it was written with.
+   */
+  titleEpoch?: number;
 }
 
 /** Enforces one DM per pair of people. */

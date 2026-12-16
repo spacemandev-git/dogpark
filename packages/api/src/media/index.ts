@@ -15,4 +15,6 @@ export function createMediaService(base: Omit<Deps, 'media'>, options?: MediaOpt
 export const mediaRoutes: RoutesPart = (deps, auth) => createMediaRoutes(deps, auth);
 
 export { createMediaCore, createMediaRoutes };
+/** The one queue every picture the process decodes waits in: the site's own avatar and icon uploads too. */
+export { imageQueue } from './process.ts';
 export type { MediaOptions };

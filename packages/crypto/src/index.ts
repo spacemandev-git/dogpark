@@ -38,6 +38,11 @@
  *     Anyone with the backup can guess passphrases offline at the cost of one scrypt run per guess
  *     (64 MiB, about 66 ms on a laptop by default). A short or guessable passphrase can be
  *     cracked; the strength rule (`checkPassphrase`) only refuses the worst ones.
+ *   - The operator also serves the JavaScript that does all of this. Whoever runs the server can
+ *     send a browser code that reads keys and messages as they are used, and nothing in this
+ *     package can tell. These properties hold against the database and a server that only stores
+ *     and relays; against an operator willing to change the app, they hold only as long as the app
+ *     people run is the one published.
  *   - A device that is compromised (malware, a stolen unlocked phone) exposes everything on it.
  *     JavaScript cannot reliably erase secrets from memory (see `wipe`).
  *   - Removing a member stops them reading future epochs, but not what they already saw or saved.
@@ -94,6 +99,6 @@ export {
   type MessageContext,
   type TitleContext,
 } from './message.ts';
-export { validateChatPayload, canonicalJson, PAYLOAD_MAX_BYTES } from './payload.ts';
+export { validateChatPayload, canonicalJson, chatFileOpening, PAYLOAD_MAX_BYTES } from './payload.ts';
 export { encryptMedia, encryptMediaChunked, decryptMedia, MEDIA_CHUNK_SIZE, type EncryptedMedia, type MediaProgress } from './media.ts';
 export { safetyNumber, type SafetyNumber } from './safety.ts';

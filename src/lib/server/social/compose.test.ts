@@ -319,6 +319,30 @@ test('the address the site reads reaches the hub through fetch: streams from one
 	await until(() => social.hub.stats().connections, (n) => n <= before, 'the streams closed');
 });
 
+test('suspending a community closes its groups in open views of every app at once; restoring opens them', async () => {
+	const kay = await person('kay');
+	const made = await api(kay, 'POST', '/api/groups', { name: 'Shut', address: 'shut-a', visibility: 'public', joinPolicy: 'open', listed: true });
+	const groupDid = made.body.group.did as string;
+	await api(kay, 'POST', '/api/posts', { groupDid, text: 'Still here' });
+	// The community as the database holds it, which the views read; the directory tells the hub.
+	const id = '00000000-0000-4000-8000-0000000000aa';
+	await wide`INSERT INTO community_slugs (slug, community_id, taken_at) VALUES ('shut-a', ${id}, now())`;
+	await wide`INSERT INTO communities (id, slug, name, accent, status, provision_step, provision_key, created_by, created_at, updated_at)
+		VALUES (${id}, 'shut-a', 'Shut', '#88aaff', 'provisioning', 'active', 'k', ${kay.did}, now(), now())`;
+	await wide`INSERT INTO community_groups (group_did, community_id, claimed_at) VALUES (${groupDid}, ${id}, now())`;
+	const fromB = watch(client(kay, 'b'), 'group_posts', [groupDid, 20]);
+	await fromB.until((rows) => rows.length === 1, 'the post, before');
+	try {
+		await wide`UPDATE communities SET status = 'suspended' WHERE id = ${id}`;
+		communities.setStatus('a', 'suspended');
+		await fromB.until((rows) => rows.length === 0, 'closed in another community’s app');
+	} finally {
+		await wide`UPDATE communities SET status = 'provisioning' WHERE id = ${id}`;
+		communities.setStatus('a', 'active');
+	}
+	await fromB.until((rows) => rows.length === 1, 'open again');
+});
+
 test('nothing was logged as an error along the way', () => {
 	expect(log.lines.filter((line) => line.level === 'error')).toEqual([]);
 });

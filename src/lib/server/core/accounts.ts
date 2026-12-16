@@ -29,6 +29,15 @@ export function toSessionUser(account: Account, sessionId: string): SessionUser 
 	};
 }
 
+/**
+ * The signed-in person as a community's own domain may know them. Whoever holds that domain could
+ * answer for it and replay a cookie sent there, and every page carries `data.user`: so nothing of
+ * the account that the community could not see anyway.
+ */
+export function asSeenOnOwnDomain(user: SessionUser): SessionUser {
+	return { ...user, email: null, emailVerified: false, isSiteAdmin: false };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Postgres raises on a malformed uuid; routes check first and answer 404 instead. */

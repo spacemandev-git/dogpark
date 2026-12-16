@@ -355,7 +355,8 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 
 		getUser: (did) => copyOf(t.user.get(did)),
 		getUserByHandle: (handle) => {
-			// Two rows share a handle only while it moves from one DID to another: the newer holds it.
+			// A handle is only ever stored once it resolves both ways, so two rows share one only after
+			// it moved from one DID to another: the newer holds it. The older may never come back.
 			let found: SocialRows['user'] | undefined;
 			for (const user of t.user.find(['handle'], handle)) if (!found || user.updatedAt > found.updatedAt) found = user;
 			return copyOf(found);
@@ -462,6 +463,20 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		getPost: (uri) => one('post', uri),
 		getComment: (uri) => one('comment', uri),
 		getChannelMessage: (uri) => one('channel_message', uri),
+		findMediaCarrier: async (groupDid, authorDid, mediaId) => {
+			const needle = `"id":"${mediaId}"`;
+			const [row] = await query(
+				() => db<{ kind: 'post' | 'comment' | 'channel_message'; uri: string }[]>`
+					SELECT kind, uri FROM (
+						(SELECT 1 AS n, 'post' AS kind, uri FROM social_posts WHERE author_did = ${authorDid} AND group_did = ${groupDid} AND strpos(media, ${needle}) > 0 ORDER BY uri LIMIT 1)
+						UNION ALL
+						(SELECT 2, 'comment', uri FROM social_comments WHERE group_did = ${groupDid} AND author_did = ${authorDid} AND strpos(media, ${needle}) > 0 ORDER BY uri LIMIT 1)
+						UNION ALL
+						(SELECT 3, 'channel_message', uri FROM social_channel_messages WHERE group_did = ${groupDid} AND author_did = ${authorDid} AND strpos(media, ${needle}) > 0 ORDER BY uri LIMIT 1)
+					) found ORDER BY n LIMIT 1`
+			);
+			return row ? { kind: row.kind, uri: row.uri } : undefined;
+		},
 		listPosts: (groupDid) => many('post', db`group_did = ${groupDid}`, db`seq`),
 		listComments: (groupDid) => many('comment', db`group_did = ${groupDid}`, db`created_at, uri`),
 		listChannelMessages: (channelId) => many('channel_message', db`channel_id = ${channelId}`, db`seq`),
@@ -482,26 +497,32 @@ export async function createPgServiceIndex(options: PgServiceIndexOptions): Prom
 		putPushDevice: (row) => write((tx, c) => writes.putPushDevice(tx, c, row)),
 		deletePushDevice: (id) => write((tx, c) => writes.deletePushDevice(tx, c, id)),
 		putGroup: (row) => write((tx, c) => writes.putGroup(tx, c, row)),
+		updateGroup: (did, changes) => write((tx, c) => writes.updateGroup(tx, c, did, changes)),
 		deleteGroup: (did) => write((tx, c) => writes.deleteGroup(tx, c, did)),
 		putRole: (row) => write((tx, c) => writes.putRole(tx, c, row)),
 		deleteRole: (groupDid, roleId) => write((tx, c) => writes.deleteRole(tx, c, groupDid, roleId)),
 		putMembership: (row) => write((tx, c) => writes.putMembership(tx, c, row)),
+		updateMembership: (groupDid, memberDid, changes) => write((tx, c) => writes.updateMembership(tx, c, groupDid, memberDid, changes)),
 		deleteMembership: (groupDid, memberDid) => write((tx, c) => writes.deleteMembership(tx, c, groupDid, memberDid)),
 		putInvite: (row) => write((tx, c) => writes.putInvite(tx, c, row)),
 		deleteInvite: (groupDid, memberDid) => write((tx, c) => writes.deleteInvite(tx, c, groupDid, memberDid)),
 		putJoinRequest: (row) => write((tx, c) => writes.putJoinRequest(tx, c, row)),
 		deleteJoinRequest: (groupDid, memberDid) => write((tx, c) => writes.deleteJoinRequest(tx, c, groupDid, memberDid)),
 		putPost: (row) => write((tx, c) => writes.putPost(tx, c, row)),
+		updatePost: (uri, changes) => write((tx, c) => writes.updatePost(tx, c, uri, changes)),
 		setPollVote: (postUri, voterDid, option, at) => write((tx, c) => writes.setPollVote(tx, c, postUri, voterDid, option, at)),
 		deletePost: (uri) => write((tx, c) => writes.deletePost(tx, c, uri)),
 		putComment: (row) => write((tx, c) => writes.putComment(tx, c, row)),
+		updateComment: (uri, changes) => write((tx, c) => writes.updateComment(tx, c, uri, changes)),
 		deleteComment: (uri) => write((tx, c) => writes.deleteComment(tx, c, uri)),
 		setHidden: (uri, hidden) => write((tx, c) => writes.setHidden(tx, c, uri, hidden)),
 		putChannel: (row) => write((tx, c) => writes.putChannel(tx, c, row)),
+		updateChannel: (id, changes) => write((tx, c) => writes.updateChannel(tx, c, id, changes)),
 		deleteChannel: (channelId) => write((tx, c) => writes.deleteChannel(tx, c, channelId)),
 		putChannelMessage: (row) => write((tx, c) => writes.putChannelMessage(tx, c, row)),
 		deleteChannelMessage: (uri) => write((tx, c) => writes.deleteChannelMessage(tx, c, uri)),
 		putEvent: (row) => write((tx, c) => writes.putEvent(tx, c, row)),
+		updateEvent: (uri, changes) => write((tx, c) => writes.updateEvent(tx, c, uri, changes)),
 		deleteEvent: (uri) => write((tx, c) => writes.deleteEvent(tx, c, uri)),
 		setRsvp: (input) => write((tx, c) => writes.setRsvp(tx, c, input)),
 		deleteRsvp: (eventUri, did) => write((tx, c) => writes.deleteRsvp(tx, c, eventUri, did)),

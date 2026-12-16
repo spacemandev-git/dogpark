@@ -136,6 +136,30 @@ describe('key lifecycle', () => {
     await tablet.social.e2ee.unlock('a brand new passphrase');
     expect((await waitFor(tablet.social.e2ee.state, (s) => s.status === 'ready')).status).toBe('ready');
   });
+
+  test('removing the chat key leaves nobody named on the device, and a key swapped meanwhile still shows', async () => {
+    const { backend, alice, bob } = await setUp();
+    const chatId = await alice.social.chats.openDm(BOB);
+    await alice.social.chats.send(chatId, { text: 'hello' });
+    await messagesOf(bob, chatId, (m) => m.length === 1);
+    await chatOf(alice, chatId, (c) => c.other?.e2eePublicKey !== '');
+    await until(() => (alice.platform.storageData.get(`dogpark.e2eePins.${ALICE}`) ?? '').includes(BOB), 'Bob to be pinned');
+
+    await alice.social.e2ee.forgetDevice();
+    // Whoever uses this browser next learns from it no one Alice talks to.
+    for (const [name, value] of alice.platform.storageData) expect(`${name}=${value}`).not.toContain(BOB);
+    // While her key is away, the server publishes one of its own for Bob, and her app shows the chat.
+    const swapped = crypto().generateIdentity().publicKey;
+    backend.server.write((t) => void (t.user.find((u) => u.did === BOB)!.e2eePublicKey = swapped));
+    const list = watch(alice.social.chats.chats);
+    await chatOf(alice, chatId, (c) => c.other?.e2eePublicKey === swapped);
+    // Back with her key, the device still remembers the one it first saw for Bob.
+    await alice.social.e2ee.unlock(PASS);
+    await waitFor(alice.social.e2ee.state, (s) => s.status === 'ready');
+    expect((await chatOf(alice, chatId, (c) => c.changedKeys.length === 1)).changedKeys[0]!.did).toBe(BOB);
+    await expect(alice.social.chats.createGroup('Walkers', [BOB])).rejects.toMatchObject({ code: 'keyChanged' });
+    list.off();
+  });
 });
 
 describe('chat engine', () => {
@@ -535,8 +559,224 @@ describe('what the server cannot do', () => {
       t.chatMember.push({ id: `${chatId}#${MALLORY}`, chatId, memberDid: MALLORY, role: 'member', addedBy: BOB, joinedAt: Date.now(), joinedSeq: 0, lastReadSeq: 0, muted: false });
       for (const k of forged) t.chatKey.push({ id: `${chatId}#2#${k.did}`, chatId, recipientDid: k.did, epoch: 2, wrappedKey: k.wrappedKey, wrappedBy: MALLORY });
     });
-    await expect(alice.social.chats.send(chatId, { text: 'who is Mallory?' })).rejects.toMatchObject({ code: 'keyUnavailable' });
+    // Alice runs the chat, so a key that does not open is one she would start again from her own;
+    // but not for Mallory, whom that key was not made for.
+    await expect(alice.social.chats.send(chatId, { text: 'who is Mallory?' })).rejects.toMatchObject({ code: 'untrusted' });
+    await expect(bob.social.chats.send(chatId, { text: 'who is Mallory?' })).rejects.toMatchObject({ code: 'keyUnavailable' });
     expect(backend.server.tables.chatMessage.length).toBe(before);
+    expect(backend.server.tables.chatKey.filter((k) => k.recipientDid === MALLORY && k.wrappedBy !== MALLORY)).toEqual([]);
+  });
+
+  test('a group chat: an account the server added cannot give a device its key by skipping an epoch', async () => {
+    const { backend, alice, bob } = await setUp();
+    const chatId = await alice.social.chats.createGroup('Morning walkers', [BOB]);
+    await alice.social.chats.send(chatId, { text: 'hello' });
+    await messagesOf(bob, chatId, (m) => m.length === 1);
+    const before = backend.server.tables.chatMessage.length;
+
+    // As above, but at epoch 3, as if Alice and Bob had each missed one: no link is owed to a key
+    // a device never had.
+    const c = crypto();
+    const mallory = addMallory(backend);
+    const forged = c.wrapForMembers(c.newChatKey(), mallory, [ALICE, BOB, MALLORY].map((did) => published(backend, did)), { chatId, epoch: 3 }, null);
+    backend.server.write((t) => {
+      const chat = t.chat.find((x) => x.id === chatId)!;
+      chat.keyEpoch = 3;
+      chat.keyedEpoch = 3;
+      t.chatMember.push({ id: `${chatId}#${MALLORY}`, chatId, memberDid: MALLORY, role: 'member', addedBy: BOB, joinedAt: Date.now(), joinedSeq: 0, lastReadSeq: 0, muted: false });
+      for (const k of forged) t.chatKey.push({ id: `${chatId}#3#${k.did}`, chatId, recipientDid: k.did, epoch: 3, wrappedKey: k.wrappedKey, wrappedBy: MALLORY });
+    });
+    for (const person of [alice, bob]) {
+      expect((await chatOf(person, chatId, (x) => x.unknownKey !== null)).unknownKey).toMatchObject({ epoch: 3, from: { did: MALLORY } });
+      await expect(person.social.chats.send(chatId, { text: 'who is Mallory?' })).rejects.toMatchObject({ code: 'untrusted' });
+    }
+    expect(backend.server.tables.chatMessage.length).toBe(before);
+    expect(backend.server.tables.chatKey.filter((k) => k.recipientDid === MALLORY && k.wrappedBy !== MALLORY)).toEqual([]);
+  });
+
+  test('someone added back reads on by themselves when the person who did it was in the chat, and after saying so when not', async () => {
+    const { alice, bob, carol } = await setUp({ people: 3 });
+    const chatId = await alice.social.chats.createGroup('Morning walkers', [BOB]);
+    await alice.social.chats.send(chatId, { text: 'one' });
+    await messagesOf(bob, chatId, (m) => m.length === 1);
+
+    // Alice, whom Bob knows from the chat, removes him and adds him back.
+    await alice.social.chats.removeMember(chatId, BOB);
+    await alice.social.chats.addMembers(chatId, [BOB]);
+    await alice.social.chats.send(chatId, { text: 'two' });
+    await messagesOf(bob, chatId, (m) => texts(m).includes('two'));
+    expect((await chatOf(bob, chatId)).unknownKey).toBeNull();
+
+    // Then again, but Carol, who joined while he was out, is the one who adds him.
+    await alice.social.chats.removeMember(chatId, BOB);
+    await alice.social.chats.addMembers(chatId, [CAROL]);
+    await alice.social.chats.setRole(chatId, CAROL, 'admin');
+    await chatOf(carol, chatId, (c) => c.canManage && c.titleStatus === 'ok');
+    await carol.social.chats.addMembers(chatId, [BOB]);
+    await carol.social.chats.send(chatId, { text: 'three' });
+    const { unknownKey } = await chatOf(bob, chatId, (c) => c.unknownKey !== null);
+    expect(unknownKey!.from.did).toBe(CAROL);
+    await expect(bob.social.chats.send(chatId, { text: 'who are you?' })).rejects.toMatchObject({ code: 'untrusted' });
+    // What is accepted is the key that was shown, by the person who was shown.
+    await expect(bob.social.chats.acceptNewKey(chatId, unknownKey!.epoch, ALICE)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(bob.social.chats.acceptNewKey(chatId, unknownKey!.epoch - 1, CAROL)).rejects.toMatchObject({ code: 'conflict' });
+    await bob.social.chats.acceptNewKey(chatId, unknownKey!.epoch, CAROL);
+    await messagesOf(bob, chatId, (m) => texts(m).includes('three'));
+    expect(await chatOf(bob, chatId, (c) => c.unknownKey === null)).toMatchObject({ keyProblem: null, title: 'Morning walkers' });
+    await bob.social.chats.send(chatId, { text: 'four' });
+    await messagesOf(alice, chatId, (m) => texts(m).includes('four'));
+  });
+
+  test('a chat someone "left" is never given its next key for somebody the server added', async () => {
+    for (const kind of ['group', 'dm'] as const) {
+      const { backend, alice, bob } = await setUp();
+      const chatId = kind === 'group' ? await alice.social.chats.createGroup('Secret title', [BOB]) : await alice.social.chats.openDm(BOB);
+      // Both apps open, as an app on screen supplies a missing key by itself.
+      const lists = [watch(alice.social.chats.chats), watch(bob.social.chats.chats)];
+      await alice.social.chats.send(chatId, { text: 'before' });
+      await messagesOf(bob, chatId, (m) => m.length === 1);
+
+      // The server adds an account of its own and moves the chat on as if someone had left.
+      addMallory(backend);
+      backend.server.write((t) => {
+        t.chatMember.push({ id: `${chatId}#${MALLORY}`, chatId, memberDid: MALLORY, role: 'member', addedBy: BOB, joinedAt: Date.now(), joinedSeq: 0, lastReadSeq: 0, muted: false });
+        const chat = t.chat.find((x) => x.id === chatId)!;
+        chat.keyedEpoch = chat.keyEpoch;
+        chat.keyEpoch += 1;
+      });
+      // Each device says so in the chat, and refuses when asked to send or change it.
+      for (const person of [alice, bob]) expect((await chatOf(person, chatId, (c) => c.keyProblem !== null)).keyProblem).toMatch(/shown in this chat|not between/);
+      await expect(alice.social.chats.send(chatId, { text: 'top secret' })).rejects.toMatchObject({ code: 'untrusted' });
+      await expect(bob.social.chats.send(chatId, { text: 'top secret' })).rejects.toMatchObject({ code: 'untrusted' });
+      if (kind === 'group') await expect(alice.social.chats.addMembers(chatId, [CAROL])).rejects.toMatchObject({ code: 'untrusted' });
+      expect(backend.server.calls.filter((c) => c.reducer === 'rekey_chat' || c.reducer === 'add_chat_members')).toEqual([]);
+      expect(backend.server.tables.chatKey.filter((k) => k.recipientDid === MALLORY)).toEqual([]);
+
+      // Without the stranger, the people the last key was made for get the next one as usual.
+      backend.server.write((t) => void (t.chatMember = t.chatMember.filter((m) => m.memberDid !== MALLORY)));
+      await alice.social.chats.send(chatId, { text: 'after' });
+      // (The refused sends stay on each device, marked failed, until retried or discarded.)
+      const sent = (m: ChatMessageView[]) => m.filter((x) => x.delivery === 'sent');
+      expect(texts(sent(await messagesOf(bob, chatId, (m) => sent(m).length === 2)))).toEqual(['before', 'after']);
+      expect((await chatOf(alice, chatId)).keyProblem).toBeNull();
+      for (const list of lists) list.off();
+    }
+  });
+
+  test('keys kept before lists were kept: the list is learned from a key it matches, never taken on trust', async () => {
+    const { backend, alice, bob, carol } = await setUp({ people: 3 });
+    const chatId = await alice.social.chats.createGroup('Trail crew', [BOB, CAROL]);
+    await alice.social.chats.send(chatId, { text: 'all three' });
+    await messagesOf(bob, chatId, (m) => m.length === 1);
+    await messagesOf(carol, chatId, (m) => m.length === 1);
+    // Alice's phone as an older version left it: keys kept with no list of the people they were for.
+    const kept = JSON.parse(alice.platform.storageData.get(`dogpark.chatKeys.${ALICE}`)!) as Record<string, { s: string; by: string; m?: string[] }>;
+    expect(kept[`${chatId}#1`]!.m?.slice().sort()).toEqual([ALICE, BOB, CAROL]);
+    const older = async () => {
+      const phone = backend.person(ALICE, crypto());
+      for (const name of [`dogpark.e2ee.${ALICE}`]) phone.platform.secureData.set(name, alice.platform.secureData.get(name)!);
+      phone.platform.storageData.set(`dogpark.e2eePins.${ALICE}`, alice.platform.storageData.get(`dogpark.e2eePins.${ALICE}`)!);
+      phone.platform.storageData.set(`dogpark.chatKeys.${ALICE}`, JSON.stringify(Object.fromEntries(Object.entries(kept).map(([id, { s, by }]) => [id, { s, by }]))));
+      await phone.social.init();
+      await waitFor(phone.social.e2ee.state, (st) => st.status === 'ready');
+      return phone;
+    };
+
+    // Started while the chat still shows the people its key was made for: it learns the list then.
+    const phone = await older();
+    expect(texts(await messagesOf(phone, chatId, (m) => m.length === 1))).toEqual(['all three']);
+    await until(() => !!JSON.parse(phone.platform.storageData.get(`dogpark.chatKeys.${ALICE}`) ?? '{}')[`${chatId}#1`]?.m, 'the list to be kept');
+
+    // Started after Carol left, with nothing it can check the list against: it will not supply the
+    // key itself, says why, and reads on once somebody who can has.
+    backend.server.write((t) => {
+      const chat = t.chat.find((c) => c.id === chatId)!;
+      t.chatMember = t.chatMember.filter((m) => !(m.chatId === chatId && m.memberDid === CAROL));
+      chat.keyedEpoch = chat.keyEpoch;
+      chat.keyEpoch += 1;
+    });
+    const unsure = await older();
+    expect((await chatOf(unsure, chatId, (c) => c.keyProblem !== null)).keyProblem).toContain('cannot tell who');
+    await expect(unsure.social.chats.send(chatId, { text: 'from the old phone' })).rejects.toMatchObject({ code: 'untrusted' });
+    // The other phone learned the list while the chat still showed Carol, so it supplies the key.
+    await phone.social.chats.send(chatId, { text: 'Carol left' });
+    const sent = (m: ChatMessageView[]) => m.filter((x) => x.delivery === 'sent');
+    expect(texts(sent(await messagesOf(unsure, chatId, (m) => sent(m).length === 2)))).toEqual(['all three', 'Carol left']);
+    await unsure.social.chats.send(chatId, { text: 'from the old phone' });
+    expect(texts(await messagesOf(bob, chatId, (m) => m.length === 3))).toEqual(['all three', 'Carol left', 'from the old phone']);
+  });
+
+  test('a member cannot break a group chat for good: its owner starts again from the key they trust', async () => {
+    const { backend, alice, bob, carol } = await setUp({ people: 3 });
+    const chatId = await alice.social.chats.createGroup('Organisers', [BOB, CAROL]);
+    await alice.social.chats.send(chatId, { text: 'hi' });
+    await messagesOf(bob, chatId, (m) => m.length === 1);
+    await messagesOf(carol, chatId, (m) => m.length === 1);
+    // Carol, an ordinary member, moves the chat to a key that opens for nobody.
+    const epoch = backend.server.tables.chat.find((c) => c.id === chatId)!.keyEpoch;
+    await carol.realtime().call('rekey_chat', { chatId, newEpoch: epoch + 1, title: 'AAAA', keys: [ALICE, BOB, CAROL].map((did) => ({ did, wrappedKey: 'AAAA' })) });
+
+    // Bob cannot send, and is told who can help; the name is still the one Alice gave it.
+    await expect(bob.social.chats.send(chatId, { text: 'hello?' })).rejects.toMatchObject({ code: 'keyUnavailable' });
+    expect((await chatOf(bob, chatId, (c) => c.keyProblem !== null)).keyProblem).toContain('owner or an admin');
+    expect((await chatOf(bob, chatId, (c) => c.titleStatus === 'ok')).title).toBe('Organisers');
+    // Alice runs the chat: her next message gives it a key again, built on the last one she trusts.
+    await alice.social.chats.send(chatId, { text: 'still here' });
+    await alice.social.chats.removeMember(chatId, CAROL);
+    await alice.social.chats.rename(chatId, 'Organisers 2');
+    const sent = (m: ChatMessageView[]) => m.filter((x) => x.delivery === 'sent');
+    expect(texts(sent(await messagesOf(bob, chatId, (m) => sent(m).length === 2)))).toEqual(['hi', 'still here']);
+    await bob.social.chats.send(chatId, { text: 'back' });
+    expect(texts(await messagesOf(alice, chatId, (m) => m.length === 3))).toEqual(['hi', 'still here', 'back']);
+    expect((await chatOf(bob, chatId, (c) => c.title === 'Organisers 2')).keyProblem).toBeNull();
+    expect(backend.server.tables.chatKey.some((k) => k.recipientDid === CAROL && k.epoch > epoch + 1)).toBe(false);
+  });
+
+  test('nor split it: people given different keys by a member meet again at the owner\'s next one', async () => {
+    const { backend, alice, bob, carol } = await setUp({ people: 3 });
+    const chatId = await alice.social.chats.createGroup('Organisers', [BOB, CAROL]);
+    await alice.social.chats.send(chatId, { text: 'hi' });
+    for (const person of [bob, carol]) await messagesOf(person, chatId, (m) => m.length === 1);
+    // Carol gives Bob a key that is good and Alice one that is not.
+    const run = backend.server.runReducer.bind(backend.server);
+    backend.server.runReducer = ((did: string, reducer: keyof ClientReducers, args: ClientReducers[keyof ClientReducers]) =>
+      run(did, reducer, (reducer === 'rekey_chat' && did === CAROL ? { ...(args as ClientReducers['rekey_chat']), keys: (args as ClientReducers['rekey_chat']).keys.map((k) => (k.did === ALICE ? { ...k, wrappedKey: 'AAAA' } : k)) } : args) as never)) as typeof backend.server.runReducer;
+    await carol.social.e2ee.acceptKey(BOB, published(backend, BOB).publicKey);
+    await chatOf(bob, chatId, (c) => c.keyEpoch === 2 && c.keyProblem === null);
+    await bob.social.chats.send(chatId, { text: 'only Carol can read this' });
+
+    // Alice starts again from the key before, and Bob follows her though his device trusts the one
+    // between: she was among the people that key was made for.
+    await alice.social.chats.send(chatId, { text: 'from Alice' });
+    await messagesOf(bob, chatId, (m) => texts(m).includes('from Alice'));
+    await bob.social.chats.send(chatId, { text: 'from Bob' });
+    await messagesOf(alice, chatId, (m) => texts(m).includes('from Bob'));
+  });
+
+  test('an ordinary member supplying a key cannot rename the chat, and a name that will not open never blocks a removal', async () => {
+    const { backend, alice, bob, carol, dave } = await setUp({ people: 4 });
+    const chatId = await alice.social.chats.createGroup('Organisers', [BOB, CAROL, DAVE]);
+    await alice.social.chats.send(chatId, { text: 'hi' });
+    for (const person of [carol, dave]) await messagesOf(person, chatId, (m) => m.length === 1);
+    // Dave leaves and Carol supplies the next key, with a name of her own slipped in on the way.
+    const run = backend.server.runReducer.bind(backend.server);
+    backend.server.runReducer = ((did: string, reducer: keyof ClientReducers, args: ClientReducers[keyof ClientReducers]) =>
+      run(did, reducer, (reducer === 'rekey_chat' && did === CAROL ? { ...(args as ClientReducers['rekey_chat']), title: 'AAAA' } : args) as never)) as typeof backend.server.runReducer;
+    await dave.social.chats.leave(chatId);
+    await carol.social.chats.send(chatId, { text: 'Dave left' });
+    expect(backend.server.calls.some((c) => c.reducer === 'rekey_chat' && c.did === CAROL)).toBe(true);
+    expect((await chatOf(bob, chatId, (c) => c.keyEpoch === 3 && c.titleStatus === 'ok')).title).toBe('Organisers');
+
+    // An owner's own key change with a name nobody can read (a device of an older version, say).
+    backend.server.write((t) => {
+      const chat = t.chat.find((c) => c.id === chatId)!;
+      chat.title = 'AAAA';
+      chat.titleEpoch = 0;
+    });
+    await alice.social.chats.removeMember(chatId, CAROL);
+    expect((await chatOf(bob, chatId, (c) => c.keyEpoch === 4)).members.map((m) => m.did).sort()).toEqual([ALICE, BOB]);
+    await alice.social.chats.rename(chatId, 'Two of us');
+    expect((await chatOf(bob, chatId, (c) => c.titleStatus === 'ok')).title).toBe('Two of us');
   });
 
   test('a chat whose member list is not the one its key was made for is not sent to', async () => {

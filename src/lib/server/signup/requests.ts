@@ -1,14 +1,20 @@
 /**
  * Asking for an account, for people whose address is in a country sign-up is not open to
  * (`SIGNUP_COUNTRIES`). They say who they are; the people who run the community they came from
- * decide (site admins, when they came to the platform itself); a yes makes the single-use code
- * their own link then shows them the sign-up form with. Nothing here touches SvelteKit.
+ * decide, once a site admin has allowed that community to (`communities.approves_signups`);
+ * otherwise, and when they came to the platform itself, site admins do. A yes makes the single-use
+ * code their own link then shows them the sign-up form with. Nothing here touches SvelteKit.
+ *
+ * Yeses are counted per day from the rows themselves, apart from the ordinary form's
+ * `SIGNUPS_PER_DAY`: a few per community (`APPROVALS_PER_COMMUNITY_PER_DAY`) and a total for
+ * everyone (`APPROVALS_PER_DAY`), so neither one community nor all of them can mint many accounts.
  *
  * The email address is used once, to say yes, and is gone as soon as somebody has decided. Those
  * who decide never see it (the privacy notice says so). Requests go after 30 days.
  */
 
 import { randomBytes } from 'node:crypto';
+import { APPROVALS_PER_COMMUNITY_PER_DAY, APPROVALS_PER_DAY } from '@dogpark/communities';
 import { countryName } from '#lib/platform/countries.ts';
 import { addressKey } from '../address.ts';
 import { PdsAdminError, type PdsAdmin } from '../atproto/pds-admin.ts';
@@ -115,22 +121,29 @@ export interface RequestView {
 	note: string;
 	country: string;
 	createdAt: Date;
-	/** The community's slug and name, or null when the request came to the platform itself. */
-	community: { slug: string; name: string } | null;
+	/**
+	 * The community they came from, or null when the request came to the platform itself.
+	 * `approves`: its runners may answer it too; otherwise only site admins can.
+	 */
+	community: { slug: string; name: string; approves: boolean } | null;
 }
 
-/** The requests waiting for an answer, oldest first: one community's, or everyone's for a site admin. */
+/**
+ * The requests waiting for an answer, oldest first: one community's, or everyone's for a site
+ * admin. A community sees its own only while a site admin lets it approve; switching that off
+ * leaves them waiting on the site admins' list, and on again gives them back.
+ */
 export async function waitingRequests(db: Db, whose: { communityId: string } | 'all'): Promise<RequestView[]> {
-	const rows = await db<(Omit<RequestView, 'community'> & { slug: string | null; communityName: string | null })[]>`
-		SELECT r.id, r.name, r.note, r.country, r.created_at, c.slug, c.name AS community_name
+	const rows = await db<(Omit<RequestView, 'community'> & { slug: string | null; communityName: string | null; approves: boolean | null })[]>`
+		SELECT r.id, r.name, r.note, r.country, r.created_at, c.slug, c.name AS community_name, c.approves_signups AS approves
 		FROM signup_requests r LEFT JOIN communities c ON c.id = r.community_id
-		WHERE r.status = 'pending' ${whose === 'all' ? db`` : db`AND r.community_id = ${whose.communityId}`}
+		WHERE r.status = 'pending' ${whose === 'all' ? db`` : db`AND r.community_id = ${whose.communityId} AND c.approves_signups`}
 		ORDER BY r.created_at LIMIT 200
 	`;
-	return rows.map(({ slug, communityName, ...r }) => ({
+	return rows.map(({ slug, communityName, approves, ...r }) => ({
 		...r,
 		country: countryName(r.country),
-		community: slug ? { slug, name: communityName ?? slug } : null
+		community: slug ? { slug, name: communityName ?? slug, approves: approves === true } : null
 	}));
 }
 
@@ -146,22 +159,37 @@ export interface Decision {
 	whose: { communityId: string } | 'all';
 }
 
+/** How many yeses a day: per community (its runners' only) and in all. `limits.ts` has the numbers. */
+export interface ApprovalLimits {
+	perCommunity: number;
+	total: number;
+}
+
+const APPROVAL_LIMITS: ApprovalLimits = { perCommunity: APPROVALS_PER_COMMUNITY_PER_DAY, total: APPROVALS_PER_DAY };
+
 /**
  * Answers a request. A yes makes the code first and stores it with the answer, so nobody is told
- * yes without one, and takes one of the day's new accounts: somebody who lets everybody in cannot
- * go past what the server allows.
+ * yes without one, and counts against the day's approvals: somebody who lets everybody in cannot
+ * go past what the server allows. A community's runners answer only while a site admin lets them.
  */
 export async function decide(
-	deps: { db: Db; pdsAdmin: Pick<PdsAdmin, 'createInviteCode'>; perDay: RateLimiter },
+	deps: { db: Db; pdsAdmin: Pick<PdsAdmin, 'createInviteCode'>; limits?: ApprovalLimits },
 	input: Decision
 ): Promise<{ name: string; email: string | null; token: string; communityId: string | null }> {
+	const limits = deps.limits ?? APPROVAL_LIMITS;
 	return inTransaction(deps.db, async (tx) => {
 		const [row] = isUuid(input.requestId)
 			? await tx<{ id: string; token: string; name: string; email: string | null; country: string; communityId: string | null; slug: string | null; status: string }[]>`
 					SELECT r.id, r.token, r.name, r.email, r.country, r.community_id, r.status,
 					       (SELECT slug FROM communities c WHERE c.id = r.community_id) AS slug
 					FROM signup_requests r
-					WHERE r.id = ${input.requestId} ${input.whose === 'all' ? tx`` : tx`AND r.community_id = ${input.whose.communityId}`}
+					WHERE r.id = ${input.requestId}
+					${
+						input.whose === 'all'
+							? tx``
+							: tx`AND r.community_id = ${input.whose.communityId}
+							     AND EXISTS (SELECT 1 FROM communities c WHERE c.id = r.community_id AND c.approves_signups AND c.status = 'active')`
+					}
 					FOR UPDATE
 				`
 			: [];
@@ -170,7 +198,17 @@ export async function decide(
 
 		let code: string | null = null;
 		if (input.approve) {
-			if (!deps.perDay.take('all')) throw new DecisionError('This server has made as many new accounts as it allows in a day. Approve them tomorrow.');
+			// One count at a time, so two yeses at once cannot both take the last place.
+			await tx`SELECT pg_advisory_xact_lock(hashtext('signup-approvals'))`;
+			const [counted] = await tx<{ total: number; here: number }[]>`
+				SELECT count(*)::int AS total, count(*) FILTER (WHERE community_id = ${row.communityId})::int AS here
+				FROM signup_requests
+				WHERE status = 'approved' AND decided_at > now() - interval '1 day'
+			`;
+			if (counted!.total >= limits.total) throw new DecisionError('As many requests have been approved today as this server allows. Approve them tomorrow.');
+			if (input.whose !== 'all' && counted!.here >= limits.perCommunity) {
+				throw new DecisionError(`A community can approve ${limits.perCommunity} requests a day. Approve the rest tomorrow.`);
+			}
 			try {
 				code = await deps.pdsAdmin.createInviteCode(1);
 			} catch (error) {

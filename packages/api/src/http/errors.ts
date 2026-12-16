@@ -15,16 +15,21 @@ export function errorResponse(c: Context, error: ApiError): Response {
   return c.json(errorBody(error), error.status as ContentfulStatusCode);
 }
 
+/** A path as the logs write it. A shared event's link is its permission, so its token is left out. */
+export function loggedPath(path: string): string {
+  return path.replace(/^(\/e\/|\/api\/events\/shared\/)[^/]+/, '$1[redacted]');
+}
+
 export function createErrorHandler(log: Logger) {
   return (err: Error, c: Context): Response => {
     if (err instanceof ApiError) {
-      if (err.status >= 500) log.error('request failed upstream', { method: c.req.method, path: c.req.path, code: err.code, error: err });
+      if (err.status >= 500) log.error('request failed upstream', { method: c.req.method, path: loggedPath(c.req.path), code: err.code, error: err });
       return errorResponse(c, err);
     }
     if (err instanceof HTTPException && err.status === 413) {
       return errorResponse(c, new ApiError('PayloadTooLarge', 'That request is too large.'));
     }
-    log.error('unhandled error', { method: c.req.method, path: c.req.path, error: err });
+    log.error('unhandled error', { method: c.req.method, path: loggedPath(c.req.path), error: err });
     return errorResponse(c, new ApiError('InternalError', 'Something went wrong on our side. Please try again.'));
   };
 }

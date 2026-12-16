@@ -10,9 +10,10 @@ import type { Handle, ServerInit } from '@sveltejs/kit/hooks';
 import { building } from '$app/env';
 import { originOfHost, platformCsp, SITE_BODY_LIMIT, socialEnabled } from '#lib/server/config.ts';
 import { extendCsp } from '#lib/server/csp.ts';
-import { communitiesReady, siteOf } from '#lib/server/site.ts';
+import { communitiesReady, customDomainIdOf, isOwnDomainHost, siteOf } from '#lib/server/site.ts';
 import { SITE_HEAD, communityHead } from '#lib/server/site-head.ts';
 import { clearCookie, readCookie } from '#lib/server/cookies.ts';
+import { asSeenOnOwnDomain } from '#lib/server/core/accounts.ts';
 import { getSessionUser } from '#lib/server/core/sessions.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { isFederatedUpload, isRemoteUpload, refusal } from '#lib/server/request-guard.ts';
@@ -114,8 +115,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	event.locals.user = null;
 	if (token) {
-		event.locals.user = await getSessionUser(sql, token, host);
-		if (!event.locals.user) clearCookie(event.cookies, 'session');
+		const user = await getSessionUser(sql, token, host, customDomainIdOf(host));
+		event.locals.user = user && isOwnDomainHost(host) ? asSeenOnOwnDomain(user) : user;
+		if (!user) clearCookie(event.cookies, 'session');
 	}
 
 	// A suspended community shows a notice; one still being made shows only to its maker.

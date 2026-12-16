@@ -212,3 +212,84 @@ describe('check-in', () => {
     expect((await h.request('PATCH', '/api/events', { token: host.token, body: { uri, hosts: [outsider.did] } })).status).toBe(400);
   });
 });
+
+describe('what a share link keeps open, and to whom', () => {
+  test('a host takes any guest off the list, and the link they came by then opens nothing', async () => {
+    const { h, host, member, guest, uri, groupDid } = await setup();
+    const token = h.index.getEvent(uri)!.shareToken;
+    expect((await rsvp(h, guest, { shareToken: token, status: 'going' })).body.status).toBe('going');
+    const remove = (by: TestUser, attendeeDid: string) =>
+      h.request('POST', '/api/events/rsvp/remove', { token: by.token, body: { eventUri: uri, attendeeDid } });
+    expect((await remove(member, guest.did)).status).toBe(403);
+    // A member is removed from the group, not from one event.
+    await rsvp(h, member, { eventUri: uri, status: 'going' });
+    expect((await remove(host, member.did)).status).toBe(404);
+    expect((await remove(host, guest.did)).status).toBe(200);
+    expect(h.index.getRsvp(uri, guest.did)).toBeUndefined();
+    expect(h.index.getTicket(uri, guest.did)).toBeUndefined();
+    expect((await rsvp(h, guest, { shareToken: token, status: 'interested' })).status).toBe(404);
+    expect((await rsvp(h, guest, { eventUri: uri, status: 'interested' })).status).toBe(404);
+    // Members get the new link to share.
+    const fresh = (await h.request('GET', '/api/events/share-link', { token: member.token, query: { uri } })).body.url as string;
+    expect(fresh.endsWith(h.index.getEvent(uri)!.shareToken)).toBe(true);
+    expect(h.index.getEvent(uri)!.groupDid).toBe(groupDid);
+  });
+
+  test('turning sharing off and on again makes a new link', async () => {
+    const { h, host, guest, uri } = await setup();
+    const token = h.index.getEvent(uri)!.shareToken;
+    await h.request('PATCH', '/api/events', { token: host.token, body: { uri, shareable: false } });
+    await h.request('PATCH', '/api/events', { token: host.token, body: { uri, shareable: true } });
+    expect(h.index.getEvent(uri)!.shareToken).not.toBe(token);
+    expect((await h.request('GET', `/api/events/shared/${token}`, { token: guest.token })).status).toBe(404);
+    // An edit of anything else keeps the link.
+    const now = h.index.getEvent(uri)!.shareToken;
+    await h.request('PATCH', '/api/events', { token: host.token, body: { uri, name: 'Sunday pack walk' } });
+    expect(h.index.getEvent(uri)!.shareToken).toBe(now);
+  });
+
+  test('an edit on its way does not un-cancel the event, nor write back what it did not change', async () => {
+    const { h, host, uri } = await setup();
+    const real = h.gateway.putEvent.bind(h.gateway);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let arrived!: () => void;
+    const reached = new Promise<void>((resolve) => (arrived = resolve));
+    let first = true;
+    const written: { cancelled?: boolean }[] = [];
+    // The edit's record reaches the host last, as a slow answer can make it.
+    h.gateway.putEvent = async (input) => {
+      if (first) {
+        first = false;
+        arrived();
+        await gate;
+      }
+      written.push(input.record);
+      return real(input);
+    };
+    const edit = h.request('PATCH', '/api/events', { token: host.token, body: { uri, name: 'Renamed' } });
+    await reached;
+    expect((await h.request('DELETE', '/api/events', { token: host.token, query: { uri } })).status).toBe(200);
+    release();
+    expect((await edit).status).toBe(200);
+    expect(h.index.getEvent(uri)).toMatchObject({ name: 'Renamed', cancelled: true });
+    // The record says so too, so the reconciler does not undo it.
+    expect(written.at(-1)?.cancelled).toBe(true);
+  });
+
+  test('ten answers at once do not pass a capacity of two', async () => {
+    const { h, host, uri, invite } = await setup({ capacity: 2 });
+    const people: TestUser[] = [];
+    for (let i = 0; i < 10; i++) {
+      const u = await h.user(`p${i}`);
+      await invite(u);
+      people.push(u);
+    }
+    const answers = await Promise.all(people.map((u) => rsvp(h, u, { eventUri: uri, status: 'going' })));
+    expect(answers.filter((a) => a.status === 200)).toHaveLength(2);
+    expect(answers.filter((a) => a.status === 409).every((a) => a.body.message === 'This event is full.')).toBe(true);
+    expect(h.index.listRsvps(uri).filter((r) => r.status === 'going')).toHaveLength(2);
+    expect(h.index.getEvent(uri)!.goingCount).toBe(2);
+    expect(h.index.getRsvp(uri, host.did)).toBeUndefined();
+  });
+});

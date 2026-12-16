@@ -19,4 +19,4 @@
 </script>
 
 <svelte:head><title>{titled('Settings')}</title></svelte:head>
-<SettingsScreen {...data} theme={theme.choice} {about} />
+<SettingsScreen {...data} theme={theme.choice} {about} ownDomain={Boolean(currentCommunity()?.elsewhere)} />

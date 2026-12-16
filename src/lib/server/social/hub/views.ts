@@ -31,8 +31,10 @@ import {
 	hasPowerSql,
 	isEventAdminSql,
 	isMemberSql,
+	mayReceiveSql,
 	mightAffect,
 	mightAffectUsers,
+	openGroupSql,
 	select,
 	toChannelMessageRow,
 	toChannelReadRow,
@@ -152,7 +154,7 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 			(
 				await db`
 					SELECT ${select(db, 'group', 'g')} FROM social_groups g
-					 WHERE g.did = ${groupDid}
+					 WHERE g.did = ${groupDid} AND ${openGroupSql(db, groupDid)}
 					   AND (g.listed OR ${canReadGroupSql(db, groupDid, me)}
 					        OR EXISTS (SELECT 1 FROM social_group_invites i WHERE i.group_did = g.did AND i.member_did = ${me})
 					        OR EXISTS (SELECT 1 FROM social_join_requests j WHERE j.group_did = g.did AND j.member_did = ${me}))`
@@ -207,7 +209,7 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 		const rows = await db`
 			SELECT ${select(db, 'post', 'p')} FROM social_memberships m
 			 CROSS JOIN LATERAL (${newestPostsSql(db, db`m.group_did`, me, n)}) p
-			 WHERE m.member_did = ${me} AND ${inLens(db, db`m.group_did`, lens)}
+			 WHERE m.member_did = ${me} AND ${inLens(db, db`m.group_did`, lens)} AND ${openGroupSql(db, db`m.group_did`)}
 			 ORDER BY p.group_did, p.seq`;
 		return scoped(rows.map(toPostRow), groups);
 	},
@@ -291,7 +293,7 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 			SELECT ${select(db, 'event', 'e')}, (e.group_did = ANY (${groups}::text[])) AS sx_member FROM social_events e
 			 WHERE (e.group_did = ANY (${groups}::text[])
 			        OR e.uri IN (SELECT r.event_uri FROM social_rsvps r WHERE r.attendee_did = ${me}))
-			   AND ${inLens(db, db`e.group_did`, lens)}
+			   AND ${inLens(db, db`e.group_did`, lens)} AND ${openGroupSql(db, db`e.group_did`)}
 			 ORDER BY e.uri`;
 		const rows = raw.map((r) => {
 			const row = toEventRow(r);
@@ -300,23 +302,29 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 		return scoped(rows, [...groups, ...rows.map((e) => e.groupDid)]);
 	},
 
-	// Event admins get every RSVP. Other members, and guests who answered, get the `going` and
-	// `interested` ones when the event shows attendees. Everyone gets their own.
+	// Event admins get every RSVP. Other members, and guests who are coming, get the `going` and
+	// `interested` ones when the event shows attendees: a guest is coming when going, or interested
+	// in an event that needs no approval (interest needs none), never while asking or once refused.
+	// Who checked in, and when, is the admins' alone; everyone gets their own row whole.
 	event_rsvps: async (db, me, [eventUri]) => {
-		const [ev] = await db<{ groupDid: string; showAttendees: boolean; admin: boolean; member: boolean; answered: boolean }[]>`
-			SELECT e.group_did, e.show_attendees,
+		const [ev] = await db<{ groupDid: string; showAttendees: boolean; admin: boolean; member: boolean; answered: boolean; open: boolean }[]>`
+			SELECT e.group_did, e.show_attendees, ${openGroupSql(db, db`e.group_did`)} AS open,
 			       ${isEventAdminSql(db, 'e', me)} AS admin,
 			       ${isMemberSql(db, db`e.group_did`, me)} AS member,
-			       EXISTS (SELECT 1 FROM social_rsvps r WHERE r.event_uri = e.uri AND r.attendee_did = ${me}) AS answered
+			       EXISTS (SELECT 1 FROM social_rsvps r WHERE r.event_uri = e.uri AND r.attendee_did = ${me}
+			                  AND (r.status = 'going' OR (r.status = 'interested' AND NOT e.requires_approval))) AS answered
 			  FROM social_events e WHERE e.uri = ${eventUri}`;
 		if (!ev) return scoped([], []);
+		// A closed group's events show nobody anything, guests included.
+		if (!ev.open) return scoped([], [ev.groupDid]);
 		const list = ev.showAttendees && (ev.member || ev.answered);
 		const rows = await db`
 			SELECT ${select(db, 'rsvp', 'r')} FROM social_rsvps r
 			 WHERE r.event_uri = ${eventUri}
 			   AND (${ev.admin} OR r.attendee_did = ${me} OR (${list} AND r.status IN ('going', 'interested')))
 			 ORDER BY r.attendee_did`;
-		return scoped(rows.map(toRsvpRow), [ev.groupDid]);
+		const mapped = rows.map(toRsvpRow).map((r) => (ev.admin || r.attendeeDid === me ? r : { ...r, checkedInAt: 0, checkedInBy: '' }));
+		return scoped(mapped, [ev.groupDid]);
 	},
 
 	my_rsvps: async (db, me) =>
@@ -327,16 +335,19 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 
 	// ---- Notifications ---------------------------------------------------------------------------
 	// A notification about a group shows in the apps that list the group; one about a chat, everywhere.
+	// Only while the person may still read what it is about (`mayReceiveSql`): someone removed from a
+	// group no longer reads what they were told of it. Scoped by every group they hold notices of,
+	// shown or not, since a group or channel opening again brings its notices back.
 	my_notifications: async (db, me, [limit], lens) => {
 		const n = viewLimit(limit);
 		if (n === 0) return plain([]);
-		return plain(
-			(
-				await db`SELECT ${select(db, 'notification')} FROM social_notifications
-				 WHERE recipient_did = ${me} AND (group_did = '' OR ${inLens(db, db`group_did`, lens)})
-				 ORDER BY id DESC LIMIT ${n}`
-			).map(toNotificationRow)
-		);
+		const rows = await db`SELECT ${select(db, 'notification', 'nx')} FROM social_notifications nx
+			 WHERE nx.recipient_did = ${me} AND (nx.group_did = '' OR ${inLens(db, db`nx.group_did`, lens)})
+			   AND ${mayReceiveSql(db, { kind: db`nx.kind`, groupDid: db`nx.group_did`, subjectUri: db`nx.subject_uri` }, me)}
+			 ORDER BY nx.id DESC LIMIT ${n}`;
+		const groups = await db<{ groupDid: string }[]>`
+			SELECT DISTINCT group_did FROM social_notifications WHERE recipient_did = ${me} AND group_did <> ''`;
+		return scoped(rows.map(toNotificationRow), groups.map((g) => g.groupDid));
 	},
 
 	my_notify_settings: async (db, me) =>
@@ -352,13 +363,16 @@ const VIEWS: { readonly [V in ViewName]: Impl<V> } = {
 		return scoped(rows, rows.map((c) => c.id));
 	},
 
+	// How far someone else has read, and whether they muted the chat, are theirs alone.
 	my_chat_members: async (db, me) => {
 		const rows = (
 			await db`
 				SELECT ${select(db, 'chat_member', 'x')} FROM social_chat_members x
 				 WHERE x.chat_id IN (SELECT m.chat_id FROM social_chat_members m WHERE m.member_did = ${me})
 				 ORDER BY x.chat_id, x.member_did`
-		).map(toChatMemberRow);
+		)
+			.map(toChatMemberRow)
+			.map((m) => (m.memberDid === me ? m : { ...m, lastReadSeq: 0, muted: false }));
 		return scoped(rows, rows.map((m) => m.chatId));
 	},
 
@@ -410,7 +424,8 @@ const GROUP_SCOPED: { readonly [V in ViewName]?: ReadonlySet<Change['table']> } 
 	my_channels: new Set(['channel']),
 	channel_messages: new Set(['role']),
 	my_events: new Set(['event']),
-	event_rsvps: new Set(['role'])
+	event_rsvps: new Set(['role']),
+	my_notifications: new Set(['group', 'channel'])
 };
 
 /**

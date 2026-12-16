@@ -26,10 +26,12 @@
   const UNTRUSTED_ERROR = 'The people shown in this chat are not the people its key was made for. Nothing was sent.';
   const dmChanged = { ...dm, changedKeys: [PRIYA] };
   const groupChanged = { ...groupChat, changedKeys: [SAM, HANA] };
+  const groupUnknownKey = { ...groupChat, unknownKey: { epoch: 4, from: HANA } };
+  const groupRefused = { ...groupChat, keyProblem: "The key for this chat could not be opened on this device, or is not one it can trust. The chat's owner or an admin can give it a new one by sending a message." };
   const chatsChanged = CHATS.map((c) => (c === dm ? dmChanged : c));
   const directSamples = ['direct', 'new-direct', 'key-changed', 'accepting-key', 'accept-key-error', 'send-refused', 'unreadable'];
   const chat = $derived(
-    sample === 'key-changed-group' ? groupChanged : ['key-changed', 'accepting-key', 'accept-key-error'].includes(sample) ? dmChanged : directSamples.includes(sample) ? dm : groupChat,
+    sample === 'key-changed-group' ? groupChanged : sample === 'unknown-key' ? groupUnknownKey : sample === 'key-refused' ? groupRefused : ['key-changed', 'accepting-key', 'accept-key-error'].includes(sample) ? dmChanged : directSamples.includes(sample) ? dm : groupChat,
   );
   const chatMessages = $derived.by((): ChatMessageView[] => {
     if (sample === 'loading' || sample === 'error' || sample === 'new-direct') return [];
@@ -71,6 +73,7 @@
       acceptingKey={sample === 'accepting-key' ? PRIYA.did : null}
       acceptKeyError={sample === 'accept-key-error' ? "This browser couldn't save that on this device. Try again." : null}
       onacceptkey={noop}
+      onusenewkey={noop}
     />
   {/key}
 {:else if id === 'new-chat'}

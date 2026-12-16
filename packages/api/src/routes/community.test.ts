@@ -265,3 +265,20 @@ test('no row holds an absolute URL; a share link is built from the app it is ask
   expect(await link('b')).toStartWith('http://b.test/e/');
   expect(await link('test')).toStartWith(`${TEST_ORIGIN}/e/`);
 });
+
+test('an added group drops out of the list once the person may no longer read it, and comes back when they may', async () => {
+  const { h, bo, cy, di, walksB } = await twoCommunities();
+  const added = async (u: TestUser) => ((await as(h, u, 'a').get('/api/community/added-groups')).body.groups as { did: string; name: string }[]).map((g) => g.name);
+  expect((await as(h, cy, 'a').post('/api/community/added-groups', { groupDid: walksB })).status).toBe(200);
+  expect((await as(h, di, 'a').post('/api/community/added-groups', { groupDid: walksB })).status).toBe(200);
+  expect(await added(cy)).toEqual(['Walks B']);
+  // Made private and renamed: a stranger who had added it sees nothing of it, not even its new name.
+  expect((await h.request('PATCH', `/api/groups/${walksB}`, { token: bo.token, community: 'b', body: { visibility: 'private', listed: false, name: 'Survivors' } })).status).toBe(200);
+  expect(await added(di)).toEqual([]);
+  expect(await added(cy)).toEqual(['Survivors']); // a member still reads it
+  // Removed: gone from their list too; still added, so it shows again if they come back.
+  expect((await h.request('DELETE', `/api/groups/${walksB}/members`, { token: bo.token, community: 'b', query: { memberDid: cy.did } })).status).toBe(200);
+  expect(await added(cy)).toEqual([]);
+  await h.request('PATCH', `/api/groups/${walksB}`, { token: bo.token, community: 'b', body: { visibility: 'public' } });
+  expect(await added(di)).toEqual(['Survivors']);
+});

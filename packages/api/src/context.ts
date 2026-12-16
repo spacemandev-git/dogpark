@@ -42,6 +42,11 @@ export interface RequestCommunity {
   id: string;
   /** `https://<host the request came to>`: the origin links built for this request use. */
   origin: string;
+  /**
+   * Set when the request came to the community's own domain, with the community's address on the
+   * platform. Such a request reaches that community's groups only (`domain/own-domain.ts`).
+   */
+  ownDomain?: { platformOrigin: string } | null;
 }
 
 /**
@@ -52,7 +57,8 @@ export interface RequestCommunity {
  * open (the realtime hub's streams); never logged and never stored.
  */
 export type AppEnv = {
-  Bindings: { identity: RequestIdentity | null; community: RequestCommunity | null; address?: string | null };
+  /** `app`: for a member of another deployment (`/federation/`), their app, `did:web:<host>`. */
+  Bindings: { identity: RequestIdentity | null; community: RequestCommunity | null; address?: string | null; app?: string | null };
   Variables: { viewer: Viewer };
 };
 
@@ -231,6 +237,12 @@ export interface Reconciler {
    * named, kept as read once this finished; without it the revision is asked first.
    */
   reconcileSpace(space: SpaceRef, rev?: string): Promise<void>;
+  /**
+   * Who is shut out changed (a person or an account server blocked or let back, an account suspended
+   * or restored): every group is read whole again now, not at its turn within the day, so what they
+   * wrote is hidden or shown at once. Before `start()`, the first sweep does it.
+   */
+  shutOutChanged(): void;
   /** One sweep now, as the timer would run it, finished when it is. For tests and measurement. */
   sweepOnce(): Promise<void>;
 }

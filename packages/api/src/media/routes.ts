@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono';
 import type { MediaRow } from '@dogpark/index';
 import type { AppEnv, AuthMiddleware, Deps } from '../context.ts';
 import { ApiError, invalid, notFound } from '../errors.ts';
+import { isFederatedSession } from '../federation/home/index.ts';
 import { boundaryOf } from './multipart.ts';
 import { coreOf, createMediaCore, type MediaCore } from './service.ts';
 import { slowAnswer } from './slow-answer.ts';
@@ -51,7 +52,10 @@ export function createMediaRoutes(deps: Deps, auth: AuthMiddleware, core: MediaC
     if (!body) throw invalid('Choose a file to upload.');
     keepAlive(c);
     const received = Promise.withResolvers<void>();
-    return slowAnswer(core.upload(c.var.viewer.did, body, boundary, received.resolve), received.promise);
+    // A member of another deployment (a session the federation home made) uploads only to groups here.
+    // On a community's own domain, files for the person's profile, which shows everywhere, are not taken (own-domain.ts).
+    const options = { profile: !isFederatedSession(c.var.viewer.sessionId) && !c.env?.community?.ownDomain };
+    return slowAnswer(core.upload(c.var.viewer.did, body, boundary, received.resolve, options), received.promise);
   });
 
   app.post('/api/media/encrypted', auth.requireOnboarded, async (c) => {
@@ -66,9 +70,9 @@ export function createMediaRoutes(deps: Deps, auth: AuthMiddleware, core: MediaC
     return c.json(result);
   });
 
-  app.get('/api/media/:id', auth.requireViewer, (c) => {
+  app.get('/api/media/:id', auth.requireViewer, async (c) => {
     const row = core.deps.index.getMedia(c.req.param('id'));
-    if (!row || !core.canRead(row, c.var.viewer.did)) throw notFound('That file');
+    if (!row || !(await core.canRead(row, c.var.viewer.did))) throw notFound('That file');
     return c.json(core.info(row));
   });
 
@@ -102,7 +106,7 @@ export function createMediaRoutes(deps: Deps, auth: AuthMiddleware, core: MediaC
     if (!shared) {
       const caller = await callerOf(c);
       if (caller instanceof Response) return caller;
-      if (!row || !core.canRead(row, caller)) throw notFound('That file');
+      if (!row || !(await core.canRead(row, caller))) throw notFound('That file');
     }
     if (!row || row.status !== 'ready') throw notFound('That file');
     const key = thumb ? row.thumbKey : row.storageKey;

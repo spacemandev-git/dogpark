@@ -65,7 +65,7 @@ export const ENTRIES: GalleryEntry[] = [
   { id: 'shared-event', title: 'Shared event (non-members)', area: 'events', states: ['signed-out', 'signed-in', 'going', 'requested', 'group-member', 'cancelled', 'past', 'loading', 'invalid-link', 'error'] },
 
   { id: 'chats', title: 'Chats', area: 'chats', states: ['populated', 'key-changed', 'locked', 'not-set-up', ...LOADING_EMPTY_ERROR], shell: '/chats', hideSidebar: true },
-  { id: 'chat', title: 'Chat', area: 'chats', states: ['group', 'direct', 'new-direct', 'uploads', 'key-changed', 'key-changed-group', 'accepting-key', 'accept-key-error', 'send-refused', 'unreadable', 'loading-older', 'loading', 'error'], shell: '/chats/x', hideSidebar: true },
+  { id: 'chat', title: 'Chat', area: 'chats', states: ['group', 'direct', 'new-direct', 'uploads', 'key-changed', 'key-changed-group', 'accepting-key', 'accept-key-error', 'unknown-key', 'key-refused', 'send-refused', 'unreadable', 'loading-older', 'loading', 'error'], shell: '/chats/x', hideSidebar: true },
   { id: 'new-chat', title: 'New chat', area: 'chats', states: ['default', 'creating', 'error', 'key-changed'], shell: '/chats/new', hideSidebar: true },
   { id: 'chat-members', title: 'Chat members', area: 'chats', states: ['as-admin', 'key-changed', 'direct', 'badge-only', 'muted-for-a-while', 'muted-for-good', 'busy', 'error', 'add-key-changed', 'rename-refused'], shell: '/chats/x', hideSidebar: true },
   { id: 'safety', title: 'Safety numbers', area: 'chats', states: ['group', 'direct', 'member', 'changed', 'accepting', 'accept-error', 'locked'], shell: '/chats/x', hideSidebar: true },

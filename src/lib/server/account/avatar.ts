@@ -5,6 +5,7 @@
  * `/avatars/<id>?v=<version>` can be cached forever.
  */
 
+import { imageQueue } from '@dogpark/api';
 import sharp from 'sharp';
 import { inTransaction, type Db } from '../db/client.ts';
 
@@ -31,7 +32,12 @@ export interface ProcessedAvatar {
 export async function processAvatar(input: Uint8Array): Promise<ProcessedAvatar> {
 	if (input.byteLength === 0) throw new AvatarError('Choose a photo to upload.');
 	if (input.byteLength > AVATAR_MAX_BYTES) throw new AvatarError('That photo is over 5 MB. Choose a smaller one.');
+	// Decoding takes memory in proportion to the picture, so it waits its turn with every other picture the server decodes.
+	if (!imageQueue.canAccept()) throw new AvatarError('Lots of photos are being processed right now. Try again in a minute.');
+	return imageQueue.run(() => decode(input));
+}
 
+async function decode(input: Uint8Array): Promise<ProcessedAvatar> {
 	// Bounded so a small file that claims enormous dimensions cannot eat the server's memory.
 	const options = { limitInputPixels: 50_000_000, failOn: 'error' as const };
 	let format: string | undefined;

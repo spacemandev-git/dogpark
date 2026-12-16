@@ -101,6 +101,7 @@ function publicIPv6(g: number[]): boolean {
   if (g0 === 0x2001 && g1 < 0x200) return false; // IETF protocol assignments, Teredo
   if (g0 === 0x2001 && g1 === 0xdb8) return false; // documentation
   if (g0 === 0x2002) return false; // 6to4: may wrap any IPv4 address
+  if (g0 === 0x3fff && g1 < 0x1000) return false; // documentation 3fff::/20, never routed
   if ((g0 & 0xfe00) === 0xfc00) return false; // unique local (Fly's 6PN is fdaa::/16)
   if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return false; // link-local, site-local
   if ((g0 & 0xff00) === 0xff00) return false; // multicast
@@ -193,9 +194,25 @@ export interface GuardedFetchOptions {
    * passes a member's upload on to another deployment (`federation/app/`), which bounds it itself.
    */
   streamBody?: boolean;
+  /**
+   * How long a call may take, its whole answer included. Null for none, only for a caller that
+   * streams an answer on and bounds it itself. Default `GUARDED_TIMEOUT_MS`.
+   */
+  timeoutMs?: number | null;
+  /**
+   * The most bytes of an answer read, counted after it is decompressed; past it the read fails and
+   * the connection is dropped. Null for none, as for `timeoutMs`. Default `GUARDED_MAX_BYTES`.
+   */
+  maxBytes?: number | null;
 }
 
+/** Enough for any DID document or handle answer, the most common call. */
+export const GUARDED_TIMEOUT_MS = 10_000;
+export const GUARDED_MAX_BYTES = 256 * 1024;
+
 export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {}, options: GuardedFetchOptions = {}): typeof fetch {
+  const timeoutMs = options.timeoutMs === undefined ? GUARDED_TIMEOUT_MS : options.timeoutMs;
+  const maxBytes = options.maxBytes === undefined ? GUARDED_MAX_BYTES : options.maxBytes;
   const guarded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -215,13 +232,16 @@ export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {
     const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
     const body = !hasBody ? undefined : options.streamBody ? request.body : await request.arrayBuffer();
     const hangUp = new AbortController();
+    // The deadline runs on through the body: a server that answers at once and then trickles, or
+    // never ends, is cut off all the same.
+    const deadline = timeoutMs === null ? null : AbortSignal.timeout(timeoutMs);
     const res = await fetch(target.href, {
       method: request.method,
       headers,
       body,
       ...(options.streamBody && body ? { duplex: 'half' } : {}),
       redirect: 'manual',
-      signal: AbortSignal.any([request.signal, hangUp.signal]),
+      signal: AbortSignal.any([request.signal, hangUp.signal, ...(deadline ? [deadline] : [])]),
       tls: { serverName: url.hostname.replace(/^\[|\]$/g, '') },
     } as RequestInit);
     if (res.status >= 300 && res.status < 400 && request.redirect !== 'manual') {
@@ -229,9 +249,56 @@ export function guardedFetch(trusted: ReadonlySet<string>, guard: FetchGuard = {
       hangUp.abort();
       throw new TypeError(`Refused to follow a redirect from ${url.host}.`);
     }
-    return res;
+    return bounded(res, url.host, maxBytes, deadline, hangUp);
   };
   return guarded as typeof fetch;
+}
+
+/**
+ * `res` with its body counted as it is read, after Bun has decompressed it: a few hundred bytes
+ * of brotli can stand for gigabytes. Past `maxBytes`, or at the deadline, the read fails and the
+ * connection is dropped (Bun drains a cancelled body; only aborting stops it).
+ */
+function bounded(res: Response, host: string, maxBytes: number | null, deadline: AbortSignal | null, hangUp: AbortController): Response {
+  if (!res.body || (maxBytes === null && deadline === null)) return res;
+  const reader = res.body.getReader();
+  let size = 0;
+  let onDeadline: (() => void) | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!deadline) return;
+      onDeadline = () => {
+        controller.error(new TypeError(`${host} took too long to answer.`));
+        hangUp.abort();
+      };
+      deadline.addEventListener('abort', onDeadline, { once: true });
+    },
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (onDeadline) deadline?.removeEventListener('abort', onDeadline);
+        controller.close();
+        return;
+      }
+      size += value.byteLength;
+      if (maxBytes !== null && size > maxBytes) {
+        if (onDeadline) deadline?.removeEventListener('abort', onDeadline);
+        hangUp.abort();
+        controller.error(new TypeError(`The answer from ${host} was too large.`));
+        return;
+      }
+      controller.enqueue(value);
+    },
+    cancel() {
+      if (onDeadline) deadline?.removeEventListener('abort', onDeadline);
+      hangUp.abort();
+    },
+  });
+  // The body is already decoded, so its encoding and length no longer describe it.
+  const headers = new Headers(res.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  return new Response(body, { status: res.status, statusText: res.statusText, headers });
 }
 
 // ----- Fetching ----------------------------------------------------------------------------------

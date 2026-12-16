@@ -40,3 +40,28 @@ export async function signedOut(event: SignedOut): Promise<void> {
 		}
 	}
 }
+
+type SuspensionListener = () => void;
+
+const suspensionListeners = new Set<SuspensionListener>();
+
+/** Runs `listener` whenever an account was suspended or restored. Returns a function that stops it. */
+export function onSuspensionChanged(listener: SuspensionListener): () => void {
+	suspensionListeners.add(listener);
+	return () => suspensionListeners.delete(listener);
+}
+
+/**
+ * Tells every listener that an account was suspended or restored, once that is committed: what they
+ * wrote in any group is hidden, or shown again, now. Apart from `signedOut`, which anyone can cause
+ * as often as they like by signing out everywhere. Never throws.
+ */
+export function suspensionChanged(): void {
+	for (const listener of [...suspensionListeners]) {
+		try {
+			listener();
+		} catch (error) {
+			console.error('[auth] a suspension listener failed:', error instanceof Error ? error.message : String(error));
+		}
+	}
+}

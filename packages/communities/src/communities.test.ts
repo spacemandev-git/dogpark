@@ -83,6 +83,22 @@ describe('communities per person', () => {
     await make('eager-seven');
   });
 
+  test('deleting one\'s account data does not free places for three more at once', async () => {
+    const by = 'did:plc:squatter';
+    const make = (slug: string) => svc.create({ slug, name: slug, accent: '#ffffff', createdBy: by });
+    for (const slug of ['squat-one', 'squat-two', 'squat-three']) await svc.remove((await make(slug)).community.id);
+    await svc.forgetPerson(by);
+    await expect(make('squat-four')).rejects.toMatchObject({ code: 'limit' });
+    const kept = async () => (await t.sql`SELECT count(*)::int AS n FROM community_slugs WHERE taken_by = ${by}`)[0]!.n;
+    await svc.forgetOldMakers();
+    expect(await kept()).toBe(3);
+    clock.advance(31 * 24 * 60 * 60 * 1000);
+    // A month on they no longer count, and who took them is forgotten.
+    await svc.forgetOldMakers();
+    expect(await kept()).toBe(0);
+    await make('squat-four');
+  });
+
   test('self-hosted: no limits, and a site admin may make as many as they like', async () => {
     const own = await createCommunities({
       db: t.sql,
@@ -95,9 +111,23 @@ describe('communities per person', () => {
       await own.create({ slug: `own-${i}`, name: 'Own', accent: '#ffffff', createdBy: 'did:plc:operator', bySiteAdmin: true });
     }
     expect(own.limits.of(own.bySlug('own-0')!.id).storageBytes).toBeNull();
-    // Anyone else is still held to the number, so a stranger cannot take every address.
-    for (let i = 0; i < 3; i++) await own.create({ slug: `guest-${i}`, name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' });
-    await expect(own.create({ slug: 'guest-3', name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' })).rejects.toMatchObject({
+    // A person's own files still have a cap: the disk is shared with the database.
+    expect(own.limits.personalStorageBytes).toBe(5 * 1024 ** 3);
+    // Anyone else who signs in may not start one at all, unless the operator opens it.
+    await expect(own.create({ slug: 'stranger', name: 'S', accent: '#ffffff', createdBy: 'did:plc:stranger' })).rejects.toMatchObject({
+      code: 'forbidden'
+    });
+    const open = await createCommunities({
+      db: t.sql,
+      platformHost: 'club.example',
+      platformOrigin: 'https://club.example',
+      now: clock.now,
+      selfHosted: true,
+      anyoneMayStart: true
+    });
+    // Then they are held to the number, so a stranger cannot take every address.
+    for (let i = 0; i < 3; i++) await open.create({ slug: `guest-${i}`, name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' });
+    await expect(open.create({ slug: 'guest-3', name: 'G', accent: '#ffffff', createdBy: 'did:plc:guest' })).rejects.toMatchObject({
       code: 'limit'
     });
   });

@@ -87,6 +87,7 @@ export const SITE: CommunitySiteView = {
   iconTag: '0',
   homeGroupDid: 'did:plc:bonfirehome',
   platformOrigin: 'http://localhost:5173',
+  elsewhere: null,
 };
 
 export const ME = user('m4ya0kafor7x2b3c4d5e6f', 'maya.dogpark.space', 'Maya Okafor', 'Dog person, gardener, occasional runner. Laurelhurst since 2019.');

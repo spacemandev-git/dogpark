@@ -118,7 +118,7 @@ describe('a community app’s lens', () => {
 		pick((await runView(t.sql, view, viewArgs(view, args), me, lens)).rows as Record<string, unknown>[], key);
 
 	test('listing views show only the lens’s groups; a lens never adds what membership withholds', async () => {
-		await t.sql`INSERT INTO social_notifications (recipient_did, kind, group_did, created_at) VALUES (${INV}, 'in-priv', ${PRIV}, 5), (${INV}, 'account', '', 6)`;
+		await t.sql`INSERT INTO social_notifications (recipient_did, kind, group_did, created_at) VALUES (${INV}, 'invite', ${PRIV}, 5), (${INV}, 'account', '', 6)`;
 		const cases: [ViewName, unknown[], string, string[], string, unknown[]][] = [
 			['my_groups', [], MEM, [PUB], 'did', [PUB]],
 			['my_groups', [], MEM, [], 'did', []],
@@ -131,7 +131,7 @@ describe('a community app’s lens', () => {
 			['my_events', [], MEM, [PUB], 'uri', []],
 			['my_events', [], MEM, [PRIV], 'uri', [E1, E2]],
 			['my_notifications', [10], INV, [PUB], 'kind', ['account']],
-			['my_notifications', [10], INV, [PRIV], 'kind', ['account', 'in-priv']],
+			['my_notifications', [10], INV, [PRIV], 'kind', ['account', 'invite']],
 			// Not listing views: the lens leaves them alone.
 			['my_memberships', [], MEM, [], 'id', [`${PRIV}#${MEM}`, `${PUB}#${MEM}`]],
 			['group_by_did', [PRIV], MEM, [], 'did', [PRIV]]
@@ -282,7 +282,7 @@ describe('events', () => {
 	test('event_rsvps: admins all, members and answering guests the attending ones when shown, everyone their own', async () => {
 		const who = async (me: string, ev = E1) => pick(await rows('event_rsvps', [ev], me), 'attendeeDid');
 		expect(await who(ADM)).toEqual([ADM, GUEST, MEM, VIP]); // manageEvents
-		expect(await who(HOST)).toEqual([ADM, GUEST, MEM, VIP]); // a host, though not a member
+		expect(await who(HOST)).toEqual([]); // a host who is not (or no longer) a member: nothing
 		expect(await who(MEM)).toEqual([GUEST, MEM, VIP]);
 		expect(await who(MOD)).toEqual([GUEST, MEM, VIP]); // a member who has not answered
 		expect(await who(GUEST)).toEqual([GUEST, MEM, VIP]); // a guest who answered
@@ -292,6 +292,35 @@ describe('events', () => {
 		expect(await who(GUEST, E2)).toEqual([GUEST]);
 		expect(await who(ADM, E2)).toEqual([GUEST, MEM]);
 		expect(await who(MEM, 'at:space/none')).toEqual([]);
+	});
+
+	test('event_rsvps: a host while a member; guests asking or refused see only their own; check-ins are the admins’', async () => {
+		const who = async (me: string, ev = E1) => pick(await rows('event_rsvps', [ev], me), 'attendeeDid');
+		await t.sql`UPDATE social_rsvps SET checked_in_at = 5, checked_in_by = ${ADM} WHERE event_uri = ${E1} AND attendee_did = ${MEM}`;
+		await t.sql`INSERT INTO social_memberships (group_did, member_did, roles) VALUES (${PRIV}, ${HOST}, '["member"]')`;
+		try {
+			expect(await who(HOST)).toEqual([ADM, GUEST, MEM, VIP]);
+			const checked = (r: Record<string, unknown>[]) => r.filter((x) => x.attendeeDid === MEM).map((x) => [x.checkedInAt, x.checkedInBy]);
+			expect(checked(await rows('event_rsvps', [E1], HOST))).toEqual([[5, ADM]]);
+			expect(checked(await rows('event_rsvps', [E1], MEM))).toEqual([[5, ADM]]); // their own
+			expect(checked(await rows('event_rsvps', [E1], VIP))).toEqual([[0, '']]); // a member
+			expect(checked(await rows('event_rsvps', [E1], GUEST))).toEqual([[0, '']]); // a guest
+			for (const status of ['requested', 'declined']) {
+				await t.sql`UPDATE social_rsvps SET status = ${status} WHERE event_uri = ${E1} AND attendee_did = ${GUEST}`;
+				expect(await who(GUEST)).toEqual([GUEST]);
+			}
+			// Interest needs no approval, so on an event that does it lets nobody see the list.
+			await t.sql`UPDATE social_rsvps SET status = 'interested' WHERE event_uri = ${E1} AND attendee_did = ${GUEST}`;
+			expect(await who(GUEST)).toEqual([GUEST, MEM, VIP]);
+			await t.sql`UPDATE social_events SET requires_approval = true WHERE uri = ${E1}`;
+			expect(await who(GUEST)).toEqual([GUEST]);
+			expect(await who(OUT)).toEqual([]);
+		} finally {
+			await t.sql`UPDATE social_events SET requires_approval = false WHERE uri = ${E1}`;
+			await t.sql`UPDATE social_rsvps SET status = 'going' WHERE event_uri = ${E1} AND attendee_did = ${GUEST}`;
+			await t.sql`UPDATE social_rsvps SET checked_in_at = 0, checked_in_by = '' WHERE event_uri = ${E1} AND attendee_did = ${MEM}`;
+			await t.sql`DELETE FROM social_memberships WHERE group_did = ${PRIV} AND member_did = ${HOST}`;
+		}
 	});
 
 });
@@ -305,6 +334,34 @@ describe('notifications', () => {
 		await t.sql`INSERT INTO social_notifications (recipient_did, kind) SELECT ${'did:plc:busy'}, 'x' FROM generate_series(1, 510)`;
 		expect(await rows('my_notifications', [100_000], 'did:plc:busy')).toHaveLength(VIEW_LIMIT_MAX);
 	});
+
+	test('my_notifications: only what I may still read, by audience', async () => {
+		const channel = `at:space/${PRIV}/space.dogpark.channel/mods`;
+		const inMods = `${channel}/${MOD}/space.dogpark.message/1`;
+		await t.sql`INSERT INTO social_channels (id, group_did, read_roles) VALUES (${channel}, ${PRIV}, '["mods"]')`;
+		const told = [MEM, MOD, OUT, INV, GUEST];
+		for (const did of told) {
+			await t.sql`INSERT INTO social_notifications (recipient_did, kind, group_did, subject_uri, preview) VALUES
+				(${did}, 'reply', ${PRIV}, ${post(PRIV, 1)}, 'board'), (${did}, 'reply', ${PRIV}, ${inMods}, 'mods'),
+				(${did}, 'mention', ${PUB}, ${post(PUB, 1)}, 'public'), (${did}, 'eventUpdated', ${PRIV}, ${E1}, 'event'),
+				(${did}, 'invite', ${PRIV}, ${PRIV}, 'invited')`;
+		}
+		const previews = async (did: string) => pick(await rows('my_notifications', [50], did), 'preview').filter((p) => p !== '').sort();
+		// A member; a moderator, who also has the channel's role; someone removed (or never in it),
+		// who keeps only the public group's and the invitation; an invited person; a guest of the event.
+		expect(await previews(MEM)).toEqual(['board', 'event', 'invited', 'public']);
+		expect(await previews(MOD)).toEqual(['board', 'event', 'invited', 'mods', 'public']);
+		expect(await previews(OUT)).toEqual(['invited', 'public']);
+		expect(await previews(INV)).toEqual(['invited', 'public']);
+		expect(await previews(GUEST)).toEqual(['event', 'invited', 'public']);
+		// The same person in another community's app sees the ones about groups that app lists.
+		const lensed = await runView(t.sql, 'my_notifications', viewArgs('my_notifications', [50]), MEM, [PUB]);
+		expect(pick(lensed.rows as Record<string, unknown>[], 'preview').filter((p) => p !== '')).toEqual(['public']);
+		// Scoped by every group they hold notices of, shown or not, so one opening again re-runs it.
+		expect([...(await runView(t.sql, 'my_notifications', viewArgs('my_notifications', [50]), OUT)).scope!].sort()).toEqual([PRIV, PUB].sort());
+		await t.sql`DELETE FROM social_notifications WHERE recipient_did = ANY (${told}::text[]) AND preview <> ''`;
+		await t.sql`DELETE FROM social_channels WHERE id = ${channel}`;
+	});
 });
 
 describe('chats', () => {
@@ -313,6 +370,18 @@ describe('chats', () => {
 		expect(pick(await rows('my_chats', [], MOD), 'id')).toEqual(['chat-1', 'chat-2']);
 		expect(pick(await rows('my_chat_members', [], VIP), 'id')).toEqual([`chat-1#${MEM}`, `chat-1#${MOD}`, `chat-1#${VIP}`]);
 		expect(await rows('my_chats', [], ADM)).toEqual([]);
+		// How far someone else has read, and whether they muted it, is theirs alone.
+		await t.sql`UPDATE social_chat_members SET last_read_seq = 4, muted = true WHERE chat_id = 'chat-1' AND member_did IN (${MEM}, ${MOD})`;
+		try {
+			const seen = (await rows('my_chat_members', [], MEM)).map((m) => [m.memberDid, m.lastReadSeq, m.muted]);
+			expect(seen).toEqual([
+				[MEM, 4, true],
+				[MOD, 0, false],
+				[VIP, 0, false]
+			]);
+		} finally {
+			await t.sql`UPDATE social_chat_members SET last_read_seq = 0, muted = false WHERE chat_id = 'chat-1'`;
+		}
 	});
 
 	test('my_chat_keys: only keys sealed to me', async () => {
@@ -390,6 +459,47 @@ describe('which changes re-run a subscription', () => {
 			expect(affects({ table: 'group', groupDid: PRIV }, 'my_groups', [], early, before.scope)).toBe(false);
 		} finally {
 			await t.sql`DELETE FROM social_memberships WHERE member_did = ${early}`;
+		}
+	});
+});
+
+describe('a suspended community’s groups', () => {
+	test('are closed to every audience and every app until it is restored; a person’s own memberships stay listed', async () => {
+		const community = '00000000-0000-4000-8000-000000000001';
+		await t.sql`INSERT INTO community_slugs (slug, community_id, taken_at) VALUES ('shut', ${community}, now())`;
+		await t.sql`INSERT INTO communities (id, slug, name, accent, status, provision_step, provision_key, home_group_did, created_by, created_at, updated_at)
+			VALUES (${community}, 'shut', 'Shut', '#88aaff', 'active', 'active', 'k', ${PRIV}, ${ADM}, now(), now())`;
+		await t.sql`INSERT INTO community_groups (group_did, community_id, is_home, claimed_at) VALUES (${PRIV}, ${community}, true, now()), (${PUB}, ${community}, false, now())`;
+		const lens = [PRIV, PUB];
+		const seen = async (me: string) => ({
+			group: (await rows('group_by_did', [PRIV], me)).length + (await rows('group_by_did', [PUB], me)).length,
+			roles: (await rows('group_roles', [PRIV], me)).length + (await rows('group_roles', [PUB], me)).length,
+			members: (await rows('group_members', [PUB, 50], me)).length,
+			posts: (await rows('group_posts', [PRIV, 10], me)).length + (await rows('group_posts', [PUB, 10], me)).length,
+			home: (await runView(t.sql, 'home_posts', viewArgs('home_posts', [10]), me, lens)).rows.length,
+			post: (await rows('post_by_uri', [post(PUB, 1)], me)).length + (await rows('post_comments', [post(PUB, 1)], me)).length,
+			channels: (await runView(t.sql, 'my_channels', viewArgs('my_channels', []), me, lens)).rows.length,
+			messages: (await rows('channel_messages', ['ch-all', 10], me)).length,
+			events: (await runView(t.sql, 'my_events', viewArgs('my_events', []), me, lens)).rows.length,
+			rsvps: (await rows('event_rsvps', [E1], me)).length,
+			requests: (await rows('group_join_requests', [PRIV], me)).length + (await rows('group_invites', [PRIV], me)).length,
+			votes: (await rows('my_poll_votes', [], me)).length
+		});
+		const nothing = { group: 0, roles: 0, members: 0, posts: 0, home: 0, post: 0, channels: 0, messages: 0, events: 0, rsvps: 0, requests: 0, votes: 0 };
+		// Member, moderator, admin, someone outside (the group is public), invited, waiting, a guest of an event.
+		const audiences = [MEM, MOD, ADM, OUT, INV, WAIT, GUEST];
+		const before = await Promise.all(audiences.map(seen));
+		try {
+			expect(before.some((s) => Object.values(s).some((n) => n > 0))).toBe(true);
+			await t.sql`UPDATE communities SET status = 'suspended' WHERE id = ${community}`;
+			for (const me of audiences) expect({ me, ...(await seen(me)) }).toEqual({ me, ...nothing });
+			// So they can leave: what they belong to, and what they were asked to.
+			expect(pick(await rows('my_groups', [], MEM), 'did')).toEqual([PRIV, PUB].sort());
+			expect(pick(await rows('my_invites', [], INV), 'groupDid')).toContain(PRIV);
+			await t.sql`UPDATE communities SET status = 'active' WHERE id = ${community}`;
+			expect(await Promise.all(audiences.map(seen))).toEqual(before);
+		} finally {
+			await t.sql`DELETE FROM communities WHERE id = ${community}`;
 		}
 	});
 });

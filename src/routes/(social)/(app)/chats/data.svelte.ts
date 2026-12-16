@@ -127,6 +127,7 @@ export function chatData(id: string, getChat: () => ChatSummary, lastReadAtOpen:
   const messages = live(thread.messages);
   const composer = chatComposer();
   const acceptor = keyAcceptor();
+  const newKey = $state({ using: false, error: null as string | null });
 
   const views = () => messages.current.data.messages;
   return {
@@ -212,6 +213,24 @@ export function chatData(id: string, getChat: () => ChatSummary, lastReadAtOpen:
     },
     onacceptkey(did: string) {
       void acceptor.accept(getChat().changedKeys.find((p) => p.did === did));
+    },
+    get usingNewKey() {
+      return newKey.using;
+    },
+    get useNewKeyError() {
+      return newKey.error;
+    },
+    async onusenewkey(epoch: number, from: string) {
+      if (newKey.using) return;
+      newKey.using = true;
+      newKey.error = null;
+      try {
+        await social.chats.acceptNewKey(id, epoch, from);
+      } catch (error) {
+        newKey.error = messageOf(error);
+      } finally {
+        newKey.using = false;
+      }
     },
   };
 }

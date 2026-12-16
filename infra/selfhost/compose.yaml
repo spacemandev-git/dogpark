@@ -78,6 +78,8 @@ services:
       PUBLIC_URL: https://${DOMAIN}
       # No limits (packages/communities/src/limits.ts).
       SELF_HOSTED: "1"
+      # Empty: only site admins start communities here. 1: anyone who signs in may (three each).
+      SELF_HOSTED_OPEN_START: ${SELF_HOSTED_OPEN_START:-}
       # No ORIGIN: the app serves several hosts (fly.toml says why). Caddy says the scheme and the
       # visitor's address.
       PROTOCOL_HEADER: x-forwarded-proto
@@ -189,6 +191,13 @@ services:
       CONTACT_EMAIL: ${ACME_EMAIL}
     volumes:
       - groups_data:/data
+
+# IPv6 on the network Caddy listens from, so a visitor over IPv6 reaches it with their own address
+# rather than Docker's gateway's (the Caddyfile trusts no forwarded address). Docker 27 or newer
+# picks the IPv6 subnet itself.
+networks:
+  default:
+    enable_ipv6: true
 
 volumes:
   pg_data:

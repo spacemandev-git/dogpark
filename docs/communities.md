@@ -87,6 +87,13 @@ and site admins (signed-out people may still reach `/login`, `/logout`, `/auth/*
 
 Suspension keeps the step, so `restore` returns to `active` or `provisioning` as it was.
 
+**Its groups are closed too, from every community's app**, not only on its own hosts: in a group of a
+suspended community nobody is a member, holds a power or reads anything, whether through the API
+(`isClosed` in `packages/api/src/domain/access.ts`) or a live view (`openGroupSql` in
+`src/lib/server/social/db/access.ts`), and open views follow at once. A person can still leave one,
+see it among their groups, and delete what they wrote. Nothing is deleted, and `restore` opens every
+group as it was. Site admins' own pages read the communities, not the groups, and are unchanged.
+
 ## Hosts
 
 `siteFor(host)`: the platform host and `www.` are the platform; `<label>.<platformHost>` is the
@@ -109,10 +116,15 @@ domain once verified **and** its certificate is issued, else the subdomain.
    the partial unique index on verified hosts decides a race. The first verified domain becomes
    primary, and only now is a certificate requested.
 3. `refreshCertificate`, `makePrimary`, `remove` (gives up its certificate and wildcard).
-4. `recheck()` from a timer, every 6 hours per domain. A miss counts only when DNS answered; the
-   domain is marked `failed` (stops answering, primary falls back to the subdomain) after 3 misses
-   **and** at least 3 days since the first, and its certificates are given up. One success clears
-   the count. A failed domain can be verified again, which asks for a new certificate.
+4. `recheck()` from a timer, every 6 hours per domain. A miss counts when DNS answered without the
+   token or the pointing, and also when DNS has not answered at all for a day since the last check
+   (`DNS_UNAVAILABLE_GRACE_MS`). The domain is marked `failed` (stops answering, primary falls back
+   to the subdomain) after 3 misses **and** at least 3 days since the first, and its certificates
+   are given up. One success clears the count. A failed domain can be verified again, which asks
+   for a new certificate, and counts toward the limit again.
+5. **Sessions on the domain** (docs/custom-domains.md, "Sessions on a community's own domain")
+   stop at the first miss and work again after a pass. Removing the domain, or its final failure,
+   deletes them and the host's hand-off codes, and `remove` also lets go of member handles under it.
 
 Certificates are an interface (`Certificates`: request, check, remove) with states `none`,
 `pending`, `issued`, `failed`; `certificateMessage(state)` is what a person is told. Production
@@ -148,7 +160,10 @@ HTTPS first, so nobody ends up with a handle that does not resolve, and any refu
 back what they had. Changing a handle needs its own permission, `identity:handle`, which sign-in
 never asks for: the person allows it once, for that one change, and its tokens are revoked right
 after. When their account server will not give that permission, the name stays reserved and the page
-says how to finish in that server's settings.
+says how to finish in that server's settings. Whatever the account server answers, the app keeps a new
+handle (any handle, not only a community's) only once it resolves both ways, since anyone can run an
+account server that says yes to any name. Two people whose rows name the same handle (one moving away,
+or a false claim) are found by neither through it until one of them changes.
 
 Handles are for members. Someone out of the home group for 20 minutes loses theirs
 (`releaseFormerMembersHandles`, every 10 minutes), and `/account` then tells them that their handle
@@ -189,17 +204,31 @@ community shows a "Powered by Dog Park" line.
   posted is removed after two days (`src/lib/server/social/unused-files.ts`).
 - Never limited: history, encrypted chat, push, RSVPs and check-in, adding outside groups
   (`NEVER_LIMITED`). The site lists these, so an entry is added only once the feature exists.
-- A community somebody deleted still counts toward their three for 30 days (`community_slugs.taken_by`).
+- A community somebody deleted still counts toward their three for 30 days (`community_slugs.taken_by`),
+  even if they delete their account data meanwhile; the hourly housekeeping forgets who took it after
+  that (`forgetOldMakers`).
+- Slugs that could pass for Dog Park or Onion DAO are reserved: `RESERVED_SLUGS`, and any slug that
+  contains `dogpark` or `oniondao` once its hyphens are taken out (`names.ts`).
+- The custom domain limit is checked under a lock when a domain is added and again when a failed one is
+  verified again. The wildcard certificate for member handles is asked for only once `*.<domain>`
+  points here.
+- On a self-hosted install there are no limits but a person's own 5 GB (`PERSONAL_STORAGE_BYTES`),
+  and only site admins start communities unless `SELF_HOSTED_OPEN_START=1`.
 - A certificate to give up is noted in `community_certificate_releases` with the change that makes it
   useless, and tried again every 10 minutes until Fly has deleted it: Fly bills it until then.
 
 ## Site admins (/admin/communities)
 
 `src/lib/server/platform/admin.ts`, every action checked with `requireSiteAdmin` and written to
-`admin_audit` (`community.suspend`, `.restore`, `.limits`, `.provision`, `.allowance`): find a
+`admin_audit` (`community.suspend`, `.restore`, `.limits`, `.provision`, `.allowance`, `.approvals`): find a
 community, see its usage, limits, domains and how its making went ("try again"), suspend (a reason
 is required) and restore, set limits by hand, and let one person make more communities. The list
 page shows how many domain and wildcard certificates are held in all.
+
+A community's own runners at `/manage/<slug>` are written to the same log when they add, verify,
+make primary or remove a domain, turn member handles on or off (`community.domain.*`), or delete the
+community (`community.delete`). While a community is suspended they can look at that page but
+change nothing on it.
 
 ## When a person deletes their account
 

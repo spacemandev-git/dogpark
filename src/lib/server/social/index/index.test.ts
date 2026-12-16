@@ -222,8 +222,9 @@ describe('people', () => {
 		expect((await index.pageMembers(g, { query: 'leaver', limit: 5 }))?.members).toEqual([]);
 	});
 
-	test('a handle moving between DIDs belongs to the newer row', async () => {
+	test('a handle that moved from one person to another belongs to the newer holder', async () => {
 		await user('did:plc:handle-old', { handle: 'moving.test', updatedAt: now() - 1000 });
+		expect(index.getUserByHandle('moving.test')?.did).toBe('did:plc:handle-old');
 		await user('did:plc:handle-new', { handle: 'moving.test', updatedAt: now() });
 		expect(index.getUserByHandle('moving.test')?.did).toBe('did:plc:handle-new');
 		await user('did:plc:handle-old', { handle: 'renamed.test' });

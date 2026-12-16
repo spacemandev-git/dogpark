@@ -139,3 +139,24 @@ describe('a person can only change their own', () => {
 		expect(stateBelongsTo('{"did":"did:plc:sam"}', { did: 'did:plc:sam', sessionId: 'session-of-sam' })).toBeNull();
 	});
 });
+
+describe('a handle is kept only when it resolves both ways', () => {
+	test("a PDS that says yes to someone else's handle does not make it the person's", async () => {
+		const before = remembered.length;
+		const liar = deps({ resolveHandle: async () => 'mallory.evil.example' });
+		const r = await changeHandle(liar, 'did:plc:mallory', { kind: 'service', handle: 'alice.example.org' }, pds());
+		expect(r).toMatchObject({ ok: false, problem: 'no-answer' });
+		// What does resolve is kept; the claimed name never is.
+		expect(remembered.slice(before)).toEqual([['did:plc:mallory', 'mallory.evil.example']]);
+
+		const nothing = deps({ resolveHandle: async () => null });
+		expect(await changeHandle(nothing, 'did:plc:mallory', { kind: 'service', handle: 'alice.example.org' }, pds())).toMatchObject({ ok: false });
+		expect(remembered.slice(before).some(([, h]) => h === 'alice.example.org')).toBe(false);
+	});
+
+	test('a change that does resolve is kept', async () => {
+		const honest = deps({ resolveHandle: async () => 'sam.pack.dogpark.space' });
+		expect(await changeHandle(honest, 'did:plc:sam', { kind: 'service', handle: 'sam.pack.dogpark.space' }, pds())).toEqual({ ok: true, handle: 'sam.pack.dogpark.space' });
+		expect(remembered.at(-1)).toEqual(['did:plc:sam', 'sam.pack.dogpark.space']);
+	});
+});

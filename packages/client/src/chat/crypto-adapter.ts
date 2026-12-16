@@ -28,6 +28,8 @@ import {
   unwrapChatKey,
   wrapChatKey,
   wrapChatKeyForMembers,
+  utf8Decode,
+  utf8Encode,
   type KeyPair,
   type ScryptParams,
 } from '@dogpark/crypto';
@@ -44,6 +46,10 @@ export interface CryptoAdapterOptions {
 function keyPairOf(identity: Identity): KeyPair {
   return keyPairFromSecretKey(fromBase64url(identity.secretKey));
 }
+
+/** Where `sealToSelf` seals its one-time key: no chat ID can be this (they are UUIDs or start `dm-`). */
+const SELF_CONTEXT = (did: string) => ({ chatId: 'dogpark/self', epoch: 1, wrapperDid: did, recipientDid: did });
+const NO_BINDING = () => ({ members: new Uint8Array(32), link: new Uint8Array(32) });
 
 export function createChatCrypto(options: CryptoAdapterOptions = {}): ChatCrypto {
   return {
@@ -92,6 +98,20 @@ export function createChatCrypto(options: CryptoAdapterOptions = {}): ChatCrypto
         { chatId: ctx.chatId, epoch: ctx.epoch, wrapperDid: me.did, recipientDid: me.did },
         { members: fromBase64url(opened.members), link: fromBase64url(opened.link) },
       );
+    },
+    async sealToSelf(text, me) {
+      // A file's encryption under a one-time key, and that key sealed to my own public key.
+      const pair = keyPairOf(me);
+      const file = encryptMedia(utf8Encode(text));
+      const wrapped = wrapChatKey(fromBase64url(file.key), pair, pair.publicKey, SELF_CONTEXT(me.did), NO_BINDING());
+      return JSON.stringify({ w: wrapped, n: file.nonce, c: toBase64url(file.ciphertext) });
+    },
+    async openFromSelf(sealed, me) {
+      const pair = keyPairOf(me);
+      const parsed = JSON.parse(sealed) as { w?: unknown; n?: unknown; c?: unknown };
+      if (typeof parsed.w !== 'string' || typeof parsed.n !== 'string' || typeof parsed.c !== 'string') throw new CryptoError('InvalidFormat', 'Not a sealed value.');
+      const opened = unwrapChatKey(parsed.w, pair, pair.publicKey, SELF_CONTEXT(me.did));
+      return utf8Decode(await decryptMedia(fromBase64url(parsed.c), toBase64url(opened.chatKey), parsed.n));
     },
     membersDigest(dids) {
       return toBase64url(membersDigest(dids));

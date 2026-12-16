@@ -111,11 +111,15 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
   /**
    * Whose members people search finds in a community's app: its home group's, who are its
    * members. A community still being made has no home group yet, so its groups' members stand in.
+   * Only groups the viewer may read: a private community's members are for its members to find.
    */
-  const peopleGroupsOf = (communityId: string | null): readonly string[] => {
+  const peopleGroupsOf = (communityId: string | null, viewer: string): readonly string[] => {
     if (!communityId) return [];
     const home = communities.byId(communityId)?.homeGroupDid;
-    return home ? [home] : communities.groupsOf(communityId);
+    return (home ? [home] : communities.groupsOf(communityId)).filter((did) => {
+      const group = index.getGroup(did);
+      return group !== undefined && canReadGroup(index, group, viewer);
+    });
   };
   const app = new Hono<AppEnv>();
 
@@ -177,8 +181,12 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     const target = body.string('target', { max: 1024, trim: false });
     const settings = parseNotifySettings(scope, body.raw('settings'));
     if (!settings) throw invalid('settings has a value that setting cannot take.');
-    // Only for something the caller belongs to; anything else answers as if it did not exist.
-    if (scope === 'group' && !isMember(index, target, did)) throw notFound('That group');
+    // Only for something the caller belongs to; anything else answers as if it did not exist. A
+    // group they may read (a public one) too: its mentions can reach them, so they can turn them off.
+    if (scope === 'group') {
+      const group = index.getGroup(target);
+      if (!group || !canReadGroup(index, group, did)) throw notFound('That group');
+    }
     if (scope === 'chat' && !index.getChatMember(target, did)) throw notFound('That chat');
     if (scope === 'event') {
       const event = index.getEvent(target);
@@ -210,7 +218,7 @@ export function meRoutes(deps: Deps, auth: AuthMiddleware, locationLimiter: Rate
     // Within a group the viewer can read, its members, whichever community it belongs to;
     // otherwise the community's own members. Matched and ranked by the index, a page at a time.
     const community = requestCommunity(c);
-    const pool = groupDid ? [groupDid] : community && directory.everyone ? null : peopleGroupsOf(community?.id ?? null);
+    const pool = groupDid ? [groupDid] : community && directory.everyone ? null : peopleGroupsOf(community?.id ?? null, c.var.viewer.did);
     const found: string[] = [];
     const batch = limit + 10;
     for (let offset = 0, round = 0; found.length < limit && round < SEARCH_ROUNDS; offset += batch, round++) {

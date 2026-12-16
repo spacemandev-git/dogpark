@@ -32,8 +32,14 @@
  * handle, a PDS that gave up telling it), so every group still gets a full read once a day, at a
  * time spread evenly across the day. A group that fails backs off alone.
  *
- * Records left out (malformed, or by an author outside the group's area) are counted per group and
- * kind in the log, never with their content, author or anyone's location.
+ * A writer whose own server failed this time (`Gateway.readSpace`'s `unread`) is not a writer who
+ * deleted everything or left: their rows are kept as they are, and the space's revision is not kept,
+ * so the next sweep reads it again. An author a site admin shut out (`blocks.ts`) gets nothing new
+ * indexed, and what is there is hidden while the block lasts; a moderator's hide is a label, so it
+ * outlasts an unblock.
+ *
+ * Records left out (malformed, by an author outside the group's area, or by one shut out) are counted
+ * per group and kind in the log, never with their content, author or anyone's location.
  */
 
 import {
@@ -48,6 +54,7 @@ import {
 import type { ChannelRow, EventRow, GroupInput, SyncMarkRow } from '@dogpark/index';
 import type { SpaceRecord } from '../atproto/gateway.ts';
 import type { Deps, Reconciler } from '../context.ts';
+import type { ShutOut } from './blocks.ts';
 import { areaRefusal } from '../domain/access.ts';
 import { roleInput } from '../domain/groups.ts';
 import {
@@ -68,6 +75,8 @@ export interface ReconcilerOptions {
   concurrency?: number;
   /** How often each group is read in full whatever its revisions say. */
   fullReadMs?: number;
+  /** Authors whose content is not indexed and is hidden where it was (`blocks.ts`). None without it. */
+  shutOut?: ShutOut;
 }
 
 // A safety net under the notices, which already cover a lapsed registration (`registrationExpired`):
@@ -100,12 +109,18 @@ interface Pass {
    * a row at once: a route deletes at atproto before it deletes in the index.
    */
   created: boolean;
-  /** Records left out, by kind: malformed, or by an author outside the group's area. */
-  skipped: Map<string, { malformed: number; outsideArea: number }>;
+  /** Records left out, by kind: malformed, by an author outside the group's area, or by one shut out. */
+  skipped: Map<string, { malformed: number; outsideArea: number; blocked: number }>;
+  /**
+   * Writers whose repo could not be read (their server failed, was slow or sent too much). What
+   * the index holds of theirs is kept as it is, never taken for deleted, and the revisions read are
+   * not kept, so the next sweep reads the space again.
+   */
+  unread: Set<string>;
 }
 
-function skip(pass: Pass, kind: string, why: 'malformed' | 'outsideArea'): void {
-  const tally = pass.skipped.get(kind) ?? { malformed: 0, outsideArea: 0 };
+function skip(pass: Pass, kind: string, why: 'malformed' | 'outsideArea' | 'blocked'): void {
+  const tally = pass.skipped.get(kind) ?? { malformed: 0, outsideArea: 0, blocked: 0 };
   tally[why]++;
   pass.skipped.set(kind, tally);
 }
@@ -140,11 +155,15 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     return entry.done;
   };
 
-  const collect = async (space: SpaceRef): Promise<SpaceRecord[]> => {
+  const collect = async (pass: Pass, space: SpaceRef): Promise<SpaceRecord[]> => {
     const out: SpaceRecord[] = [];
-    for await (const rec of gateway.readSpace(space)) out.push(rec);
+    for await (const rec of gateway.readSpace(space, pass.unread)) out.push(rec);
     return out;
   };
+
+  /** Of the authors of `records`, those shut out (`ReconcilerOptions.shutOut`). */
+  const shutOutOf = async (records: SpaceRecord[], groupDid: string): Promise<Set<string>> =>
+    options.shutOut ? options.shutOut(records.filter((r) => r.ref.repo !== groupDid).map((r) => r.ref.repo)) : new Set();
 
   const takedownsIn = (space: SpaceRef, records: SpaceRecord[]): Set<string> => {
     const prefix = `${spaceUri(space)}/`;
@@ -248,6 +267,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
   const reconcileGroupPass = async (pass: Pass, groupDid: string) => {
     const noted = noteGroup(groupDid);
     const state = await gateway.readGroup(groupDid);
+    for (const did of state?.unreadWriters ?? []) pass.unread.add(did);
     if (!state) {
       if (noted.group) {
         await writeIfUntouched(pass, noted.group, () => liveGroup(groupDid), () => {
@@ -302,7 +322,9 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     for (const member of state.members) {
       memberDids.add(member.did);
       const held = noted.members.get(member.did);
-      const next = { groupDid, memberDid: member.did, roles: JSON.stringify(member.roles), joinedAt: member.joinedAt, confirmed: member.confirmed };
+      // A confirmation that could not be read this time is not taken back.
+      const confirmed = held && pass.unread.has(member.did) ? held.confirmed : member.confirmed;
+      const next = { groupDid, memberDid: member.did, roles: JSON.stringify(member.roles), joinedAt: member.joinedAt, confirmed };
       if (held && sameRow({ ...next, id: held.id }, held)) continue;
       await writeIfUntouched(pass, held, () => index.getMembership(groupDid, member.did), () => index.putMembership(next));
     }
@@ -328,7 +350,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       }
       // A channel the index did not hold: its info record names it.
       let info = null;
-      for await (const rec of gateway.readSpace(channel.space)) {
+      for await (const rec of gateway.readSpace(channel.space, pass.unread)) {
         if (rec.ref.repo === groupDid && rec.ref.collection === NSID.channelInfo && rec.ref.rkey === SELF) info = channelInfoOf(rec.value, at);
       }
       const named = info;
@@ -342,7 +364,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
 
     // Settings and flairs, from the board. Noted again: the rows above have just been written.
     const beforeBoard = noteGroup(groupDid);
-    await applyBoardGroupRecords(pass, groupDid, await collect({ authority: groupDid, type: NSID.boardSpace, skey: SELF }), beforeBoard);
+    await applyBoardGroupRecords(pass, groupDid, await collect(pass, { authority: groupDid, type: NSID.boardSpace, skey: SELF }), beforeBoard);
   };
 
   // ----- Spaces ----------------------------------------------------------------------------
@@ -357,9 +379,12 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     const indexedPosts = new Map((await index.listPosts(groupDid)).map((p) => [p.uri, p]));
     const indexedComments = new Map((await index.listComments(groupDid)).map((c) => [c.uri, c]));
     const noted = noteGroup(groupDid);
-    const records = await collect(space);
+    const records = await collect(pass, space);
     await applyBoardGroupRecords(pass, groupDid, records, noted);
     const takedowns = takedownsIn(space, records);
+    // Shut out: nothing new is indexed, and what is there is hidden while they are. A moderator's
+    // hide is a label, so it outlasts the block.
+    const shut = await shutOutOf(records, groupDid);
     const prefix = `${spaceUri(space)}/`;
     const seen = new Set<string>();
     const at = now();
@@ -380,18 +405,22 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         continue;
       }
       const existing = indexedPosts.get(rec.uri);
+      if (!existing && shut.has(rec.ref.repo)) {
+        skip(pass, 'post', 'blocked');
+        continue;
+      }
       if (!existing && !mayWrite(rec.ref.repo)) {
         skip(pass, 'post', 'outsideArea');
         continue;
       }
       seen.add(rec.uri);
       posts.set(rec.uri, { createdAt });
-      const hidden = takedowns.has(rec.uri);
+      const hidden = takedowns.has(rec.uri) || shut.has(rec.ref.repo);
       const { facetList: _f, ...columns } = content;
       // A malformed poll is left out and the post kept. It closes a day after the post was first indexed.
       const pollOf = pollFromRecord(v.poll, existing?.createdAt ?? createdAt);
       const poll = pollOf ? JSON.stringify(pollOf) : '';
-      const postColumns = (row: { text: string; facets: string; media: string; embed: string; editedAt: number; poll: string }) => ({ ...contentColumns(row), poll: row.poll });
+      const postColumns = (row: { text: string; facets: string; media: string; embed: string; editedAt: number; hidden: boolean; poll: string }) => ({ ...contentColumns(row), poll: row.poll });
       if (!existing) {
         pass.created = true;
         await index.putPost({ uri: rec.uri, groupDid, authorDid: rec.ref.repo, ...columns, createdAt, editedAt: 0, hidden, poll });
@@ -441,13 +470,17 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         }
         pending.splice(i, 1);
         const existing = indexedComments.get(rec.uri);
+        if (!existing && shut.has(rec.ref.repo)) {
+          skip(pass, 'comment', 'blocked');
+          continue;
+        }
         if (!existing && !mayWrite(rec.ref.repo)) {
           skip(pass, 'comment', 'outsideArea');
           continue;
         }
         seen.add(rec.uri);
         depthOf.set(rec.uri, { postUri, depth });
-        const hidden = takedowns.has(rec.uri);
+        const hidden = takedowns.has(rec.uri) || shut.has(rec.ref.repo);
         const { facetList: _f, ...columns } = content;
         if (!existing) {
           pass.created = true;
@@ -465,9 +498,10 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     for (let n = 0; n < pending.length; n++) skip(pass, 'comment', 'malformed');
 
     // What the index held and the space no longer does: records deleted at their author's PDS, or
-    // edited by another app into something the app cannot show.
-    for (const uri of indexedComments.keys()) if (!seen.has(uri)) await index.deleteComment(uri);
-    for (const uri of indexedPosts.keys()) if (!seen.has(uri)) await index.deletePost(uri);
+    // edited by another app into something the app cannot show. Not when their author's repo could
+    // not be read: a server that failed is not a person who deleted everything.
+    for (const [uri, row] of indexedComments) if (!seen.has(uri) && !pass.unread.has(row.authorDid)) await index.deleteComment(uri);
+    for (const [uri, row] of indexedPosts) if (!seen.has(uri) && !pass.unread.has(row.authorDid)) await index.deletePost(uri);
   };
 
   const reconcileEvents = async (pass: Pass, space: SpaceRef) => {
@@ -481,7 +515,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       const event = index.getEvent(uri);
       return event && eventColumns(event);
     };
-    const records = await collect(space);
+    const records = await collect(pass, space);
     const at = now();
     const present = new Set<string>();
     for (const rec of records) {
@@ -523,7 +557,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     // The index before the space, for the reason given in `reconcileBoard`.
     const indexed = new Map((await index.listChannelMessages(channelId)).map((m) => [m.uri, m]));
     const held = liveChannel(channelId);
-    const records = await collect(space);
+    const records = await collect(pass, space);
     const at = now();
     for (const rec of records) {
       if (rec.ref.repo === groupDid && rec.ref.collection === NSID.channelInfo && rec.ref.rkey === SELF) {
@@ -534,6 +568,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       }
     }
     const takedowns = takedownsIn(space, records);
+    const shut = await shutOutOf(records, groupDid);
     const prefix = `${channelId}/`;
     const seen = new Set<string>();
     const messages = records
@@ -548,6 +583,10 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         continue;
       }
       const existing = indexed.get(rec.uri);
+      if (!existing && shut.has(rec.ref.repo)) {
+        skip(pass, 'message', 'blocked');
+        continue;
+      }
       // As on the board: the area is checked only when a message is first indexed.
       if (!existing && !mayWrite(rec.ref.repo)) {
         skip(pass, 'message', 'outsideArea');
@@ -555,7 +594,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       }
       seen.add(rec.uri);
       const replyTo = (v.replyTo !== undefined && recordUriIn(v.replyTo, prefix, NSID.message)) || '';
-      const hidden = takedowns.has(rec.uri);
+      const hidden = takedowns.has(rec.uri) || shut.has(rec.ref.repo);
       const { facetList: _f, ...columns } = content;
       if (!existing) {
         pass.created = true;
@@ -568,7 +607,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
         await index.setHidden(rec.uri, hidden);
       }
     }
-    for (const uri of indexed.keys()) if (!seen.has(uri)) await index.deleteChannelMessage(uri);
+    for (const [uri, row] of indexed) if (!seen.has(uri) && !pass.unread.has(row.authorDid)) await index.deleteChannelMessage(uri);
   };
 
   const reconcileSpacePass = async (pass: Pass, space: SpaceRef) => {
@@ -596,14 +635,17 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
    * Runs a pass, and again while it had to leave a row to a route that wrote under it, or made one
    * (`Pass.created`). What the last pass left out is logged as counts.
    */
-  const settle = async (groupDid: string, run: (pass: Pass) => Promise<void>) => {
-    let pass: Pass = { raced: false, created: false, skipped: new Map() };
+  const settle = async (groupDid: string, run: (pass: Pass) => Promise<void>): Promise<boolean> => {
+    let pass: Pass = { raced: false, created: false, skipped: new Map(), unread: new Set() };
     for (let attempt = 0; attempt < MAX_PASSES; attempt++) {
-      pass = { raced: false, created: false, skipped: new Map() };
+      pass = { raced: false, created: false, skipped: new Map(), unread: new Set() };
       await run(pass);
       if (!pass.raced && !pass.created) break;
     }
     for (const [kind, tally] of pass.skipped) log.info('records left out', { group: groupDid, kind, ...tally });
+    if (pass.unread.size > 0) log.info('writers left unread', { group: groupDid, writers: pass.unread.size });
+    // Whether everything was read: only then is what was read kept as seen (`withMarks`).
+    return pass.unread.size === 0;
   };
 
   // ----- What was last seen of each space ----------------------------------------------------
@@ -642,14 +684,15 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
    * asked just before by the sweep), and keeps those revisions once the read finished. A notice
    * that arrives late can keep an older revision than the one held; the cost is one more read.
    */
-  const withMarks = async (groupDid: string, spaces: SpaceRef[], given: ReadonlyMap<string, string>, read: () => Promise<void>) => {
+  const withMarks = async (groupDid: string, spaces: SpaceRef[], given: ReadonlyMap<string, string>, read: () => Promise<boolean>) => {
     const revs = new Map<string, string>();
     for (const space of spaces) {
       const key = spaceUri(space);
       revs.set(key, given.get(key) ?? (await revisionOf(space)));
     }
     const at = now();
-    await read();
+    // A writer left unread is read again at the next sweep, not only once the space moves.
+    if (!(await read())) return;
     const kept = await loadMarks();
     if (!index.getGroup(groupDid)) return;
     const rows: SyncMarkRow[] = [];
@@ -666,6 +709,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
   const forgetMarks = async (groupDid: string) => {
     const kept = await loadMarks();
     for (const [key, row] of kept) if (row.groupDid === groupDid) kept.delete(key);
+    readAfter.delete(groupDid);
     await index.deleteSyncMarks(groupDid);
   };
 
@@ -696,6 +740,9 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
   let stopped = true;
   let sweeping: Promise<void> | null = null;
   let listedAt = -Infinity;
+  /** How often `shutOutChanged` was called, and how often it had been at each group's last full read. */
+  let shutOutChanges = 0;
+  const readAfter = new Map<string, number>();
 
   const spacesOf = (groupDid: string): SpaceRef[] => [
     { authority: groupDid, type: NSID.boardSpace, skey: SELF },
@@ -708,6 +755,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
 
   /** Everything of the group, its revisions kept, its notice registrations renewed, and when. */
   const fullRead = async (groupDid: string) => {
+    const changesBefore = shutOutChanges;
     await runGroup(groupDid);
     if (!index.getGroup(groupDid)) return;
     const spaces = spacesOf(groupDid);
@@ -726,6 +774,7 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     const row: SyncMarkRow = { key: groupDid, groupDid, rev: '', at };
     await index.putSyncMarks([row]);
     kept.set(groupDid, row);
+    readAfter.set(groupDid, changesBefore);
   };
 
   /** Only what moved: asks each space's revision and reads those that differ from what was kept. */
@@ -748,7 +797,8 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
     if (failure && failure.nextAt > now()) return;
     try {
       const last = (await loadMarks()).get(groupDid);
-      if (!last || now() - last.at >= fullReadMs || !index.getGroup(groupDid)) await fullRead(groupDid);
+      const shutOutMoved = (readAfter.get(groupDid) ?? 0) < shutOutChanges;
+      if (!last || now() - last.at >= fullReadMs || shutOutMoved || !index.getGroup(groupDid)) await fullRead(groupDid);
       else await changedRead(groupDid);
       failures.delete(groupDid);
     } catch (e) {
@@ -787,8 +837,14 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
 
   const schedule = (delay: number) => {
     if (stopped) return;
+    clearTimeout(timer);
     timer = setTimeout(async () => {
-      await sweepOnce();
+      let changes: number;
+      // Once more when who is shut out changed meanwhile: the groups already swept are read again.
+      do {
+        changes = shutOutChanges;
+        await sweepOnce();
+      } while (changes !== shutOutChanges && !stopped);
       schedule(sweepMs);
     }, delay);
   };
@@ -803,6 +859,11 @@ export function createReconciler(deps: Deps, options: ReconcilerOptions = {}): R
       stopped = true;
       if (timer) clearTimeout(timer);
       timer = undefined;
+    },
+    shutOutChanged() {
+      shutOutChanges++;
+      // A sweep already running goes round once more by itself.
+      if (!sweeping) schedule(0);
     },
     sweepOnce() {
       const was = stopped;
@@ -839,9 +900,9 @@ function eventColumns(row: EventRow): Omit<EventRow, 'goingCount'> {
   return rest;
 }
 
-/** What an edit changes in a post, comment or channel message. */
-function contentColumns<T extends { text: string; facets: string; media: string; embed: string; editedAt: number }>(row: T | undefined) {
-  return row && { text: row.text, facets: row.facets, media: row.media, embed: row.embed, editedAt: row.editedAt };
+/** What an edit writes in a post, comment or channel message: the body, and `hidden`, which a moderator may have set since it was noted. */
+function contentColumns<T extends { text: string; facets: string; media: string; embed: string; editedAt: number; hidden: boolean }>(row: T | undefined) {
+  return row && { text: row.text, facets: row.facets, media: row.media, embed: row.embed, editedAt: row.editedAt, hidden: row.hidden };
 }
 
 /** Whether two rows hold the same values. Rows are flat: strings, numbers and booleans. */

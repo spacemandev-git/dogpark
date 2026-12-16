@@ -9,12 +9,13 @@
 
 import { error, fail, redirect } from '@sveltejs/kit';
 import { certificateMessage, CommunityError, type DnsRecord } from '@dogpark/communities';
-import { requireRunner } from '#lib/platform/access.server.ts';
+import { requireRunner, requireRunnerToChange } from '#lib/platform/access.server.ts';
 import { IconError, processIcon } from '#lib/platform/icon.server.ts';
 import { communityLimits } from '#lib/platform/limits.server.ts';
 import { ACCENTS } from '#lib/platform/start.ts';
 import { platformHost } from '#lib/server/config.ts';
 import { sql } from '#lib/server/db/index.ts';
+import { recordAudit } from '#lib/server/core/audit.ts';
 import { askWhom } from '#lib/server/operator.ts';
 import { afterCommunityChange, domains, domainsEnabled, provisioner } from '#lib/server/platform/index.ts';
 import { answerRequest, approvalsOn } from '#lib/server/signup/index.ts';
@@ -83,8 +84,8 @@ export const load: PageServerLoad = async (event) => {
 	return {
 		...base,
 		mode: 'running' as const,
-		/** Null where nobody has to ask for an account. */
-		requests: approvalsOn ? await waitingRequests(sql, { communityId: community.id }) : null,
+		/** Null where nobody has to ask for an account, or a site admin has not let this community answer. */
+		requests: approvalsOn && row.approvesSignups ? await waitingRequests(sql, { communityId: community.id }) : null,
 		accents: ACCENTS,
 		limits,
 		warningRatio: communityLimits().warningRatio,
@@ -105,6 +106,14 @@ export const load: PageServerLoad = async (event) => {
 	};
 };
 
+/**
+ * Written to the site admins' audit log, which /admin/communities/<id> shows: a domain change can
+ * sign people out, and a deletion cannot be undone, so who did it is kept.
+ */
+async function audit(actorId: string, community: { id: string; slug: string }, action: string, detail: Record<string, unknown> = {}) {
+	await recordAudit(sql, { actorId, action: `community.${action}`, detail: { communityId: community.id, slug: community.slug, ...detail } });
+}
+
 /** A domain of this community, or a 404: an ID from the form is never trusted to be ours. */
 function ownDomain(communityId: string, form: FormData) {
 	const id = String(form.get('domain') ?? '');
@@ -114,7 +123,7 @@ function ownDomain(communityId: string, form: FormData) {
 }
 
 async function answer(event: Parameters<Actions[string]>[0], approve: boolean) {
-	const { user, community } = await requireRunner(event);
+	const { user, community } = await requireRunnerToChange(event);
 	// A suspended community takes nobody in: its admins are who it was suspended for.
 	if (community.status !== 'active') error(403, 'This community is suspended.');
 	const requestId = String((await event.request.formData()).get('request') ?? '');
@@ -131,14 +140,14 @@ export const actions: Actions = {
 	declineRequest: (event) => answer(event, false),
 
 	advance: async (event) => {
-		const { community } = await requireRunner(event);
+		const { community } = await requireRunnerToChange(event);
 		if (community.status !== 'provisioning') return { action: 'advance' as const, result: { state: 'active' as const } };
 		const result = await provisioner().advance(community.id);
 		return { action: 'advance' as const, result: result.state === 'failed' ? { state: 'failed' as const, step: result.step } : result };
 	},
 
 	details: async (event) => {
-		const { community } = await requireRunner(event);
+		const { community } = await requireRunnerToChange(event);
 		const form = await event.request.formData();
 		const values = {
 			name: String(form.get('name') ?? '').trim(),
@@ -157,7 +166,7 @@ export const actions: Actions = {
 	},
 
 	icon: async (event) => {
-		const { community } = await requireRunner(event);
+		const { community } = await requireRunnerToChange(event);
 		const file = (await event.request.formData()).get('icon');
 		if (!(file instanceof File) || file.size === 0) return fail(400, { action: 'icon' as const, error: 'Choose an image to upload.' });
 		try {
@@ -172,18 +181,19 @@ export const actions: Actions = {
 	},
 
 	removeIcon: async (event) => {
-		const { community } = await requireRunner(event);
+		const { community } = await requireRunnerToChange(event);
 		await communities().clearIcon(community.id);
 		await afterCommunityChange(community.id);
 		return { action: 'icon' as const, removed: true };
 	},
 
 	addDomain: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const host = String((await event.request.formData()).get('host') ?? '').trim();
 		if (!host) return fail(400, { action: 'domain' as const, field: 'host' as const, host, error: 'Type the domain you want to use.' });
 		try {
-			await domains().add(community.id, host);
+			const { domain } = await domains().add(community.id, host);
+			await audit(user.id, community, 'domain.add', { host: domain.host });
 		} catch (err) {
 			if (err instanceof CommunityError) return fail(400, { action: 'domain' as const, field: 'host' as const, host, error: refusal(err) });
 			throw err;
@@ -192,7 +202,7 @@ export const actions: Actions = {
 	},
 
 	verifyDomain: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		let result;
 		try {
@@ -201,7 +211,10 @@ export const actions: Actions = {
 			if (err instanceof CommunityError) return fail(400, { action: 'domain' as const, domain: d.id, error: refusal(err) });
 			throw err;
 		}
-		if (result.ok) return { action: 'domain' as const, domain: d.id, verified: true };
+		if (result.ok) {
+			await audit(user.id, community, 'domain.verify', { host: d.host });
+			return { action: 'domain' as const, domain: d.id, verified: true };
+		}
 		const why = {
 			'token-missing': `We could not find the TXT record at ${'_dogpark-challenge.' + d.host} yet. New records can take up to an hour to show.`,
 			'not-pointing': `The TXT record is there, but ${d.host} does not point at Dog Park yet. Check the ${d.host.split('.').length === 2 ? 'A and AAAA records' : 'CNAME record'}.`,
@@ -211,7 +224,7 @@ export const actions: Actions = {
 	},
 
 	refreshCertificate: async (event) => {
-		const { community } = await requireRunner(event);
+		const { community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		try {
 			await domains().refreshCertificate(d.id);
@@ -223,10 +236,11 @@ export const actions: Actions = {
 	},
 
 	makePrimary: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		try {
 			await domains().makePrimary(d.id);
+			await audit(user.id, community, 'domain.primary', { host: d.host });
 		} catch (err) {
 			if (err instanceof CommunityError) return fail(400, { action: 'domain' as const, domain: d.id, error: refusal(err) });
 			throw err;
@@ -235,17 +249,19 @@ export const actions: Actions = {
 	},
 
 	removeDomain: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		await domains().remove(d.id);
+		await audit(user.id, community, 'domain.remove', { host: d.host });
 		return { action: 'domain' as const, removed: d.host };
 	},
 
 	setUpHandles: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		try {
 			const r = await domains().setUpHandles(d.id);
+			await audit(user.id, community, 'domain.handles', { host: d.host, ready: r.ready });
 			return { action: 'handles' as const, domain: d.id, ready: r.ready, records: r.records as DnsRecord[], certMessage: certificateMessage(r.certificate.state) };
 		} catch (err) {
 			if (err instanceof CommunityError) return fail(400, { action: 'handles' as const, domain: d.id, error: refusal(err) });
@@ -254,14 +270,15 @@ export const actions: Actions = {
 	},
 
 	turnOffHandles: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const d = ownDomain(community.id, await event.request.formData());
 		await domains().turnOffHandles(d.id);
+		await audit(user.id, community, 'domain.handles-off', { host: d.host });
 		return { action: 'handles' as const, domain: d.id, off: true };
 	},
 
 	delete: async (event) => {
-		const { community } = await requireRunner(event);
+		const { user, community } = await requireRunnerToChange(event);
 		const typed = String((await event.request.formData()).get('confirm') ?? '').trim().toLowerCase();
 		if (typed !== community.slug) return fail(400, { action: 'delete' as const, error: `Type ${community.slug} to confirm.` });
 		const service = communities();
@@ -274,6 +291,7 @@ export const actions: Actions = {
 			await domains().remove(d.id);
 		}
 		await service.remove(community.id);
+		await audit(user.id, community, 'delete', { name: community.name });
 		redirect(303, `/account?deleted=${encodeURIComponent(community.name)}`);
 	}
 };

@@ -1,14 +1,16 @@
 /**
  * /admin/federation: members of other deployments who used groups here through their own app
  * (docs/federation.md), most recent first, and the site admins' blocks: of one person, or of
- * everyone whose account server is one host. A block ends their sessions and live streams at once
- * when the social space is running, and refuses their next sign-in either way.
+ * everyone whose account server is one host. A block ends their sessions through other apps and
+ * their live streams at once when the social space is running, and refuses their next sign-in
+ * either way, here as well (`completeSignIn`). Each is audited.
  */
 
 import { fail } from '@sveltejs/kit';
 import { deploymentHost, isDid } from '@dogpark/shared';
 import type { FederationHomeStore } from '@dogpark/api';
 import { field } from '#lib/server/admin/form.ts';
+import * as blocking from '#lib/server/admin/federation.ts';
 import { dev } from '$app/env';
 import { socialEnabled } from '#lib/server/config.ts';
 import { sql } from '#lib/server/db/index.ts';
@@ -30,6 +32,26 @@ async function home() {
 
 const store = (): FederationHomeStore => createHomeStore(sql);
 
+/** The running home's blocks, or the store's alone. */
+async function blocks(): Promise<blocking.Blocks> {
+	const running = await home();
+	if (running) {
+		return {
+			blockPerson: (did, by) => running.blockPerson(did, by),
+			unblockPerson: (did) => running.unblockPerson(did),
+			blockHost: async (host, by) => void (await running.blockHost(host, by)),
+			unblockHost: (host) => running.unblockHost(host)
+		};
+	}
+	const s = store();
+	return {
+		blockPerson: (did, by) => s.block(did, by, Date.now()),
+		unblockPerson: (did) => s.unblock(did),
+		blockHost: (host, by) => s.blockHost(host, by, Date.now()),
+		unblockHost: (host) => s.unblockHost(host)
+	};
+}
+
 export const load: PageServerLoad = async (event) => {
 	requireSiteAdmin(event);
 	const [people, hosts] = await Promise.all([store().recent(RECENT), store().blockedHosts()]);
@@ -43,18 +65,14 @@ export const actions: Actions = {
 		const admin = requireSiteAdmin(event);
 		const did = field(await event.request.formData(), 'did');
 		if (!isDid(did)) return refused('people', 'That is not a DID.');
-		const running = await home();
-		if (running) await running.blockPerson(did, admin.id);
-		else await store().block(did, admin.id, Date.now());
-		return { action: 'people', ok: true, message: running ? 'Blocked. Their sessions here have ended.' : 'Blocked. They cannot sign in here.' };
+		await blocking.blockPerson(sql, await blocks(), { actorId: admin.id, did });
+		return { action: 'people', ok: true, message: 'Blocked. They cannot sign in here, through any app, and their sessions through other apps have ended.' };
 	},
 	unblock: async (event) => {
-		requireSiteAdmin(event);
+		const admin = requireSiteAdmin(event);
 		const did = field(await event.request.formData(), 'did');
 		if (!isDid(did)) return refused('people', 'That is not a DID.');
-		const running = await home();
-		if (running) await running.unblockPerson(did);
-		else await store().unblock(did);
+		await blocking.unblockPerson(sql, await blocks(), { actorId: admin.id, did });
 		return { action: 'people', ok: true, message: 'Unblocked. They can sign in here again.' };
 	},
 	blockHost: async (event) => {
@@ -62,17 +80,13 @@ export const actions: Actions = {
 		const typed = field(await event.request.formData(), 'host');
 		const host = deploymentHost(typed, dev);
 		if (!host) return fail(400, { action: 'hosts', ok: false, message: 'Type a host, such as pds.example.org.', values: { host: typed } });
-		const running = await home();
-		if (running) await running.blockHost(host, admin.id);
-		else await store().blockHost(host, admin.id, Date.now());
+		await blocking.blockHost(sql, await blocks(), { actorId: admin.id, host });
 		return { action: 'hosts', ok: true, message: `Blocked everyone whose account is on ${host}.` };
 	},
 	unblockHost: async (event) => {
-		requireSiteAdmin(event);
+		const admin = requireSiteAdmin(event);
 		const host = field(await event.request.formData(), 'host');
-		const running = await home();
-		if (running) await running.unblockHost(host);
-		else await store().unblockHost(host);
+		await blocking.unblockHost(sql, await blocks(), { actorId: admin.id, host });
 		return { action: 'hosts', ok: true, message: `Unblocked ${host}.` };
 	}
 };

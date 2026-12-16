@@ -8,7 +8,7 @@ import { createCommunities, createProvisioner, type CommunityService } from '@do
 import { FakeGroupHost } from '@dogpark/communities/testing';
 import { AdminActionError } from '../admin/actions.ts';
 import { createTestDb, type TestDb } from '../db/testing.ts';
-import { setCommunityAllowance, suspendCommunity, restoreCommunity, type CommunityAdminDeps } from './admin.ts';
+import { setCommunityAllowance, setCommunityApprovals, suspendCommunity, restoreCommunity, type CommunityAdminDeps } from './admin.ts';
 import { flyCertificates } from './certificates.ts';
 import { communityGate } from './gate.ts';
 import { createScheduler } from './scheduler.ts';
@@ -170,6 +170,19 @@ describe('site admins and communities', () => {
 		await expect(suspendCommunity(deps(), { actorId, communityId: c.id, reason: 'Again' })).rejects.toThrow('already suspended');
 		expect((await restoreCommunity(deps(), { actorId, communityId: c.id, reason: '' })).status).toBe('active');
 		expect((await audit(c.id)).map((r) => r.action)).toEqual(['community.suspend', 'community.restore']);
+	});
+
+	test('letting a community approve requests for accounts is off until a site admin switches it on, with a reason, and audited', async () => {
+		const actorId = await admin();
+		const c = await community();
+		expect(service.core.row(c.id)!.approvesSignups).toBe(false);
+		await expect(setCommunityApprovals(deps(), { actorId, communityId: c.id, on: true, reason: '' })).rejects.toBeInstanceOf(AdminActionError);
+		await setCommunityApprovals(deps(), { actorId, communityId: c.id, on: true, reason: 'Known club abroad' });
+		expect(service.core.row(c.id)!.approvesSignups).toBe(true);
+		await expect(setCommunityApprovals(deps(), { actorId, communityId: c.id, on: true, reason: 'Again' })).rejects.toThrow('already');
+		await setCommunityApprovals(deps(), { actorId, communityId: c.id, on: false, reason: '' });
+		expect(service.core.row(c.id)!.approvesSignups).toBe(false);
+		expect((await audit(c.id)).map((r) => r.action)).toEqual(['community.approvals', 'community.approvals']);
 	});
 
 	test('letting someone make more communities needs a reason and is audited', async () => {

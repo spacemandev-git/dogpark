@@ -64,6 +64,8 @@ export class ChatError extends Error {
 
 const secretKeyName = (did: string) => `dogpark.e2ee.${did}`;
 const pinsKeyName = (did: string) => `dogpark.e2eePins.${did}`;
+/** The pins while this device holds no key, sealed to that key: they name the people one talks to. */
+const sealedPinsName = (did: string) => `dogpark.e2eePinsSealed.${did}`;
 /** Where the chat engine keeps the chat keys this device has opened, each sealed to my own key. */
 export const keptChatKeysName = (did: string) => `dogpark.chatKeys.${did}`;
 
@@ -163,7 +165,10 @@ export class KeyManager {
    * unreadable until someone adds them again or the membership changes.
    */
   async reset(passphrase: string, onProgress?: (fraction: number) => void): Promise<void> {
-    await this.install(this.requireMe(), passphrase, onProgress);
+    const me = this.requireMe();
+    await this.install(me, passphrase, onProgress);
+    // Sealed to the key given up, so nothing can open them now.
+    await this.platform.storage.remove(sealedPinsName(me.did)).catch(() => undefined);
   }
 
   /** Restores this device's key from the server-side backup. */
@@ -176,6 +181,8 @@ export class KeyManager {
     if (this.crypto.publicKeyOf(secretKey) !== me.e2ee.publicKey) {
       throw new ChatError('failed', 'This backup holds an older key than the one your account uses now. You can start over with a new key.');
     }
+    // Before the key is in use, so nothing is checked against the keys noted while it was away.
+    await this.restorePins(me.did, { did: me.did, secretKey });
     await this.storeSecret(me.did, secretKey);
   }
 
@@ -199,12 +206,55 @@ export class KeyManager {
    */
   async forgetDevice(did: string | null = this.session.myDid): Promise<void> {
     if (!did) return;
+    await this.sealPins(did);
     await this.platform.secureStorage.remove(secretKeyName(did));
     // Unreadable without the key, but they name the chats this device was in.
     await this.platform.storage.remove(keptChatKeysName(did)).catch(() => undefined);
     if (this.session.myDid !== did) return;
     this.identityCache = null;
+    this.pinned.set({ did, keys: new Map() });
     this.device.set({ did, secretKey: null, loaded: true });
+  }
+
+  /**
+   * The people one talks to are named by the pins, so they do not stay readable once the key is
+   * gone. Nor are they dropped: then whatever key the server published next would be trusted as
+   * though first seen. So they are sealed to the key, and come back with it (`restorePins`).
+   */
+  private async sealPins(did: string): Promise<void> {
+    await this.pinsWrite;
+    try {
+      const [secretKey, pins] = await Promise.all([this.platform.secureStorage.get(secretKeyName(did)), this.platform.storage.get(pinsKeyName(did))]);
+      if (secretKey && pins) await this.platform.storage.set(sealedPinsName(did), await this.crypto.sealToSelf(pins, { did, secretKey }));
+    } catch {
+      // Not sealed: then they are not kept either, as before there were pins at all.
+    }
+    await this.platform.storage.remove(pinsKeyName(did)).catch(() => undefined);
+  }
+
+  /**
+   * Puts back the pins `sealPins` sealed. Where one was noted again meanwhile, the sealed one wins:
+   * it was seen first, and the key in use now shows as changed until the person accepts it.
+   */
+  private async restorePins(did: string, identity: Identity): Promise<void> {
+    const sealed = await this.platform.storage.get(sealedPinsName(did)).catch(() => null);
+    if (!sealed) return;
+    let earlier: Record<string, unknown>;
+    try {
+      earlier = JSON.parse(await this.crypto.openFromSelf(sealed, identity)) as Record<string, unknown>;
+    } catch {
+      return; // Sealed to another key; it stays until a reset clears it.
+    }
+    const pins = await this.loadedPins();
+    if (pins?.did === did) {
+      const keys = new Map(pins.keys);
+      for (const [who, key] of Object.entries(earlier)) if (typeof key === 'string') keys.set(who, key);
+      this.pinned.set({ did, keys });
+      const json = JSON.stringify(Object.fromEntries(keys));
+      this.pinsWrite = this.pinsWrite.then(() => this.platform.storage.set(pinsKeyName(did), json)).catch(() => undefined);
+      await this.pinsWrite;
+    }
+    await this.platform.storage.remove(sealedPinsName(did)).catch(() => undefined);
   }
 
   /**

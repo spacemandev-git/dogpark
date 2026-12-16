@@ -1,7 +1,8 @@
 /**
  * DID documents of members of other deployments, for checking their sign-in tokens: the same
  * resolver and guarded fetch the live gateway reads documents with (`atproto/live/index.ts`), so a
- * DID can name only public servers, with no redirects and a bounded answer.
+ * DID can name only public servers, with no redirects, and an answer bounded in time and size
+ * (`guardedFetch`'s defaults, ample for a DID document).
  */
 
 import { createDidResolver } from '@atproto/oauth-client';

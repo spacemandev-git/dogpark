@@ -92,6 +92,52 @@ describe('custom domains', () => {
     await domains.add(c, 'second.example.com');
   });
 
+  test('the domain limit holds when several are added at once, and when a failed one is verified again', async () => {
+    const c = await makeCommunity('greedy');
+    const added = await Promise.allSettled(['a', 'b', 'c', 'd'].map((x) => domains.add(c, `${x}.greedy.example.com`)));
+    expect(added.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const first = svc.core.domains(c)[0]!;
+    publish(first.host, first.token);
+    await domains.verify(first.id);
+    // It fails; another takes its place; the first then comes back and asks to be verified again.
+    await t.sql`UPDATE community_domains SET status = 'failed', is_primary = false WHERE id = ${first.id}`;
+    await svc.core.refresh();
+    const second = (await domains.add(c, 'other.greedy.example.com')).domain;
+    publish(second.host, second.token);
+    await domains.verify(second.id);
+    await expect(domains.verify(first.id)).rejects.toMatchObject({ code: 'limit' });
+    expect(svc.core.domains(c).find((d) => d.id === first.id)!.status).toBe('failed');
+  });
+
+  test('the wildcard certificate is asked for only once *.domain points here', async () => {
+    const c = await makeCommunity('not-yet');
+    const d = (await domains.add(c, 'notyet.example.com')).domain;
+    publish('notyet.example.com', d.token);
+    await domains.verify(d.id);
+    const r = await domains.setUpHandles(d.id);
+    expect(r.ready).toBe(false);
+    expect(r.records[0]).toMatchObject({ name: '*.notyet.example.com' });
+    expect(certs.states.has('*.notyet.example.com')).toBe(false);
+    expect(svc.core.domains(c)[0]!.wildcardRequested).toBe(false);
+    dns.wildcards.set('notyet.example.com', 'communities.dogpark.space');
+    expect((await domains.setUpHandles(d.id)).ready).toBe(true);
+    expect(certs.states.has('*.notyet.example.com')).toBe(true);
+  });
+
+  test('removing a domain lets go of the member handles under it', async () => {
+    const c = await makeCommunity('handing-back');
+    const d = (await domains.add(c, 'handing.example.com')).domain;
+    publish('handing.example.com', d.token);
+    await domains.verify(d.id);
+    dns.wildcards.set('handing.example.com', 'communities.dogpark.space');
+    await domains.setUpHandles(d.id);
+    await t.sql`INSERT INTO social_memberships (group_did, member_did) VALUES (${svc.byId(c)!.homeGroupDid!}, 'did:plc:handholder')`;
+    await svc.setMemberHandle(c, 'did:plc:handholder', 'kai');
+    await domains.remove(d.id);
+    const [r] = await t.sql`SELECT count(*)::int AS n FROM community_handles WHERE handle = 'kai.handing.example.com'`;
+    expect(r!.n).toBe(0);
+  });
+
   test('a recheck marks a domain failed only after repeated misses over days', async () => {
     const c = await makeCommunity('flaky');
     const d = (await domains.add(c, 'flaky.example.com')).domain;

@@ -101,6 +101,19 @@ export async function processUpload(input: ProcessInput, tools: ProcessTools): P
 
 const FFMPEG_BASE = ['-hide_banner', '-nostdin', '-y', '-loglevel', 'error'];
 
+/**
+ * Pixels in a frame of video that is decoded: 4K either way up (3840 by 2160, and the 4096-wide
+ * cinema size) with room to spare, and nothing larger. A decoder holds several frames at once, so a
+ * tiny file that says 8192 by 8192 costs gigabytes. Checked from the probe, and given to every
+ * decoder too, since a stream can change size after the header the probe read.
+ */
+export const MAX_VIDEO_PIXELS = 4096 * 2304;
+/** Decoder threads per ffmpeg run: each holds frames of its own, and two runs share the machine. */
+const DECODE_THREADS = '2';
+/** Input options for any run that decodes: bounded threads, and pictures no larger than `pixels`. */
+const decodeLimits = (pixels: number): string[] => ['-threads', DECODE_THREADS, '-max_pixels', String(pixels)];
+const tooLarge = () => failed('Videos larger than 4K cannot be attached. Export it at 4K or smaller and try again.');
+
 // ----- Images ------------------------------------------------------------------------------------
 
 /**
@@ -119,12 +132,12 @@ async function decodeHeic(path: string, png: string, tools: ProcessTools): Promi
       // Not installed, or it could not read this file. ffmpeg may still manage a simple one.
     }
   }
-  const groups = await run([tools.ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'stream_group=index', '-of', 'csv=p=0', '-i', path], {
+  const groups = await run([tools.ffprobe, '-v', 'error', ...decodeLimits(MAX_INPUT_PIXELS), '-protocol_whitelist', 'file', '-show_entries', 'stream_group=index', '-of', 'csv=p=0', '-i', path], {
     timeoutMs: 30_000,
     captureStdout: true,
   });
   if (groups.trim()) throw new ToolError('This HEIC file is a tile grid, which needs heif-dec.');
-  await run([tools.ffmpeg, ...FFMPEG_BASE, '-protocol_whitelist', 'file', '-i', path, '-frames:v', '1', '-map_metadata', '-1', '-c:v', 'png', '-f', 'image2', png], {
+  await run([tools.ffmpeg, ...FFMPEG_BASE, ...decodeLimits(MAX_INPUT_PIXELS), '-protocol_whitelist', 'file', '-i', path, '-frames:v', '1', '-map_metadata', '-1', '-c:v', 'png', '-f', 'image2', png], {
     timeoutMs: 120_000,
   });
 }
@@ -222,7 +235,7 @@ const DEMUXER: Record<string, string> = {
 const inputArgs = (input: ProcessInput): string[] => {
   const demuxer = DEMUXER[input.mime];
   if (!demuxer) throw failed('This kind of file cannot be processed.');
-  return ['-protocol_whitelist', 'file', '-f', demuxer, '-i', input.path];
+  return [...decodeLimits(MAX_VIDEO_PIXELS), '-protocol_whitelist', 'file', '-f', demuxer, '-i', input.path];
 };
 
 /** Global and per-stream metadata (GPS location, device, owner) and chapters are not carried over. */
@@ -249,8 +262,10 @@ const LADDER = [
 
 async function probeOrFail(tools: ProcessTools, input: ProcessInput): Promise<ProbeResult> {
   try {
-    return await probe(tools.ffprobe, input.path, DEMUXER[input.mime]);
-  } catch {
+    return await probe(tools.ffprobe, input.path, DEMUXER[input.mime], decodeLimits(MAX_VIDEO_PIXELS));
+  } catch (error) {
+    // Some ffprobe versions stop at a frame over the limit instead of reporting its size.
+    if (input.kind === 'video' && error instanceof Error && /max pixel count/.test(error.message)) throw tooLarge();
     throw failed(`This ${input.kind} could not be read. It may be damaged or in a format that is not supported.`);
   }
 }
@@ -258,6 +273,9 @@ async function probeOrFail(tools: ProcessTools, input: ProcessInput): Promise<Pr
 async function processVideo(input: ProcessInput, tools: ProcessTools, limit: number): Promise<ProcessOutput> {
   const info = await probeOrFail(tools, input);
   if (!info.video) throw failed('This file has no video in it.');
+  if (info.video.width * info.video.height > MAX_VIDEO_PIXELS) throw tooLarge();
+  // A size of nothing is what ffprobe reports when the frame it decoded to learn the size was over the limit.
+  if (!info.video.width || !info.video.height) throw failed('The size of this video could not be read. Videos larger than 4K cannot be attached.');
   if (info.durationMs <= 0) throw failed('The length of this video could not be read. It may be damaged.');
 
   const isoContainer = ['video/mp4', 'video/quicktime', 'video/3gpp'].includes(input.mime);
@@ -268,7 +286,8 @@ async function processVideo(input: ProcessInput, tools: ProcessTools, limit: num
   // H.264 in MP4 and VP8/VP9/AV1 in WebM play in every browser the site supports, so a light one is only remuxed.
   // HEVC (the iPhone default) does not play in every browser, so it is transcoded like the rest.
   const remuxMp4 = isoContainer && info.video.codec === 'h264' && audioOk(['aac', 'mp3']);
-  const remuxWebm = webmContainer && ['vp8', 'vp9', 'av1'].includes(info.video.codec) && audioOk(['opus', 'vorbis']);
+  // Not Vorbis in WebM: its header keeps the tags of the file it was first in, and a copy takes them along.
+  const remuxWebm = webmContainer && ['vp8', 'vp9', 'av1'].includes(info.video.codec) && audioOk(['opus']);
 
   if (light && input.size <= limit && (remuxMp4 || remuxWebm)) {
     const out = join(input.work, remuxMp4 ? 'video.mp4' : 'video.webm');
@@ -343,7 +362,7 @@ async function finishVideo(
   tools: ProcessTools,
   compressed: boolean,
 ): Promise<ProcessOutput> {
-  const info = await probe(tools.ffprobe, path);
+  const info = await probe(tools.ffprobe, path, undefined, decodeLimits(MAX_VIDEO_PIXELS));
   const v = info.video!;
   const turned = Math.abs(v.rotation) % 180 === 90;
   const poster = join(input.work, 'poster.png');
@@ -351,7 +370,7 @@ async function finishVideo(
   let thumbPath: string | null = join(input.work, 'thumb.webp');
   try {
     await run(
-      [tools.ffmpeg, ...FFMPEG_BASE, '-protocol_whitelist', 'file', '-ss', at.toFixed(2), '-i', path, '-frames:v', '1', '-map_metadata', '-1', '-f', 'image2', '-c:v', 'png', poster],
+      [tools.ffmpeg, ...FFMPEG_BASE, ...decodeLimits(MAX_VIDEO_PIXELS), '-protocol_whitelist', 'file', '-ss', at.toFixed(2), '-i', path, '-frames:v', '1', '-map_metadata', '-1', '-f', 'image2', '-c:v', 'png', poster],
       { timeoutMs: 60_000 },
     );
     await sharp(poster).resize(THUMB_EDGE, THUMB_EDGE, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 75 }).toFile(thumbPath);
@@ -391,9 +410,10 @@ async function processAudio(input: ProcessInput, tools: ProcessTools, limit: num
   if (info.durationMs <= 0) throw failed('The length of this recording could not be read. It may be damaged.');
 
   const remux = AUDIO_REMUX[input.mime];
-  // `ipod` (m4a) only carries AAC and ALAC; anything else in an MP4 is transcoded.
+  // `ipod` (m4a) only carries AAC and ALAC; anything else in an MP4 is transcoded. So is Vorbis in
+  // WebM, whose header keeps the tags (a location, say) of the file it was first in.
   const remuxable = remux && !(remux.muxer === 'ipod' && !['aac', 'alac'].includes(info.audio.codec))
-    && !(remux.muxer === 'webm' && !['opus', 'vorbis'].includes(info.audio.codec));
+    && !(remux.muxer === 'webm' && info.audio.codec !== 'opus');
   if (input.size <= limit && remuxable) {
     const out = join(input.work, `audio.${remux.ext}`);
     const ok = await run(

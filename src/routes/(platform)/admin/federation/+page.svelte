@@ -17,8 +17,9 @@
 
 <h1>Other deployments</h1>
 <p class="muted">
-	People whose account is used through another deployment's app can read and post in groups here. Blocking someone ends their sessions here at
-	once and refuses them from then on.
+	People whose account is used through another deployment's app can read and post in groups here. Blocking someone ends their sessions through
+	other apps at once and refuses their sign-in from then on, through any app and on this site. Someone with an account here who is already
+	signed in on this site stays signed in: suspend their account too to end that.
 </p>
 
 <section class="stack" style="--gap: 12px">

@@ -85,7 +85,7 @@
   {/key}
 {:else if id === 'event-admin'}
   {@const e = sample === 'approvals' ? EV_WORKDAY : EV_WALK}
-  <EventAdminScreen event={e} group={groupOf(e)} attendees={attendeesOf(e)} isEventAdmin={sample !== 'not-admin'} ondecide={noop} onundocheckin={noop} />
+  <EventAdminScreen event={e} group={groupOf(e)} attendees={attendeesOf(e)} isEventAdmin={sample !== 'not-admin'} ondecide={noop} onundocheckin={noop} onremoveguest={noop} />
 {:else if id === 'check-in'}
   {#key sample}
     <CheckInScreen

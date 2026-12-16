@@ -352,7 +352,8 @@ for (const which of ['FakeServer', 'hub'] as const) {
 			await catMessages.is(seq, [3, 4]);
 			await catKeys.is(key, [`2:${cat}`, `4:${cat}`]);
 			const annChat = watch(c.ann, 'my_chats', []);
-			await annChat.is((x) => `${x.keyEpoch}/${x.keyedEpoch}/${x.title}/${x.messageSeq}`, ['4/4/t3/4']);
+			// Cat is not an owner or admin, so her key left the title as it was, under epoch 2's key.
+			await annChat.is((x) => `${x.keyEpoch}/${x.keyedEpoch}/${x.title}/${x.titleEpoch}/${x.messageSeq}`, ['4/4/t2/2/4']);
 			for (const x of Object.values(c)) x.close();
 		});
 	});

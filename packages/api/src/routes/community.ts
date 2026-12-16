@@ -28,12 +28,15 @@ export function communityRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> 
     return community;
   };
 
+  // Only those the person may still read: one made private since, or that removed them, drops out
+  // (it stays added, and shows again if they may read it again).
   app.get('/api/community/added-groups', auth.requireOnboarded, (c) => {
     const community = here(c);
+    const viewer = c.var.viewer.did;
     const groups = communities
-      .addedGroups(community.id, c.var.viewer.did)
+      .addedGroups(community.id, viewer)
       .map((did) => index.getGroup(did))
-      .filter((g): g is GroupRow => g !== undefined)
+      .filter((g): g is GroupRow => g !== undefined && canReadGroup(index, g, viewer))
       .map((g) => groupSummary(deps, g));
     return c.json({ groups });
   });
@@ -129,12 +132,12 @@ export function communityRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> 
     const body = await readJson(c);
     const who = body.optOneOf('whoCreatesGroups', ['members', 'managers'] as const);
     if (who === undefined) return c.json({ ok: true as const });
-    const next: GroupRow = { ...home, createGroups: who === 'managers' ? 'managers' : '', updatedAt: now() };
-    if (next.createGroups === home.createGroups) return c.json({ ok: true as const });
+    const createGroups = who === 'managers' ? 'managers' : '';
+    if (createGroups === home.createGroups) return c.json({ ok: true as const });
     if (!isMember(index, home.did, actor)) throw forbidden();
-    await gateway.putSettings({ actor, groupDid: home.did, record: settingsRecordOf(deps, next, now()) });
-    const { memberCount: _m, postSeq: _p, ...input } = next;
-    await index.putGroup(input);
+    await gateway.putSettings({ actor, groupDid: home.did, record: settingsRecordOf(deps, { ...home, createGroups }, now()) });
+    // Only this setting: the home group read above is never written back whole.
+    await index.updateGroup(home.did, { createGroups, updatedAt: now() });
     return c.json({ ok: true as const });
   });
 

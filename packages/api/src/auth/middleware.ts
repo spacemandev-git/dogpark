@@ -144,7 +144,10 @@ export function createAuthMiddleware(
     if (!identity || !isDid(identity.did)) throw new ApiError('AuthRequired', 'Sign in to continue.');
     if (identity.access === 'consent') throw new ApiError('SocialConsentNeeded', CONSENT_MESSAGE);
     if (identity.access !== 'granted') throw new ApiError('SocialUnsupported', UNSUPPORTED_MESSAGE);
-    await ensureUserRows(deps, identity);
+    // A member of another deployment (`fed:`, federation/home) gets rows from the home when they
+    // first join or write, not for looking: the index holds every user row in memory.
+    const visiting = identity.sessionId.startsWith('fed:');
+    if (!visiting) await ensureUserRows(deps, identity);
     if (fromOwnPages(c.req.method, c.req.header('sec-fetch-site'))) {
       await welcome(identity);
       profiles.refresh(identity.did);
@@ -153,7 +156,7 @@ export function createAuthMiddleware(
     return {
       did: identity.did,
       handle: deps.index.getUser(identity.did)?.handle ?? identity.handle,
-      onboarded: deps.index.getUserPrivate(identity.did)?.onboarded ?? false,
+      onboarded: visiting || (deps.index.getUserPrivate(identity.did)?.onboarded ?? false),
       sessionId: identity.sessionId,
     };
   };

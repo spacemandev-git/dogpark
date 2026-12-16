@@ -73,8 +73,8 @@
 		</li>
 		<li>
 			<strong>A request for an account:</strong> because of spam, people signing up from outside the United States ask first.
-			We keep the name you give, your country and what you write until 30 days after the answer, or after you ask if nobody
-			answers. We delete your email address as soon as someone answers.
+			We keep the name you give, your country, what you write and the community you came from until 30 days after the answer,
+			or after you ask if nobody answers. We delete your email address as soon as someone answers.
 		</li>
 	</ul>
 
@@ -96,7 +96,8 @@
 		<li>
 			<strong>Admins of a community or group:</strong> its members, and the RSVPs, tickets and check-ins of its events. They
 			do not see your email address, your location or your chats. If you ask for an account from outside the United States,
-			the admins of the community you came from see your name, your country and what you wrote.
+			the people who answer see your name, your country, what you wrote and which community you came from. Those are our site
+			admins and, where we have allowed it, the admins of that community.
 		</li>
 		<li>
 			<strong>The people at {op.name} who run the servers:</strong> they can reach what is not end-to-end encrypted,
@@ -126,7 +127,8 @@
 		The other way around, someone whose account is used through another server’s app can use groups here. Of them we keep
 		their ID, handle, the name their app gave us, which app and account server they came from, which version of these
 		terms they agreed to and when they were last here, beside what they post and join, as for anyone. Their picture is
-		shown only through our own server. A site admin can block them, or everyone from one account server.
+		shown only through our own server, and we remove it a week after their last visit if they are in no group here and have
+		posted nothing. A site admin can block them, or everyone from one account server.
 	</p>
 
 	<h2>Companies that help us</h2>
@@ -156,7 +158,9 @@
 	<p>
 		We keep your information while you use Dog Park. You can edit or delete what you posted at any time. The button on
 		<a href="/account">your account page</a> deletes what Dog Park keeps about you: your name, bio, picture, email address,
-		sessions, notifications, location, chat key backup and the groups you added from other servers.
+		sessions, notifications, location, chat key backup and the groups you added from other servers. If you started a
+		community and took its address in the last 30 days, we keep your ID beside that address until the 30 days are over, so
+		that deleting an account is no way to take many addresses.
 	</p>
 	<p>
 		Your account stays, and so do your memberships and what you posted, which the groups you were in still show to their

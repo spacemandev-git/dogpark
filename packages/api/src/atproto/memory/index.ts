@@ -21,6 +21,7 @@ import {
   isRecordKey,
   normalizeHandle,
   NSID,
+  parseRecordUri,
   permissionsToPowers,
   POWERS,
   powersToPermissions,
@@ -708,9 +709,18 @@ export function createMemoryGateway(base: GatewayDeps, options: MemoryGatewayOpt
     async setTakedown({ actor, groupDid, uri, hidden }) {
       const group = groupOf(groupDid);
       requirePower(group, actor, 'moderate');
-      if (!uri.startsWith(`at:space/${groupDid}/`)) throw invalid('That is not a record of this group.');
-      if (hidden) group.takedowns.add(uri);
-      else group.takedowns.delete(uri);
+      const ref = parseRecordUri(uri);
+      if (!ref || ref.authority !== groupDid) throw invalid('That is not a record of this group.');
+      // A label beside its subject, as the live gateway writes it, so a reconciler pass reads it too.
+      const space: SpaceRef = { authority: ref.authority, type: ref.type, skey: ref.skey };
+      const rkey = `td-${createHash('sha256').update(uri).digest('hex').slice(0, 26)}`;
+      if (hidden) {
+        group.takedowns.add(uri);
+        writeAsGroup(group, space, NSID.label, rkey, { $type: NSID.label, uri, val: '!takedown', cts: new Date(now()).toISOString() });
+      } else {
+        group.takedowns.delete(uri);
+        deleteAsGroup(group, space, NSID.label, rkey);
+      }
     },
 
     async submitReport({ actor, groupDid, subject, reason: _reason }: { actor: string; groupDid: string; subject: string; reason: ReportReason; text?: string }) {

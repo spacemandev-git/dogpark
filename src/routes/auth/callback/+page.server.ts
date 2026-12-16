@@ -8,15 +8,15 @@
  * With the social space on, it also records what the sign-in was granted for it, so the person's
  * social access is read afresh.
  *
- * Anything that goes wrong goes back to /login with a reason. A suspended account is the one case
- * that renders here: a plain page and no session.
+ * Anything that goes wrong goes back to /login with a reason. A suspended account, and one on the
+ * federation block lists, are the cases that render here: a plain page and no session.
  */
 
 import { error, redirect } from '@sveltejs/kit';
 import { signInPolicy } from '#lib/server/config.ts';
 import { clearCookie, readCookie } from '#lib/server/cookies.ts';
 import { SuspendedError } from '#lib/server/core/sessions.ts';
-import { completeSignIn } from '#lib/server/core/signin.ts';
+import { BlockedError, completeSignIn } from '#lib/server/core/signin.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { safeReturnTo } from '#lib/server/guards.ts';
 import { finishSignIn, forgetSession, SignInError } from '#lib/server/atproto/flow.ts';
@@ -42,7 +42,14 @@ export const load: PageServerLoad = async (event) => {
 	}
 
 	const returnTo = safeReturnTo(finished.appState.returnTo);
-	const result = await completeSignIn(sql, finished.identity, signInPolicy);
+	let result;
+	try {
+		result = await completeSignIn(sql, finished.identity, signInPolicy);
+	} catch (err) {
+		if (!(err instanceof BlockedError)) throw err;
+		await forgetSession(oauth, finished.identity.did);
+		return { blocked: true as const };
+	}
 	const account = result.account;
 	try {
 		await startSession(event, account);

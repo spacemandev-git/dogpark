@@ -19,7 +19,14 @@ const handler: RequestHandler = async (event) => {
 		return Response.json({ error: 'UpstreamFailure', message: 'This server is not available right now. Try again in a minute.' }, { status: 503, headers: { 'Retry-After': '30' } });
 	}
 	if (!runtime.home) return notFound();
-	const response = await runtime.home.serve(event.request);
+	// The app server's address, which the hub counts a member's live streams under (as mount.ts reads it).
+	let address: string | null = null;
+	try {
+		address = event.getClientAddress() || null;
+	} catch {
+		address = null;
+	}
+	const response = await runtime.home.serve(event.request, address);
 	// Everything here is one member's, unless the route said otherwise (public media).
 	if (response.headers.has('Cache-Control')) return response;
 	const headers = new Headers(response.headers);

@@ -2,7 +2,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { communityName, titled } from '#lib/social/community.svelte.ts';
+  import { communityName, currentCommunity, titled } from '#lib/social/community.svelte.ts';
+  import Elsewhere from '#lib/social/components/Elsewhere.svelte';
   import OutsideGroups from '#lib/social/components/OutsideGroups.svelte';
   import { addGroup, addedGroups, loadAddedGroups, lookupGroup, removeAddedGroup } from '#lib/social/data/community.svelte.ts';
   import {
@@ -23,10 +24,14 @@
 
   const data = groupsData();
   let query = $state('');
-  onMount(() => void loadAddedGroups());
+  // On the community's own domain, groups from elsewhere are only at its platform address.
+  const elsewhere = Boolean(currentCommunity()?.elsewhere);
+  onMount(() => {
+    if (!elsewhere) void loadAddedGroups();
+  });
 
   // While this list is open, each place a group lives keeps its live connection, for its unread mark.
-  const homes = $derived([...new Set(remoteGroups.groups.map((g) => g.home))].join(' '));
+  const homes = $derived(elsewhere ? '' : [...new Set(remoteGroups.groups.map((g) => g.home))].join(' '));
   $effect(() => {
     const releases = homes ? homes.split(' ').map(holdHome) : [];
     return () => releases.forEach((release) => release());
@@ -40,28 +45,38 @@
 </script>
 
 <svelte:head><title>{titled('Groups')}</title></svelte:head>
-<GroupsScreen bind:query {...data} communityName={communityName()}>
+<GroupsScreen bind:query {...data} communityName={communityName()} ownDomain={elsewhere}>
   {#snippet outside()}
-    <OutsideGroups
-      communityName={communityName()}
-      groups={addedGroups.groups}
-      status={addedGroups.status}
-      error={addedGroups.error}
-      lookup={lookupGroup}
-      onadd={addGroup}
-      onremove={removeAddedGroup}
-      onretry={loadAddedGroups}
-      remote={remoteGroups.groups}
-      remoteStatus={remoteGroups.status}
-      remoteError={remoteGroups.error}
-      unreadOf={remoteUnread}
-      whereOf={whereItLives}
-      imageOf={imageThroughApp}
-      directory={remoteDirectory}
-      {lookupRemote}
-      onaddremote={addRemote}
-      onremoveremote={removeRemoteGroup}
-      onretryremote={loadRemoteGroups}
-    />
+    {#if elsewhere}
+      <div class="elsewhere"><Elsewhere what="Groups from other communities" path="/groups" /></div>
+    {:else}
+      <OutsideGroups
+        communityName={communityName()}
+        groups={addedGroups.groups}
+        status={addedGroups.status}
+        error={addedGroups.error}
+        lookup={lookupGroup}
+        onadd={addGroup}
+        onremove={removeAddedGroup}
+        onretry={loadAddedGroups}
+        remote={remoteGroups.groups}
+        remoteStatus={remoteGroups.status}
+        remoteError={remoteGroups.error}
+        unreadOf={remoteUnread}
+        whereOf={whereItLives}
+        imageOf={imageThroughApp}
+        directory={remoteDirectory}
+        {lookupRemote}
+        onaddremote={addRemote}
+        onremoveremote={removeRemoteGroup}
+        onretryremote={loadRemoteGroups}
+      />
+    {/if}
   {/snippet}
 </GroupsScreen>
+
+<style>
+  .elsewhere {
+    margin-bottom: var(--space-xxl);
+  }
+</style>

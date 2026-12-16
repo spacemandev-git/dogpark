@@ -202,6 +202,8 @@ describe('notifications', () => {
     backend.addUser(ME, 'me.test', 'Me');
     backend.addUser(OTHER, 'other.test', 'Other');
     backend.server.write((t) => {
+      // A member: notifications show only to someone who may still read their group.
+      t.membership.push({ id: `${G}#${ME}`, groupDid: G, memberDid: ME, roles: '["member"]', joinedAt: 1, confirmed: true });
       for (const kind of ['mention', 'comment', 'somethingNew']) {
         t.notification.push({ id: backend.server.notificationId(), recipientDid: ME, kind, actorDid: OTHER, groupDid: G, subjectUri: 'x', preview: kind, createdAt: 1, readAt: 0, postUri: '' });
       }

@@ -278,7 +278,8 @@ export const VIEW_DEPENDENCIES: { readonly [V in ViewName]: { readonly [T in Cha
 	event_rsvps: { rsvp: { eventUri: 0 }, event: { eventUri: 0 }, membership: { did: 'me' }, role: {} },
 	my_rsvps: { rsvp: { did: 'me' } },
 	my_tickets: { ticket: { did: 'me' } },
-	my_notifications: { notification: { did: 'me' } },
+	// Shown only while the person may read what each is about (`mayReceiveSql`).
+	my_notifications: { notification: { did: 'me' }, membership: { did: 'me' }, rsvp: { did: 'me' }, group: {}, channel: {} },
 	my_notify_settings: { notify_setting: { did: 'me' } },
 	my_chats: { chat: {}, chat_member: { did: 'me' } },
 	my_chat_members: { chat_member: {} },

@@ -17,6 +17,7 @@ import {
 import type { ChannelRow, EventRow, GroupRow, MembershipRow, ServiceIndexReads } from '@dogpark/index';
 import type { GroupState } from '../atproto/gateway.ts';
 import { forbidden, notFound } from '../errors.ts';
+import { outsideLimit } from './own-domain.ts';
 
 /** Reads a JSON string array column, dropping anything that is not a string. */
 export function jsonStrings(json: string): string[] {
@@ -29,13 +30,34 @@ export function jsonStrings(json: string): string[] {
   }
 }
 
+/**
+ * Which groups are closed: those of a suspended community (`Communities.communityOf(...).status`),
+ * from every community's app. Nothing in them is deleted, and `restore` opens them as they were.
+ * Kept per index, because the checks below take only the index; `createApp` sets it from its
+ * communities. The SQL side is `openGroupSql` in the site's `social/db/access.ts`.
+ */
+const closers = new WeakMap<ServiceIndexReads, (groupDid: string) => boolean>();
+
+export function closeGroupsWhen(index: ServiceIndexReads, closed: (groupDid: string) => boolean): void {
+  closers.set(index, closed);
+}
+
+/** Whether a group is closed (its community is suspended): no one reads it, writes in it or runs it here. */
+export function isClosed(index: ServiceIndexReads, groupDid: string): boolean {
+  // A request on a community's own domain finds every group outside that community closed too (own-domain.ts).
+  return (closers.get(index)?.(groupDid) ?? false) || outsideLimit(groupDid);
+}
+
+/** The group, unless it is not indexed or is closed. Leaving a closed group reads `index.getGroup` itself. */
 export function requireGroup(index: ServiceIndexReads, groupDid: string): GroupRow {
   const group = index.getGroup(groupDid);
-  if (!group) throw notFound('That group');
+  if (!group || isClosed(index, groupDid)) throw notFound('That group');
   return group;
 }
 
 export function rolesOf(index: ServiceIndexReads, groupDid: string, did: string): string[] | null {
+  // No powers either in a group outside an own-domain request's community.
+  if (outsideLimit(groupDid)) return null;
   const membership = index.getMembership(groupDid, did);
   return membership ? jsonStrings(membership.roles) : null;
 }
@@ -67,13 +89,14 @@ export function powersNow(state: GroupState, did: string): Power[] {
   return POWERS.filter((power) => permissions.some((held) => held.includes(power)));
 }
 
+/** A member of a group that is open; in a closed group nobody counts as one. */
 export function isMember(index: ServiceIndexReads, groupDid: string, did: string): boolean {
-  return index.getMembership(groupDid, did) !== undefined;
+  return index.getMembership(groupDid, did) !== undefined && !isClosed(index, groupDid);
 }
 
 export function requireMember(index: ServiceIndexReads, groupDid: string, did: string): MembershipRow {
   const membership = index.getMembership(groupDid, did);
-  if (!membership) throw forbidden('Only members of this group can do that.');
+  if (!membership || isClosed(index, groupDid)) throw forbidden('Only members of this group can do that.');
   return membership;
 }
 
@@ -106,18 +129,20 @@ export function areaRefusal(index: ServiceIndexReads, group: Pick<GroupRow, 'did
 
 /** Members read every group they belong to; anyone signed in reads a public one. */
 export function canReadGroup(index: ServiceIndexReads, group: GroupRow, did: string): boolean {
+  if (isClosed(index, group.did)) return false;
   return group.visibility === 'public' || isMember(index, group.did, did);
 }
 
 export function canUseChannel(index: ServiceIndexReads, channel: ChannelRow, did: string): boolean {
   const roles = rolesOf(index, channel.groupDid, did);
-  if (!roles) return false;
+  if (!roles || isClosed(index, channel.groupDid)) return false;
   const readRoles = jsonStrings(channel.readRoles);
   return readRoles.length === 0 || roles.includes(BUILTIN_ROLES.admin) || roles.some((r) => readRoles.includes(r));
 }
 
 /** Event admins: the event's hosts, and holders of `manageEvents` in its group. */
 export function isEventAdmin(index: ServiceIndexReads, event: EventRow, did: string): boolean {
+  if (isClosed(index, event.groupDid)) return false;
   if (jsonStrings(event.hosts).includes(did) && isMember(index, event.groupDid, did)) return true;
   return hasPowerIn(index, event.groupDid, did, 'manageEvents');
 }

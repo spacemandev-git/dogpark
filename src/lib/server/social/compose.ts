@@ -9,6 +9,7 @@
 
 import type postgres from 'postgres';
 import {
+	blockedAuthors,
 	createApp,
 	createFederationApp,
 	createFederationHome,
@@ -67,7 +68,7 @@ export interface ComposeOptions {
 	 * What this deployment does for members of other deployments who use its groups
 	 * (docs/federation.md). Absent: it serves none (`ComposedSocial.home` is null).
 	 */
-	home?: Omit<FederationHomeOptions, 'buildApp' | 'closeStreams'>;
+	home?: Omit<FederationHomeOptions, 'buildApp' | 'closeStreams' | 'blocksChanged'>;
 }
 
 export interface ComposedSocial {
@@ -90,6 +91,10 @@ export interface ComposedSocial {
 	 * it signs out (`src/lib/components/site/sign-out.ts`, the social client's `signOut`).
 	 */
 	signedOut(event: { did: string; sessionId: string | null }): Promise<void>;
+	/** An account was suspended or restored: what they wrote in any group is hidden or shown again now. */
+	shutOutChanged(): void;
+	/** Every route and middleware of the app, as Hono lists them: a test checks each is named for own domains. */
+	routes: readonly { method: string; path: string }[];
 	/** Starts push, event reminders and, with a live gateway, the reconciler. */
 	start(): void;
 	/** Stops the background work and the hub's streams, then closes the index. */
@@ -108,8 +113,9 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 	const changes: ChangeSink = { publish: (batch) => hub?.changes.publish(batch) };
 	const index = await createPgServiceIndex({ db, changes, now, log });
 	// The live views list, per stream, the groups its community shows to its person; asked at each run.
-	const lensOf = (community: string | null, did: string): readonly string[] =>
-		community ? [...source.groupsOf(community), ...source.addedGroups(community, did)] : [];
+	// `ownOnly`: a stream on the community's own domain, which sees its own groups and none added from elsewhere.
+	const lensOf = (community: string | null, did: string, ownOnly = false): readonly string[] =>
+		community ? [...source.groupsOf(community), ...(ownOnly ? [] : source.addedGroups(community, did))] : [];
 	hub = createHub({ db, index, now, log, lensOf });
 	const running = hub;
 	const lensMoved = (communityId: string, did?: string) =>
@@ -143,7 +149,19 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 			if (owner) lensMoved(owner);
 		}
 	};
-	const offChange = source.onChange?.((change) => lensMoved(change.communityId, change.did));
+	const offChange = source.onChange?.((change) => {
+		lensMoved(change.communityId, change.did);
+		// The community itself changed (suspended or restored, say): its groups close or open in
+		// every app (`openGroupSql`), so every view reading them runs again, whoever's stream it is.
+		if (change.did === undefined) {
+			running.changes.publish(
+				source.groupsOf(change.communityId).flatMap((groupDid) => [
+					{ table: 'group' as const, groupDid },
+					{ table: 'membership' as const, groupDid }
+				])
+			);
+		}
+	});
 
 	try {
 		// The gateway: in memory with DEV_AUTH, otherwise live, acting for members through the OAuth
@@ -160,7 +178,8 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 		const federation = createFederationApp(deps, { store: createPgFederationStore(db) });
 
 		// Background work, and the sync routes the group host calls.
-		const reconciler = createReconciler(deps);
+		// The home's blocks keep people out of what the reconciler indexes too, not only out of sessions.
+		const reconciler = createReconciler(deps, options.home ? { shutOut: blockedAuthors(options.home.store, options.home.resolveDid) } : {});
 		const push = createPushService(deps);
 		const reminders = createReminders(deps);
 		const sync = syncRoutes(deps, reconciler);
@@ -179,7 +198,8 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 		const home = options.home
 			? createFederationHome(deps, {
 					...options.home,
-					closeStreams: (did, sessionId) => running.closeFor(did, sessionId),
+					closeStreams: (did, sessionId, lapsed) => running.closeFor(did, sessionId, lapsed),
+					blocksChanged: () => reconciler.shutOutChanged(),
 					buildApp: (handing) => {
 						const theirs: Deps = { ...deps, gateway: handing };
 						return createApp(theirs, {
@@ -208,6 +228,9 @@ export async function composeSocial(options: ComposeOptions): Promise<ComposedSo
 				if (sessionId === null) home?.endSessionsOf(did);
 				if (sessionId === null) await push.forgetDevicesOf(did);
 			},
+			// With the memory gateway the reconciler never started, and this starts nothing.
+			shutOutChanged: () => reconciler.shutOutChanged(),
+			routes: app.routes.map((r) => ({ method: r.method, path: r.path })),
 			start() {
 				if (started || stopped) return;
 				started = true;

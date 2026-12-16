@@ -26,7 +26,7 @@ is for setting it up and running it.
 | Record names | `space.dogpark.*`, permanent, and neutral: every deployment of this software writes them. |
 | Chats | End-to-end encrypted. The server stores ciphertext and wrapped keys only. Group channels are not encrypted, so they can be moderated. |
 | Design | Flat, modern, pastel. No drop shadows, no gradients. The logo is the dog in `scripts/brand/dog.png`. |
-| New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. **From outside the US** (`SIGNUP_COUNTRIES`) there is no form: the person asks, and an admin of the community they came from has to say yes before an account exists (decided 2026-12-15). Dog Park has had spam accounts before. |
+| New accounts | **Never open.** The PDS takes only single-use invite codes. Our form hands one out after **Cloudflare Turnstile** (not hCaptcha), 20 a day for one address and 100 in all; `SIGNUP_INVITE_ONLY=1` leaves only codes a site admin makes. **From outside the US** (`SIGNUP_COUNTRIES`) there is no form: the person asks, and a site admin has to say yes before an account exists, or an admin of the community they came from once a site admin has allowed that community to answer (off by default; 5 a day for one community, 50 a day in all) (decided 2026-12-15, changed 2026-12-16). Dog Park has had spam accounts before. |
 | Other deployments | **Open to all of them** (docs/federation.md). A group stays at its home; a person's own app passes their requests on and makes their writes. No registry and no approval. Running a group, and encrypted chats, stay in a group's or person's own app. |
 | Hosting | Fly.io. Deploys are run by the owner, or by an agent only when the owner asked for exactly that. |
 
@@ -67,7 +67,14 @@ usage, and which other groups belong to the community (`packages/communities`).
   not a community's.
 - **What a person sees in community X's app:** X's groups, plus the outside groups they added to
   X's app. Group search, group lists, people search, the feed, events and notifications all follow
-  that. Chats are the person's and show in every community's app.
+  that. Chats are the person's and show in every community's app at its `<slug>.dogpark.space` address.
+- **A sign-in on a community's own domain works for that community only:** its groups, and nothing
+  else of the person's. Their chats, the chat key and its backup, groups added from elsewhere, and
+  what belongs to the whole account (email, location, push devices, signing out everywhere) are at the
+  community's `<slug>.dogpark.space` address, and the app says so there. Whoever holds the domain may
+  hold that cookie, so the server enforces it, in one place that fails closed:
+  `packages/api/src/domain/own-domain.ts` names every API route, live view and call, and refuses
+  what it does not name (decided 2026-12-16).
 - A direct link to a group of another community opens in any community's app if the person may read
   it there, with an "Add to <community>" button.
 - Who may read what is unchanged by any of this: group membership decides, in SQL. Community scoping
@@ -105,6 +112,9 @@ PDS trusts one client and each person has one OAuth session.
    that host and that browser. The community's host swaps it for its own session cookie.
 
 A code for one host is refused at another, and by any browser but the one that started.
+
+A session on a community's own domain carries its domain row, and stops working when that row is no
+longer the verified one or misses a recheck.
 
 **Creating an account** happens on our own form at `dogpark.space/signup`, because the PDS's page
 only knows hCaptcha. The PDS stays invite-only. The form passes Turnstile, our server checks it and

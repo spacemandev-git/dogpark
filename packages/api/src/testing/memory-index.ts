@@ -6,7 +6,7 @@
  * same rules). Lists come back in the same order as there.
  */
 
-import { BUILTIN_ROLES, compositeId, notifyLevelFor, notifySettingId, parsePoll, RSVP_STATUSES } from '@dogpark/shared';
+import { BUILTIN_ROLES, compositeId, notificationAccess, notificationChannel, notifyLevelFor, notifySettingId, NOTIFY_BOUNDS, parsePoll, RSVP_STATUSES } from '@dogpark/shared';
 import { viewLimit } from '@dogpark/index';
 import type {
   ChannelMessageRow,
@@ -15,6 +15,7 @@ import type {
   ChatMemberRow,
   ChatMessageRow,
   CommentRow,
+  ContentChanges,
   EventRow,
   GroupInviteRow,
   GroupRow,
@@ -63,6 +64,13 @@ export interface MemoryIndexOptions {
 const NOTIFICATIONS_KEPT = 500;
 
 const copy = <T>(row: T): T => ({ ...row });
+
+/** The body columns of an edit, as the Postgres index takes them: never `hidden`, a poll or a key. */
+function contentOnly(columns: ContentChanges): ContentChanges {
+  const out: ContentChanges = {};
+  for (const key of ['text', 'facets', 'media', 'embed', 'editedAt'] as const) if (columns[key] !== undefined) (out as Record<string, unknown>)[key] = columns[key];
+  return out;
+}
 
 /** Sorts by each key in turn: the order the Postgres index hands lists out in. */
 const by =
@@ -206,6 +214,27 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     for (const [id, r] of channelReads) if (r.channelId === channelId) channelReads.delete(id);
   };
 
+  /** `mayReceiveSql` of the Postgres index: whether `me` may still read what a notification is about. */
+  const mayReceive = (n: Pick<NotificationRow, 'kind' | 'groupDid' | 'subjectUri'>, me: string): boolean => {
+    const membership = memberships.get(compositeId(n.groupDid, me));
+    switch (notificationAccess(n)) {
+      case 'none':
+        return true;
+      case 'read': {
+        const channelId = notificationChannel(n.subjectUri);
+        if (channelId === null) return membership !== undefined || groups.get(n.groupDid)?.visibility === 'public';
+        const channel = channels.get(channelId);
+        if (!channel || channel.groupDid !== n.groupDid || !membership) return false;
+        const readRoles = strings(channel.readRoles);
+        return readRoles.length === 0 || strings(membership.roles).some((r) => readRoles.includes(r));
+      }
+      case 'event':
+        return membership !== undefined || rsvps.has(compositeId(n.subjectUri, me));
+      case 'member':
+        return membership !== undefined;
+    }
+  };
+
   const index: MemoryIndex = {
     notifications,
     chatMembers,
@@ -222,8 +251,9 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     // ----- Reads ---------------------------------------------------------------------------------
     getUser: (did) => (users.has(did) ? copy(users.get(did)!) : undefined),
     getUserByHandle: (handle) => {
-      for (const user of users.values()) if (user.handle === handle) return copy(user);
-      return undefined;
+      // The newer of two rows that share a handle holds it (see the Postgres index).
+      const [found] = [...users.values()].filter((user) => user.handle === handle).sort((a, b) => b.updatedAt - a.updatedAt);
+      return found ? copy(found) : undefined;
     },
     getUserPrivate: (did) => (userPrivate.has(did) ? copy(userPrivate.get(did)!) : undefined),
     allUsers: () => [...users.values()].map(copy),
@@ -329,6 +359,17 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     getPost: async (uri) => (posts.has(uri) ? copy(posts.get(uri)!) : undefined),
     getComment: async (uri) => (comments.has(uri) ? copy(comments.get(uri)!) : undefined),
     getChannelMessage: async (uri) => (messages.has(uri) ? copy(messages.get(uri)!) : undefined),
+    async findMediaCarrier(groupDid, authorDid, mediaId) {
+      const names = (row: { groupDid: string; authorDid: string; media: string }) =>
+        row.groupDid === groupDid && row.authorDid === authorDid && row.media.includes(`"id":"${mediaId}"`);
+      const first = <T extends { uri: string; groupDid: string; authorDid: string; media: string }>(rows: Iterable<T>) => [...rows].filter(names).sort(by((r) => r.uri))[0];
+      const post = first(posts.values());
+      if (post) return { kind: 'post', uri: post.uri };
+      const comment = first(comments.values());
+      if (comment) return { kind: 'comment', uri: comment.uri };
+      const message = first(messages.values());
+      return message ? { kind: 'channel_message', uri: message.uri } : undefined;
+    },
     listPosts: async (groupDid) => [...posts.values()].filter((p) => p.groupDid === groupDid).sort(by((p) => p.seq)).map(copy),
     listComments: async (groupDid) => [...comments.values()].filter((c) => c.groupDid === groupDid).sort(by((c) => c.createdAt, (c) => c.uri)).map(copy),
     listChannelMessages: async (channelId) => [...messages.values()].filter((m) => m.channelId === channelId).sort(by((m) => m.seq)).map(copy),
@@ -368,6 +409,12 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       // Its memberships may have arrived first.
       recount(row.did);
     },
+    async updateGroup(did, changes) {
+      const existing = groups.get(did);
+      if (!existing) return;
+      const { memberCount: _m, postSeq: _p, ...settable } = changes as Partial<GroupRow>;
+      groups.set(did, { ...existing, ...settable, did });
+    },
     async deleteGroup(did) {
       groups.delete(did);
       for (const [id, r] of roles) if (r.groupDid === did) roles.delete(id);
@@ -395,6 +442,13 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       invites.delete(id);
       joinRequests.delete(id);
       recount(row.groupDid);
+    },
+    async updateMembership(groupDid, memberDid, changes) {
+      const id = compositeId(groupDid, memberDid);
+      const existing = memberships.get(id);
+      if (!existing) return;
+      memberships.set(id, { ...existing, ...(changes.roles !== undefined ? { roles: changes.roles } : {}), ...(changes.confirmed !== undefined ? { confirmed: changes.confirmed } : {}) });
+      recount(groupDid);
     },
     async deleteMembership(groupDid, memberDid) {
       if (memberships.delete(compositeId(groupDid, memberDid))) recount(groupDid);
@@ -440,6 +494,10 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       // Its comments may have arrived first.
       recountComments(row.uri);
     },
+    async updatePost(uri, changes) {
+      const existing = posts.get(uri);
+      if (existing) posts.set(uri, { ...existing, ...contentOnly(changes) });
+    },
     async setPollVote(postUri, voterDid, option, at) {
       const p = posts.get(postUri);
       const poll = p ? parsePoll(p.poll) : null;
@@ -468,6 +526,10 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
         recountComments(row.postUri);
       }
     },
+    async updateComment(uri, changes) {
+      const existing = comments.get(uri);
+      if (existing) comments.set(uri, { ...existing, ...contentOnly(changes) });
+    },
     async deleteComment(uri) {
       deleteCommentTree(uri);
     },
@@ -480,6 +542,17 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     async putChannel(row) {
       const existing = channels.get(row.id);
       channels.set(row.id, { ...row, messageSeq: existing?.messageSeq ?? 0, lastMessageAt: existing?.lastMessageAt ?? 0 });
+    },
+    async updateChannel(id, changes) {
+      const existing = channels.get(id);
+      if (!existing) return;
+      const { name, description, readRoles } = changes;
+      channels.set(id, {
+        ...existing,
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(readRoles !== undefined ? { readRoles } : {}),
+      });
     },
     async deleteChannel(channelId) {
       deleteChannelCascade(channelId);
@@ -512,6 +585,17 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       events.set(row.uri, { ...row, goingCount: existing?.goingCount ?? 0 });
       if (!existing) recountGoing(row.uri);
     },
+    async updateEvent(uri, changes) {
+      const existing = events.get(uri);
+      if (!existing) return;
+      const { goingCount: _g, groupDid: _d, ...settable } = changes as Partial<EventRow>;
+      if (settable.shareToken) {
+        for (const other of events.values()) {
+          if (other.shareToken === settable.shareToken && other.uri !== uri) throw new Error('That share token is already in use.');
+        }
+      }
+      events.set(uri, { ...existing, ...settable, uri });
+    },
     async deleteEvent(uri) {
       deleteEventCascade(uri);
     },
@@ -521,6 +605,11 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
       if (!events.has(input.eventUri)) throw new Error('Unknown event.');
       const existing = rsvps.get(id);
       const going = input.status === 'going';
+      const capacity = events.get(input.eventUri)!.capacity;
+      if (going && capacity > 0 && existing?.status !== 'going') {
+        const others = [...rsvps.values()].filter((r) => r.eventUri === input.eventUri && r.status === 'going' && r.attendeeDid !== input.attendeeDid).length;
+        if (others >= capacity) throw new Error('This event is full.');
+      }
       if (going && !input.ticketCode && !tickets.has(id)) throw new Error('A ticket code is required for going.');
       rsvps.set(id, {
         id,
@@ -574,15 +663,33 @@ export function createMemoryIndex(options: MemoryIndexOptions = {}): MemoryIndex
     async notify(items) {
       for (const item of items) {
         if (item.recipientDid === item.actorDid) continue;
+        const me = item.recipientDid;
+        // As `addNotification` in the Postgres index: only to someone who may still read what it is about.
+        if (!mayReceive(item, me)) continue;
         // As `notify` documents: `off` keeps nothing, `app` keeps the row without a push.
-        const level = notifyLevelFor(item, (scope, target) => notifySettings.get(notifySettingId(item.recipientDid, scope, target))?.settings);
+        const level = notifyLevelFor(item, (scope, target) => notifySettings.get(notifySettingId(me, scope, target))?.settings);
         if (level === 'off') continue;
+        if (item.kind === 'mention' && item.actorDid) {
+          const since = item.createdAt - NOTIFY_BOUNDS.mentionWindowMs;
+          const recent = notifications.filter((n) => n.recipientDid === me && n.actorDid === item.actorDid && n.kind === 'mention' && n.createdAt > since);
+          if (recent.length >= NOTIFY_BOUNDS.mentionsPerWindow) continue;
+        }
+        // The same notice again while the first is unread replaces it, without another push.
+        const repeat = notifications.findIndex(
+          (n) => n.recipientDid === me && n.kind === item.kind && n.actorDid === item.actorDid && n.groupDid === item.groupDid && n.subjectUri === item.subjectUri && n.readAt === 0,
+        );
+        if (repeat >= 0) notifications.splice(repeat, 1);
         const row: NotificationRow = { ...item, postUri: item.postUri ?? '', id: nextNotificationId++, readAt: 0 };
         notifications.push(row);
-        // A person keeps only their newest.
-        const theirs = notifications.filter((n) => n.recipientDid === item.recipientDid);
-        for (const old of theirs.slice(0, Math.max(0, theirs.length - NOTIFICATIONS_KEPT))) notifications.splice(notifications.indexOf(old), 1);
-        if (level !== 'push') continue;
+        // A person keeps only their newest: of all, of one actor's, of one group's.
+        const trim = (among: (n: NotificationRow) => boolean, kept: number) => {
+          const theirs = notifications.filter((n) => n.recipientDid === me && among(n));
+          for (const old of theirs.slice(0, Math.max(0, theirs.length - kept))) notifications.splice(notifications.indexOf(old), 1);
+        };
+        trim(() => true, NOTIFICATIONS_KEPT);
+        if (item.actorDid) trim((n) => n.actorDid === item.actorDid, NOTIFY_BOUNDS.keptPerActor);
+        if (item.groupDid) trim((n) => n.groupDid === item.groupDid, NOTIFY_BOUNDS.keptPerGroup);
+        if (level !== 'push' || repeat >= 0) continue;
         // A listener that throws breaks neither the write nor the other listeners.
         for (const listener of [...notificationListeners]) {
           try {

@@ -91,6 +91,8 @@ interface Ctx {
 	changes: ChangeCollector;
 	me: string;
 	now: number;
+	/** On a community's own domain, the groups it may touch (own-domain.ts in the API); null elsewhere. */
+	within: readonly string[] | null;
 	out: { notifications: NotificationRow[]; chatMessages: ChatMessageRow[] };
 }
 
@@ -116,10 +118,21 @@ function requireExactly(dids: string[], members: string[], message: string): voi
 	if (dids.length !== members.length || !members.every((d) => dids.includes(d))) throw new Refused(message);
 }
 
-function requireGroupChat(chat: ChatRow | undefined): ChatRow {
-	if (!chat) throw new Refused('That chat does not exist.');
+function requireGroupChat(chat: ChatRow): ChatRow {
 	if (chat.kind !== 'group') throw new Refused('Only group chats can do this.');
 	return chat;
+}
+
+/**
+ * Locks a chat I am in and answers it with my membership. Anyone else hears `NOT_IN_CHAT`, the
+ * same whether the chat exists or not: a direct message's ID is worked out from two public DIDs,
+ * so any other answer tells a stranger whether those two people talk.
+ */
+async function lockMyChat(ctx: Ctx, chatId: string): Promise<{ chat: ChatRow; mine: ChatMemberRow }> {
+	const chat = await lockChat(ctx.tx, chatId);
+	const mine = chat ? await memberOf(ctx, chatId, ctx.me) : undefined;
+	if (!chat || !mine) throw new Refused(NOT_IN_CHAT);
+	return { chat, mine };
 }
 
 async function memberOf(ctx: Ctx, chatId: string, did: string): Promise<ChatMemberRow | undefined> {
@@ -133,9 +146,10 @@ async function membersOf(ctx: Ctx, chatId: string): Promise<ChatMemberRow[]> {
 	return rows.map(toChatMemberRow);
 }
 
-async function requireManager(ctx: Ctx, chatId: string): Promise<void> {
-	const m = await memberOf(ctx, chatId, ctx.me);
-	if (!m || (m.role !== 'owner' && m.role !== 'admin')) throw new Refused('Only the owner or an admin can do this.');
+const isManager = (m: ChatMemberRow): boolean => m.role === 'owner' || m.role === 'admin';
+
+function requireManager(mine: ChatMemberRow): void {
+	if (!isManager(mine)) throw new Refused('Only the owner or an admin can do this.');
 }
 
 /** Checks sealed keys and answers their DIDs: distinct, within limits, each a person with a public key. */
@@ -178,10 +192,19 @@ async function insertMembers(ctx: Ctx, chatId: string, dids: string[], role: (di
 	for (const did of dids) ctx.changes.touch({ table: 'chat_member', chatId, did });
 }
 
-async function setChatKey(ctx: Ctx, chatId: string, keyEpoch: number, keyedEpoch: number, title?: string): Promise<void> {
-	if (title === undefined) await ctx.tx`UPDATE social_chats SET key_epoch = ${keyEpoch}, keyed_epoch = ${keyedEpoch} WHERE id = ${chatId}`;
-	else await ctx.tx`UPDATE social_chats SET key_epoch = ${keyEpoch}, keyed_epoch = ${keyedEpoch}, title = ${title} WHERE id = ${chatId}`;
-	ctx.changes.touch({ table: 'chat', chatId });
+/**
+ * Moves a chat to a new epoch. With `title`, the title is the one given, under the new key
+ * (`title_epoch` 0); without, the title stays as it is, under the key it was written with.
+ */
+async function setChatKey(ctx: Ctx, chat: ChatRow, keyEpoch: number, keyedEpoch: number, title?: string): Promise<void> {
+	if (title !== undefined) {
+		await ctx.tx`UPDATE social_chats SET key_epoch = ${keyEpoch}, keyed_epoch = ${keyedEpoch}, title = ${title}, title_epoch = 0 WHERE id = ${chat.id}`;
+	} else {
+		// 0 meant "the keyed epoch", which is about to move; pin it to the one the title is under now.
+		const titleEpoch = chat.titleEpoch || keyedEpochOf(chat);
+		await ctx.tx`UPDATE social_chats SET key_epoch = ${keyEpoch}, keyed_epoch = ${keyedEpoch}, title_epoch = ${titleEpoch} WHERE id = ${chat.id}`;
+	}
+	ctx.changes.touch({ table: 'chat', chatId: chat.id });
 }
 
 /** Counts `chats` started and `people` named against the caller's hour, and refuses past the limit. */
@@ -223,6 +246,7 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 		const marked = await ctx.tx`
 			UPDATE social_notifications SET read_at = ${ctx.now}::double precision
 			 WHERE recipient_did = ${ctx.me} AND id <= ${upToId} AND read_at = 0
+			   AND (${ctx.within === null} OR group_did = ANY(${(ctx.within ?? []) as string[]}::text[]))
 			RETURNING id`;
 		if (marked.length > 0) ctx.changes.touch({ table: 'notification', did: ctx.me });
 	},
@@ -257,15 +281,11 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 	create_chat: async (ctx, { chatId, kind, title, keys }) => {
 		const { me } = ctx;
 		if (!CHAT_ID_RE.test(chatId)) throw new Refused('Invalid chat ID.');
-		const [existing] = await ctx.tx`SELECT 1 FROM social_chats WHERE id = ${chatId}`;
-		if (existing) throw new Refused('A chat with that ID already exists.', 'Conflict');
 		if (kind !== 'dm' && kind !== 'group') throw new Refused('A chat is a dm or a group.');
 		if (chatId.startsWith(DM_CHAT_PREFIX) !== (kind === 'dm')) throw new Refused('Invalid chat ID.');
 		maxLen(title, TITLE_MAX, 'The title');
 		const dids = await checkKeys(ctx, keys);
 		if (!dids.includes(me)) throw new Refused('Include yourself in the chat.');
-		await spendQuota(ctx, 1, dids.length - 1);
-
 		if (kind === 'dm') {
 			if (dids.length !== 2) throw new Refused('A direct message has exactly two people.');
 			if (title) throw new Refused('A direct message has no title.');
@@ -276,6 +296,11 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 		} else if (dids.length < 2) {
 			throw new Refused('A group chat needs at least one other person.');
 		}
+		// Only now, with the caller one of the chat's own people: a direct message's ID is worked out
+		// from two public DIDs, so "already exists" said to anyone else tells them those two talk.
+		const [existing] = await ctx.tx`SELECT 1 FROM social_chats WHERE id = ${chatId}`;
+		if (existing) throw new Refused('A chat with that ID already exists.', 'Conflict');
+		await spendQuota(ctx, 1, dids.length - 1);
 
 		await ctx.tx`${insertInto(ctx.tx, 'chat', {
 			id: chatId,
@@ -345,20 +370,20 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 	},
 
 	delete_chat_message: async (ctx, { chatId, seq }) => {
-		await lockChat(ctx.tx, chatId);
+		await lockMyChat(ctx, chatId);
 		// The contract's seq is a u32 and the column an integer: a seq past it names no message, and
 		// Postgres would refuse the value rather than find nothing.
 		if (seq > INT_MAX) throw new Refused('You can delete only your own messages.');
 		const [msg] = await ctx.tx<{ senderDid: string }[]>`SELECT sender_did FROM social_chat_messages WHERE chat_id = ${chatId} AND seq = ${seq}`;
 		if (!msg || msg.senderDid !== ctx.me) throw new Refused('You can delete only your own messages.');
-		if (!(await memberOf(ctx, chatId, ctx.me))) throw new Refused(NOT_IN_CHAT);
 		await ctx.tx`UPDATE social_chat_messages SET nonce = '', ciphertext = '', deleted = true WHERE chat_id = ${chatId} AND seq = ${seq}`;
 		ctx.changes.touch({ table: 'chat_message', chatId });
 	},
 
 	add_chat_members: async (ctx, { chatId, newEpoch, title, keys }) => {
-		const chat = requireGroupChat(await lockChat(ctx.tx, chatId));
-		await requireManager(ctx, chatId);
+		const { chat, mine } = await lockMyChat(ctx, chatId);
+		requireGroupChat(chat);
+		requireManager(mine);
 		requireNextEpoch(chat.keyEpoch, newEpoch);
 		maxLen(title, TITLE_MAX, 'The title');
 		const dids = await checkKeys(ctx, keys);
@@ -370,16 +395,17 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 		// Older messages were sealed under keys the new members never receive; the views also stop
 		// them at this point so they never even see the ciphertext.
 		await insertMembers(ctx, chatId, added, () => 'member', chat.messageSeq);
-		await setChatKey(ctx, chatId, newEpoch, newEpoch, title);
+		await setChatKey(ctx, chat, newEpoch, newEpoch, title);
 		await insertKeys(ctx, chatId, newEpoch, keys);
 		await notifyAdded(ctx, chatId, added);
 	},
 
 	remove_chat_member: async (ctx, { chatId, memberDid, newEpoch, title, keys }) => {
-		const chat = requireGroupChat(await lockChat(ctx.tx, chatId));
+		const { chat, mine } = await lockMyChat(ctx, chatId);
+		requireGroupChat(chat);
 		// Leaving is `leave_chat`: whoever goes must not be the one who makes the key they leave behind.
 		if (memberDid === ctx.me) throw new Refused('To leave a chat, leave it; you cannot remove yourself.');
-		await requireManager(ctx, chatId);
+		requireManager(mine);
 		const target = await memberOf(ctx, chatId, memberDid);
 		if (!target) throw new Refused('That person is not in this chat.');
 		if (target.role === 'owner') throw new Refused('The owner cannot be removed.');
@@ -388,7 +414,7 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 		const remaining = (await membersOf(ctx, chatId)).filter((m) => m.memberDid !== memberDid).map((m) => m.memberDid);
 		requireExactly(await checkKeys(ctx, keys), remaining, 'Seal the new key to exactly the people who remain.');
 		await removeChatMember(ctx.tx, ctx.changes, chatId, memberDid);
-		await setChatKey(ctx, chatId, newEpoch, newEpoch, title);
+		await setChatKey(ctx, chat, newEpoch, newEpoch, title);
 		await insertKeys(ctx, chatId, newEpoch, keys);
 	},
 
@@ -396,9 +422,8 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 	// the chat moves to an epoch with no key. The epoch moves even if it had no key already, so a
 	// change someone else worked out a moment earlier, with the leaver still in it, is refused.
 	leave_chat: async (ctx, { chatId }) => {
-		const chat = requireGroupChat(await lockChat(ctx.tx, chatId));
-		const mine = await memberOf(ctx, chatId, ctx.me);
-		if (!mine) throw new Refused(NOT_IN_CHAT);
+		const { chat, mine } = await lockMyChat(ctx, chatId);
+		requireGroupChat(chat);
 		await removeChatMember(ctx.tx, ctx.changes, chatId, ctx.me);
 		const remaining = await membersOf(ctx, chatId);
 		if (remaining.length === 0) {
@@ -411,37 +436,41 @@ const CALLS: { readonly [R in ClientReducerName]: Impl<R> } = {
 			await ctx.tx`UPDATE social_chat_members SET role = 'owner' WHERE chat_id = ${chatId} AND member_did = ${heir.memberDid}`;
 			ctx.changes.touch({ table: 'chat_member', chatId, did: heir.memberDid });
 		}
-		await setChatKey(ctx, chatId, chat.keyEpoch + 1, keyedEpochOf(chat));
+		await setChatKey(ctx, chat, chat.keyEpoch + 1, keyedEpochOf(chat));
 	},
 
 	// A new key for the people already in the chat, by any member: how a chat someone left gets its
 	// key back, and how a chat is re-sealed for a member who replaced their own key. DMs too.
+	// Naming a chat is for its owner and admins, so from anyone else the title is not taken: it
+	// stays as it was, under the key it was written with (`title_epoch`), which everyone who
+	// remains holds.
 	rekey_chat: async (ctx, { chatId, newEpoch, title, keys }) => {
-		const chat = await lockChat(ctx.tx, chatId);
-		if (!chat || !(await memberOf(ctx, chatId, ctx.me))) throw new Refused(NOT_IN_CHAT);
+		const { chat, mine } = await lockMyChat(ctx, chatId);
 		requireNextEpoch(chat.keyEpoch, newEpoch);
 		maxLen(title, TITLE_MAX, 'The title');
 		if (chat.kind !== 'group' && title) throw new Refused('A direct message has no title.');
 		const members = (await membersOf(ctx, chatId)).map((m) => m.memberDid);
 		requireExactly(await checkKeys(ctx, keys), members, 'Seal the new key to exactly the people in the chat.');
-		await setChatKey(ctx, chatId, newEpoch, newEpoch, title);
+		await setChatKey(ctx, chat, newEpoch, newEpoch, chat.kind === 'group' && isManager(mine) ? title : undefined);
 		await insertKeys(ctx, chatId, newEpoch, keys);
 	},
 
 	rename_chat: async (ctx, { chatId, title }) => {
-		requireGroupChat(await lockChat(ctx.tx, chatId));
-		await requireManager(ctx, chatId);
+		const { chat, mine } = await lockMyChat(ctx, chatId);
+		requireGroupChat(chat);
+		requireManager(mine);
 		maxLen(title, TITLE_MAX, 'The title');
-		await ctx.tx`UPDATE social_chats SET title = ${title} WHERE id = ${chatId}`;
+		// Encrypted under the current key, which is the keyed epoch (`title_epoch` 0).
+		await ctx.tx`UPDATE social_chats SET title = ${title}, title_epoch = 0 WHERE id = ${chatId}`;
 		ctx.changes.touch({ table: 'chat', chatId });
 	},
 
 	// The owner makes someone an admin or a member, or hands over ownership by naming them `owner`
 	// (the previous owner becomes an admin).
 	set_chat_member_role: async (ctx, { chatId, memberDid, role }) => {
-		requireGroupChat(await lockChat(ctx.tx, chatId));
-		const mine = await memberOf(ctx, chatId, ctx.me);
-		if (!mine || mine.role !== 'owner') throw new Refused('Only the owner can change roles.');
+		const { chat, mine } = await lockMyChat(ctx, chatId);
+		requireGroupChat(chat);
+		if (mine.role !== 'owner') throw new Refused('Only the owner can change roles.');
 		if (role !== 'owner' && role !== 'admin' && role !== 'member') throw new Refused('Unknown chat role.');
 		const target = await memberOf(ctx, chatId, memberDid);
 		if (!target) throw new Refused('That person is not in this chat.');
@@ -491,7 +520,7 @@ const CONFLICT_RETRIES = 5;
  */
 export async function runCall<R extends ClientReducerName>(
 	db: postgres.Sql,
-	options: { me: string; now: number; beforeCommit?: () => void },
+	options: { me: string; now: number; within?: readonly string[] | null; beforeCommit?: () => void },
 	reducer: R,
 	args: ClientReducers[R]
 ): Promise<CallOutcome> {
@@ -501,7 +530,7 @@ export async function runCall<R extends ClientReducerName>(
 		const out = { notifications: [] as NotificationRow[], chatMessages: [] as ChatMessageRow[] };
 		try {
 			await withChanges(db, { publish: (changes) => (published = changes) }, async (tx, changes) => {
-				await (CALLS[reducer] as Impl<R>)({ tx, changes, me: options.me, now: options.now, out }, args);
+				await (CALLS[reducer] as Impl<R>)({ tx, changes, me: options.me, now: options.now, within: options.within ?? null, out }, args);
 				options.beforeCommit?.();
 			});
 			return { changes: published, ...out };

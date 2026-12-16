@@ -8,13 +8,14 @@
  *   the settings. Sign-up is never open with no check at all.
  *
  * With `SIGNUP_COUNTRIES`, `turnstile` is only for addresses in those countries. Anyone else asks
- * for an account (`requests.ts`), and whoever runs the community they came from decides.
+ * for an account (`requests.ts`), and whoever runs the community they came from decides, once a
+ * site admin has allowed that community to; until then site admins do.
  */
 
 import { building } from '$app/env';
 import { PDS_ADMIN_PASSWORD, PDS_HANDLE_DOMAIN, PDS_URL, SIGNUP_COUNTRIES, SIGNUP_INVITE_ONLY, SIGNUPS_PER_DAY, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY } from '$app/env/private';
 import { countryName } from '#lib/platform/countries.ts';
-import { originOfHost, platformHost, publicUrl, socialEnabled } from '../config.ts';
+import { platformHost, publicUrl, socialEnabled } from '../config.ts';
 import { sql } from '../db/index.ts';
 import { mailConfigured, sendMail } from '../mail.ts';
 import { operator } from '../operator.ts';
@@ -102,7 +103,8 @@ export async function askForAccount(input: AskInput, remoteIp: string | null, co
 	);
 	if (result.ok) {
 		// The request is kept either way: the list it is on is what counts, not the message about it.
-		await (community ? tellAdmins(community.id, `From ${countryName(country)}`) : tellOperator()).catch((error: unknown) =>
+		const answeredThere = community && communities().core.row(community.id)?.approvesSignups;
+		await (answeredThere ? tellAdmins(community.id, `From ${countryName(country)}`) : tellOperator(community?.name ?? null)).catch((error: unknown) =>
 			console.error('[signup] nobody could be told of a request for an account', error instanceof Error ? error.message : '')
 		);
 	}
@@ -133,31 +135,35 @@ async function tellAdmins(communityId: string, preview: string): Promise<void> {
 	);
 }
 
-async function tellOperator(): Promise<void> {
+/** The community's name, if any, is not put in the mail: anyone can name a community anything. */
+async function tellOperator(fromCommunity: string | null): Promise<void> {
 	if (!operator || !mailConfigured || !operatorMail.take('all')) return;
+	const where = fromCommunity === null ? 'on Dog Park itself, not for a community' : 'through a community that cannot approve requests itself';
 	await sendMail({
 		to: operator.support,
 		subject: 'Someone is asking for a Dog Park account',
-		text: `Someone outside the countries sign-up is open to has asked for an account on Dog Park itself, not for a community.\n\nAnswer them, and anyone else waiting: ${publicUrl}/admin/requests\n\nYou get this at most once an hour.\n`
+		text: `Someone outside the countries sign-up is open to has asked for an account ${where}.\n\nAnswer them, and anyone else waiting: ${publicUrl}/admin/requests\n\nYou get this at most once an hour.\n`
 	});
 }
 
-/** A person's own link: on their community's host, so that they end up signed in there. */
-export function requestLink(token: string, communityId: string | null): string {
-	const community = communityId ? communities().all().find((c) => c.id === communityId) : undefined;
-	return `${community ? originOfHost(community.primaryHost) : publicUrl}/signup?request=${token}`;
+/**
+ * A person's own link: always on the platform's host, never a community's own domain, whose owner
+ * is not us. Making the account happens there anyway.
+ */
+export function requestLink(token: string): string {
+	return `${publicUrl}/signup?request=${token}`;
 }
 
 /** Answers a request. The message says what happened, for whoever pressed the button. Throws `DecisionError`. */
 export async function answerRequest(input: Decision): Promise<string> {
-	const { name, email, token, communityId } = await decide({ db: sql, pdsAdmin, perDay: daily.total }, input);
+	const { name, email, token, communityId } = await decide({ db: sql, pdsAdmin }, input);
 	if (!input.approve) return `Declined ${name}. Their link now says so.`;
 	if (!email) return `${name} can now make an account. They will see that on the page they asked from.`;
 	const place = (communityId && communities().all().find((c) => c.id === communityId)?.name) || 'Dog Park';
 	const sent = await sendMail({
 		to: email,
 		subject: `You can now make your ${place} account`,
-		text: `The people who run ${place} said yes to your request.\n\nMake your account here:\n${requestLink(token, communityId)}\n\nThe link works for 30 days and makes one account. If you did not ask for one, ignore this message.\n`
+		text: `The people who run ${place} said yes to your request.\n\nMake your account here:\n${requestLink(token)}\n\nThe link works for 30 days and makes one account. If you did not ask for one, ignore this message.\n`
 	});
 	return sent ? `${name} can now make an account. We emailed them.` : `${name} can now make an account, but the email did not go out. They will see it on the page they asked from.`;
 }

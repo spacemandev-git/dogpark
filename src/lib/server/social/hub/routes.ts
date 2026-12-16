@@ -5,8 +5,8 @@
  * counts every POST against the person's write limit, as the API's other writes are counted.
  */
 
-import { Hono } from 'hono';
-import { ApiError, isFederatedSession, type AppEnv, type AuthMiddleware, type Viewer } from '@dogpark/api';
+import { Hono, type MiddlewareHandler } from 'hono';
+import { ApiError, callRefusal, elsewhereMessage, isFederatedSession, type AppEnv, type AuthMiddleware, type Viewer } from '@dogpark/api';
 import { FEDERATED_CALLS, FEDERATED_VIEWS } from '@dogpark/shared';
 import { REALTIME_PATHS, decodeWire, type ClientReducerName, type ClientReducers } from '@dogpark/index';
 import { BadArgs, callArgs, isReducerName } from './args.ts';
@@ -51,17 +51,29 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
 	return value as Record<string, unknown>;
 }
 
-export type CallRunner = <R extends ClientReducerName>(viewer: Viewer, reducer: R, args: ClientReducers[R]) => Promise<void>;
+/** `within`: on a community's own domain, the groups the call may touch; null elsewhere. */
+export type CallRunner = <R extends ClientReducerName>(viewer: Viewer, reducer: R, args: ClientReducers[R], within: readonly string[] | null) => Promise<void>;
 
 export function realtimeRoutes(fanout: Fanout, call: CallRunner, auth: AuthMiddleware): Hono<AppEnv> {
 	const app = new Hono<AppEnv>();
 
-	app.get(REALTIME_PATHS.stream, auth.requireViewer, (c) => {
+	// Hono answers HEAD from this GET and drops the body unread, so nothing would ever cancel the
+	// stream it opened: it would hold its place in the hub's counts for good.
+	const notHead: MiddlewareHandler<AppEnv> = async (c, next) => {
+		if (c.req.method === 'HEAD') return c.json({ error: 'InvalidRequest', message: 'Open the live stream with GET.' }, 405, { Allow: 'GET' });
+		await next();
+	};
+
+	app.get(REALTIME_PATHS.stream, notHead, auth.requireViewer, (c) => {
 		const viewer = c.var.viewer;
 		let conn;
 		try {
 			// The stream lists what its own request's community shows; nothing the client says picks it.
-			conn = fanout.open(viewer.did, viewer.sessionId, c.env?.address ?? null, c.env?.community?.id ?? null);
+			// A member of another deployment is counted by their app, apart from this site's members.
+			const app = isFederatedSession(viewer.sessionId) ? (c.env?.app ?? 'unknown') : null;
+			// On a community's own domain the stream sees that community's groups only, from the request's host, never the client.
+			const ownDomain = Boolean(c.env?.community?.ownDomain);
+			conn = fanout.open(viewer.did, viewer.sessionId, c.env?.address ?? null, c.env?.community?.id ?? null, app, ownDomain);
 		} catch (error) {
 			if (!(error instanceof TooManyConnections)) throw error;
 			// The API's error shape, with when to try again: the transport waits that long rather
@@ -127,8 +139,17 @@ export function realtimeRoutes(fanout: Fanout, call: CallRunner, auth: AuthMiddl
 			if (error instanceof BadArgs) throw new ApiError('InvalidRequest', error.message);
 			throw error;
 		}
+		// On a community's own domain: chats are refused, and the rest touch only its groups.
+		const community = c.env?.community;
+		let within: readonly string[] | null = null;
+		if (community?.ownDomain) {
+			const scope = { ownDomain: true, community: community.id, did: c.var.viewer.did };
+			const inside = fanout.insideOf(scope);
+			if (callRefusal(reducer, args, inside)) throw new ApiError('Forbidden', elsewhereMessage(community));
+			within = fanout.ownGroupsOf(scope);
+		}
 		try {
-			await call(c.var.viewer, reducer, args);
+			await call(c.var.viewer, reducer, args, within);
 		} catch (error) {
 			if (error instanceof Refused) throw new ApiError(error.code, error.message);
 			throw error;

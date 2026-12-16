@@ -13,15 +13,13 @@ import {
 	PDS_URL,
 	PUBLIC_URL,
 	SELF_HOSTED,
+	SELF_HOSTED_OPEN_START,
 	SITE_ADMIN_DIDS,
 	SOCIAL_ENABLED,
 	TRUSTED_EMAIL_ISSUERS
 } from '$app/env/private';
-import { normalizeOrigin } from './core/signin.ts';
+import { BLUESKY_ISSUER, normalizeOrigin } from './core/signin.ts';
 import type { SignInPolicy } from './core/types.ts';
-
-/** Bluesky's entryway: the issuer for accounts hosted by Bluesky itself. */
-const BLUESKY_ISSUER = 'https://bsky.social';
 
 /** Whose word about a confirmed email we take, and who is a site admin. See `core/signin.ts`. */
 export const signInPolicy: SignInPolicy = {
@@ -64,6 +62,9 @@ export const secureCookies = platformUrl.protocol === 'https:';
  * communities as they like. The hosted platform has the limits in `@dogpark/communities`.
  */
 export const selfHosted = SELF_HOSTED === '1';
+
+/** Whether anyone signed in may start a community: always on the platform, by setting when self-hosted. */
+export const anyoneMayStart = !selfHosted || SELF_HOSTED_OPEN_START === '1';
 
 /** Cloudflare Turnstile: its script and its frame, on /signup. */
 const TURNSTILE = 'https://challenges.cloudflare.com';

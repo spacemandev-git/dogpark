@@ -265,6 +265,8 @@ export function chatPreview(c: ChatSummary): ChatPreview {
     unread: c.unread,
     muted: c.muted,
     changedKeys: c.changedKeys.map(userRow),
+    keyProblem: c.keyProblem,
+    unknownKey: c.unknownKey && { epoch: c.unknownKey.epoch, from: userRow(c.unknownKey.from) },
   };
 }
 

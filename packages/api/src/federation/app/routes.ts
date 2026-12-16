@@ -163,6 +163,9 @@ export function createFederationApp(deps: Deps, options: FederationAppOptions): 
   const groupAt = async (d: Described, ref: string): Promise<FederationGroup | null> => {
     const out = await ask(d.home, FEDERATION_NSID.getGroup, { group: ref });
     const group = out ? parseGroup(d.home, out.group) : null;
+    // A handle is the group's only when it resolves to the group: a home could otherwise name its
+    // group after someone else's, and `/g/<that handle>` would open its group for those who added it.
+    if (group && (await gateway.resolveHandle(group.handle).catch(() => null)) !== group.did) group.handle = group.did;
     if (group) {
       // Names and pictures of what people added follow the home's answers.
       void store.refreshGroup(d.home, group.did, { handle: group.handle, name: group.name, avatar: group.avatarUrl }).catch(() => undefined);

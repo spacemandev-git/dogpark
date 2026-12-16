@@ -71,6 +71,11 @@ export interface GroupState {
   members: GroupMemberState[];
   /** Channel spaces of the group, with the role IDs that may read each (empty: every member). */
   channels: { space: SpaceRef; readRoles: string[] }[];
+  /**
+   * Members whose own repo could not be read this time (their server failed or misbehaved): their
+   * `confirmed` is unknown and shows false. Absent when every repo was read.
+   */
+  unreadWriters?: string[];
 }
 
 export interface JoinRequestState {
@@ -243,8 +248,12 @@ export interface Gateway {
   resolveModSubject(input: { actor: string; groupDid: string; subject: string }): Promise<void>;
 
   // ----- Reading spaces, for the reconciler ----------------------------------------------------
-  /** Every record currently in a space, across all writers, read as the service account. */
-  readSpace(space: SpaceRef): AsyncIterable<SpaceRecord>;
+  /**
+   * Every record currently in a space, across all writers, read as the service account. A writer
+   * whose repo could not be read this time (their server failed, was slow, or sent too much) is
+   * left out and added to `unread`: the absence of their records then means nothing.
+   */
+  readSpace(space: SpaceRef, unread?: Set<string>): AsyncIterable<SpaceRecord>;
   /** URIs the group has taken down in a space (unexpired `!takedown` labels by the group). */
   readTakedowns(space: SpaceRef): Promise<Set<string>>;
   /**

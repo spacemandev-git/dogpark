@@ -50,9 +50,14 @@ describe('PUT /api/notify-settings', () => {
     expect(h.index.getNotifySetting(amy.did, 'group', groupDid)).toBeUndefined();
   });
 
-  test('only for a group, chat or event the caller belongs to', async () => {
+  test('only for a group, chat or event the caller belongs to, or a public group', async () => {
     const { h, owner, amy, outsider, groupDid } = await setup();
-    expect((await put(h, outsider, { scope: 'group', target: groupDid, settings: { posts: 'push' } })).status).toBe(404);
+    // A public group's mentions can reach someone outside it, so they can turn those off; a private
+    // group's cannot, and it answers as if it did not exist.
+    expect((await put(h, outsider, { scope: 'group', target: groupDid, settings: { mentions: 'off' } })).status).toBe(200);
+    const hidden = await h.group(owner, { visibility: 'private', joinPolicy: 'invite', listed: false });
+    expect((await put(h, outsider, { scope: 'group', target: hidden, settings: { mentions: 'off' } })).status).toBe(404);
+    expect((await put(h, outsider, { scope: 'group', target: 'did:plc:nothing', settings: {} })).status).toBe(404);
     expect((await put(h, amy, { scope: 'chat', target: 'chat-1', settings: { push: false } })).status).toBe(404);
     h.index.chatMembers.set('chat-1#' + amy.did, {
       id: `chat-1#${amy.did}`, chatId: 'chat-1', memberDid: amy.did, role: 'member', addedBy: '', joinedAt: 0, joinedSeq: 0, lastReadSeq: 0, muted: false,

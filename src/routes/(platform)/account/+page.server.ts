@@ -5,14 +5,14 @@
  * Park keeps about them.
  */
 
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { devAuthEnabled, signInPolicy } from '#lib/server/config.ts';
 import { clearCookie } from '#lib/server/cookies.ts';
 import { AvatarError, processAvatar, removeAvatar, storeAvatar } from '#lib/server/account/avatar.ts';
 import { deleteAccountData, parseProfile, PROFILE_LIMITS, updateProfile } from '#lib/server/account/profile.ts';
 import { getAccountById } from '#lib/server/core/accounts.ts';
 import { deleteSessionById, listSessions } from '#lib/server/core/sessions.ts';
-import { completeSignIn } from '#lib/server/core/signin.ts';
+import { BlockedError, completeSignIn } from '#lib/server/core/signin.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { requirePlatform, requireUser } from '#lib/server/guards.ts';
 import { endOAuthSession } from '#lib/server/atproto/end.ts';
@@ -202,6 +202,7 @@ export const actions: Actions = {
 			const { identity } = await describeAccount(oauth, await restoreSession(oauth, user.did));
 			await completeSignIn(sql, identity, signInPolicy);
 		} catch (err) {
+			if (err instanceof BlockedError) error(403, err.message);
 			if (!(err instanceof SignInError)) throw err;
 			redirect(303, '/login?error=session-gone&returnTo=%2Faccount');
 		}

@@ -16,6 +16,7 @@
   import { afterSend } from '../../send.ts';
   import EncryptedBadge from './EncryptedBadge.svelte';
   import KeyChangedNotice from './KeyChangedNotice.svelte';
+  import UnknownKeyNotice from './UnknownKeyNotice.svelte';
 
   interface Props {
     chat: ChatPreview;
@@ -41,6 +42,10 @@
     acceptingKey?: string | null;
     acceptKeyError?: string | null;
     onacceptkey?: (did: string) => void;
+    /** Whether the chat's new key from someone unknown is being accepted, and why the last try failed. */
+    usingNewKey?: boolean;
+    useNewKeyError?: string | null;
+    onusenewkey?: (epoch: number, from: string) => void;
   }
 
   let {
@@ -65,6 +70,9 @@
     acceptingKey = null,
     acceptKeyError = null,
     onacceptkey,
+    usingNewKey = false,
+    useNewKeyError = null,
+    onusenewkey,
   }: Props = $props();
   let draft = $state('');
   let replyTo = $state<MessageItem | null>(null);
@@ -90,6 +98,12 @@
   <div class="enc"><EncryptedBadge href={chatPath(chat.chat.id, 'safety')} /></div>
   {#if keyState === 'ready' && chat.changedKeys?.length && onacceptkey}
     <KeyChangedNotice chatId={chat.chat.id} people={chat.changedKeys} accepting={acceptingKey} error={acceptKeyError} onaccept={onacceptkey} />
+  {/if}
+  {#if keyState === 'ready' && chat.unknownKey && onusenewkey}
+    {@const { epoch, from } = chat.unknownKey}
+    <UnknownKeyNotice chatId={chat.chat.id} {from} accepting={usingNewKey} error={useNewKeyError} onaccept={() => onusenewkey(epoch, from.did)} />
+  {:else if keyState === 'ready' && chat.keyProblem}
+    <Banner tone="warning" icon="key" title="This device will not send in this chat">{chat.keyProblem}</Banner>
   {/if}
   {#if keyState !== 'ready'}
     <Banner tone="info" icon="key" title={keyState === 'locked' ? 'Unlock your chats on this device' : 'Set up encrypted chat'}>

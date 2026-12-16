@@ -9,7 +9,7 @@
  * - a person's PDS: the site's OAuth client (`sessions.restore`), whose fetch refuses any host
  *   that is not on the public internet (the site's `safe-fetch.ts`);
  * - every member's PDS while reading a space, DID documents and handles: `outward` (`guardedFetch`,
- *   the same guard), with `xrpc.ts`'s 30-second limit and 8 MB answer where those helpers are used;
+ *   the same guard), each call bounded in time and size (see `createLiveGateway`);
  * - Dog Park's own PDS (the service account), the group host and the PLC directory, as configured.
  */
 
@@ -43,8 +43,8 @@ import { passwordAgent, type ActorAgent } from './agents.ts';
 import { createGroupHosts } from './group-hosts.ts';
 import { GroupHost, type GroupWriter } from './host.ts';
 import { boardPolicy, channelPolicy, eventsPolicy, readRolesOf, samePolicy, type RolePermissions, type SpacePolicy } from './policies.ts';
-import { createSpaceReading, readGroupView, type GroupView } from './read.ts';
-import { asXrpcError, isXrpcError, originHandler, toApiError, xrpcProcedure, xrpcQuery } from './xrpc.ts';
+import { createSpaceReading, readGroupView, REPO_MAX_BYTES, type GroupView } from './read.ts';
+import { asXrpcError, isXrpcError, originHandler, toApiError, XRPC_MAX_BYTES, XRPC_TIMEOUT_MS, xrpcProcedure, xrpcQuery } from './xrpc.ts';
 
 export interface LiveGatewayOptions {
   /** The OAuth sessions the site keeps for its members: how the gateway acts as a person. */
@@ -92,18 +92,23 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
   const allowHttp = config.env !== 'production' && a.plcUrl.startsWith('http:');
   // Our own servers are called as configured, wherever they are. Every other server is one that a
   // handle or a DID document named, and is refused unless it is on the public internet.
-  const outward =
-    options.outward ?? guardedFetch(new Set([a.pdsUrl, a.groupHostUrl, a.plcUrl].map((url) => new URL(url).host)), localNetworkGuard(config.env !== 'production'));
+  // Each is bounded in time and size (`guardedFetch`): DID documents and handles by its defaults,
+  // the group hosts as `xrpc.ts` reads them, and a member's whole repo in a space by `REPO_MAX_BYTES`.
+  const ours = new Set([a.pdsUrl, a.groupHostUrl, a.plcUrl].map((url) => new URL(url).host));
+  const guardOf = localNetworkGuard(config.env !== 'production');
+  const outward = options.outward ?? guardedFetch(ours, guardOf);
+  const toHosts = options.outward ?? guardedFetch(ours, guardOf, { timeoutMs: XRPC_TIMEOUT_MS, maxBytes: XRPC_MAX_BYTES });
+  const toRepos = options.outward ?? guardedFetch(ours, guardOf, { timeoutMs: XRPC_TIMEOUT_MS, maxBytes: REPO_MAX_BYTES });
   const host = new GroupHost(a.groupHostUrl, a.groupHostDid, now);
   const service = options.serviceAgent ?? (await passwordAgent(a.pdsUrl, a.serviceHandle, a.servicePassword));
-  const reading = createSpaceReading(service, a.plcUrl, allowHttp, outward);
+  const reading = createSpaceReading(service, a.plcUrl, allowHttp, toRepos, log);
   const didResolver = createDidResolver({ plcDirectoryUrl: a.plcUrl, allowHttp, fetch: outward });
   // Groups of other deployments may live on other hosts; ours are found in the index, unasked.
   const groupHosts = createGroupHosts({
     own: host,
     isOwn: (groupDid) => base.index.getGroup(groupDid) !== undefined,
     resolveDid: (did) => didResolver.resolve(did as Parameters<typeof didResolver.resolve>[0]),
-    fetch: outward,
+    fetch: toHosts,
     now,
   });
   const hostOf = (groupDid: string) => groupHosts.hostOf(groupDid);
@@ -920,8 +925,8 @@ export async function createLiveGateway(base: GatewayDeps, options: LiveGatewayO
 
     // ----- Reading spaces, for the reconciler --------------------------------------------------
 
-    readSpace(space): AsyncIterable<SpaceRecord> {
-      return reading.records(space);
+    readSpace(space, unread): AsyncIterable<SpaceRecord> {
+      return reading.records(space, unread);
     },
 
     async readTakedowns(space) {

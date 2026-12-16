@@ -215,13 +215,18 @@ function model(s: State) {
 			const ev = s.event!.find((e) => e.uri === uri);
 			if (!ev) return [];
 			const isMember = !!membershipOf(ev.groupDid, me);
-			const isAdmin = stringArray(ev.hosts).includes(me) || (isMember && hasPower(ev.groupDid, me, 'manageEvents'));
+			// A host counts only while a member; a guest sees the list only while coming.
+			const isAdmin = isMember && (stringArray(ev.hosts).includes(me) || hasPower(ev.groupDid, me, 'manageEvents'));
 			const all = s.rsvp!.filter((r) => r.eventUri === uri);
 			if (isAdmin) return all;
 			const own = all.filter((r) => r.attendeeDid === me);
-			const mayList = ev.showAttendees && (isMember || own.length > 0);
+			const coming = own.some((r) => r.status === 'going' || (r.status === 'interested' && !ev.requiresApproval));
+			const mayList = ev.showAttendees && (isMember || coming);
 			if (!mayList) return own;
-			return all.filter((r) => r.attendeeDid === me || r.status === 'going' || r.status === 'interested');
+			// Who checked in, and when, is the admins' alone.
+			return all
+				.filter((r) => r.attendeeDid === me || r.status === 'going' || r.status === 'interested')
+				.map((r) => (r.attendeeDid === me ? r : { ...r, checkedInAt: 0, checkedInBy: '' }));
 		},
 		my_rsvps: (me) => mine('rsvp', 'attendeeDid', me),
 		my_tickets: (me) => mine('ticket', 'attendeeDid', me),
@@ -231,7 +236,11 @@ function model(s: State) {
 				.slice(0, Math.min(limit, 500)),
 		my_notify_settings: (me) => mine('notify_setting', 'did', me),
 		my_chats: (me) => mine('chat_member', 'memberDid', me).flatMap((m) => s.chat!.filter((c) => c.id === m.chatId)),
-		my_chat_members: (me) => mine('chat_member', 'memberDid', me).flatMap((m) => s.chat_member!.filter((x) => x.chatId === m.chatId)),
+		// Someone else's read position and mute are theirs alone.
+		my_chat_members: (me) =>
+			mine('chat_member', 'memberDid', me).flatMap((m) =>
+				s.chat_member!.filter((x) => x.chatId === m.chatId).map((x) => (x.memberDid === me ? x : { ...x, lastReadSeq: 0, muted: false }))
+			),
 		my_chat_keys: (me) => mine('chat_key', 'recipientDid', me),
 		chat_messages: (me, [id, limit]) => {
 			const m = s.chat_member!.find((x) => x.chatId === id && x.memberDid === me);

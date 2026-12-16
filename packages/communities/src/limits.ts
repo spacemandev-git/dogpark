@@ -2,7 +2,8 @@
  * The one set of limits every community has, and the only place they are written down. Dog Park
  * is free for every community with every feature; what is limited is what costs the operator money
  * (media storage, very large uploads, custom domains' certificates). A site admin can change any
- * of them for one community (`LimitOverrides`). A self-hosted install has none.
+ * of them for one community (`LimitOverrides`). A self-hosted install has none, except a person's
+ * own storage (`PERSONAL_STORAGE_BYTES`).
  *
  * A limit stops something new and never touches what is already there (CLAUDE.md, "Limits").
  */
@@ -35,7 +36,8 @@ export const SELF_HOSTED_LIMITS: Readonly<Limits> = {
 /**
  * What one person may keep outside any community: the files in their chats, and in groups that no
  * community here owns (a deleted community's, another deployment's). They count against no
- * community's storage, so without this they would count against nothing.
+ * community's storage, so without this they would count against nothing. It holds on a
+ * self-hosted install too, whose one disk would otherwise fill from any stranger's chats.
  */
 export const PERSONAL_STORAGE_BYTES = 5 * GB;
 
@@ -56,6 +58,15 @@ export const NEVER_LIMITED = [
  * reused, so this is what stops one person taking many.
  */
 export const COMMUNITIES_PER_PERSON = 3;
+
+/**
+ * Requests for an account from a country sign-up is not open to, said yes to in a day: by the
+ * people who run one community, and by everyone together. Each yes is a new account on our PDS,
+ * and these are apart from `SIGNUPS_PER_DAY`, so approvals can never use up the ordinary form's
+ * share. A community may approve at all only once a site admin has allowed it.
+ */
+export const APPROVALS_PER_COMMUNITY_PER_DAY = 5;
+export const APPROVALS_PER_DAY = 50;
 
 /** How long one that was deleted still counts. */
 export const DELETED_COUNTS_FOR_MS = 30 * 24 * 60 * 60 * 1000;

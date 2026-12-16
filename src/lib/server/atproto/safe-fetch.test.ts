@@ -20,6 +20,8 @@ describe('address classification', () => {
 			'::ffff:10.0.0.1',
 			'64:ff9b::7f00:1',
 			'2002:7f00:1::',
+			'3fff::1',
+			'192.88.99.1',
 			'not-an-ip'
 		]) {
 			expect(isPublicAddress(address)).toBe(false);

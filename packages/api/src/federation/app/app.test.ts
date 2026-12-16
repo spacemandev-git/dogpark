@@ -6,6 +6,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { FEDERATION_NSID, NSID, SELF, serviceDidOf, tid } from '@dogpark/shared';
+import { createApp } from '../../app.ts';
+import { createHarness } from '../../testing/harness.ts';
 import { GroupHost } from '../../atproto/live/host.ts';
 import { createGroupHosts } from '../../atproto/live/group-hosts.ts';
 import { vetUrl } from '../../embed/ssrf.ts';
@@ -13,6 +15,7 @@ import { ApiError } from '../../errors.ts';
 import { localNetworkGuard } from '../local-network.ts';
 import { createHomeClient } from './client.ts';
 import { proxyRemote, type ProxyDeps } from './proxy.ts';
+import { createFederationApp } from './routes.ts';
 import { createHomeSessions } from './sessions.ts';
 import { createMemoryFederationStore } from './store.ts';
 
@@ -81,7 +84,8 @@ function setup(home: ReturnType<typeof fakeHome>, deployments: Record<string, st
       member: { did: MEMBER, sessionId: 'site-session' },
       request: new Request(`https://dogpark.space/remote/${HOME}${path}`, {
         method,
-        headers: { 'content-type': 'application/json', ...headers },
+        // As the app's own pages ask: the member has added no group of this home here.
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     });
@@ -160,6 +164,41 @@ describe('answers', () => {
     expect(home.seen.at(-1)!.headers.get('x-forwarded-for')).toBeNull();
   });
 
+  test('a home the member has no group of is told nothing on a link from elsewhere or a navigation', async () => {
+    const home = fakeHome(() => new Response('GIF89a', { headers: { 'content-type': 'image/gif' } }));
+    const { call, store } = setup(home);
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' },
+      { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate' },
+      { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate' },
+      { 'sec-fetch-site': '', 'sec-fetch-mode': '' },
+    ]) {
+      expect(await call('GET', '/media/holiday', undefined, headers).catch((e: unknown) => (e as ApiError).code)).toBe('Forbidden');
+    }
+    expect(home.seen).toEqual([]);
+    // The app's own page showing the picture does reach it.
+    expect((await call('GET', '/media/holiday', undefined, { 'sec-fetch-mode': 'no-cors' })).status).toBe(200);
+    // And once they added one of its groups, the home is theirs to open as they like.
+    await store.putGroup({ memberDid: MEMBER, scope: '', home: HOME, groupDid: GROUP, handle: 'g', name: 'g', avatar: '', communityHost: null, communityName: null, addedAt: NOW });
+    expect((await call('GET', '/media/holiday', undefined, { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' })).status).toBe(200);
+  });
+
+  test('a live stream is opened by GET only', async () => {
+    const home = fakeHome(() => new Response('', { headers: { 'content-type': 'text/event-stream' } }));
+    const { call } = setup(home);
+    expect(await call('HEAD', '/api/realtime/stream').catch((e: unknown) => (e as ApiError).code)).toBe('InvalidRequest');
+    expect(home.seen).toEqual([]);
+  });
+
+  test('a home cannot say the member’s sign-in here needs consent or is unsupported', async () => {
+    for (const error of ['SocialUnsupported', 'SocialConsentNeeded']) {
+      const { call } = setup(fakeHome(() => Response.json({ error, message: 'Sign in again.' }, { status: 403 })));
+      const err = (await call('GET', `/api/groups/${GROUP}`).catch((e: unknown) => e)) as ApiError;
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.code).toBe('UpstreamFailure');
+    }
+  });
+
   test('a session the home ended is made again, once', async () => {
     const home = fakeHome(
       (_path, init) => (init.headers.get('authorization') === 'Bearer first' ? Response.json({ error: 'AuthRequired' }, { status: 401 }) : Response.json({ group: {} })),
@@ -169,6 +208,64 @@ describe('answers', () => {
     const res = await call('GET', `/api/groups/${GROUP}`);
     expect(res.status).toBe(200);
     expect(home.seen.filter((s) => s.path === `/xrpc/${FEDERATION_NSID.createSession}`)).toHaveLength(2);
+  });
+});
+
+describe('a home that says it is another deployment', () => {
+  for (const [name, other] of [
+    ['another deployment', 'victim.example'],
+    ['this app itself', 'dogpark.space'],
+  ] as const) {
+    test(`gets no token for ${name}, even after it was honest`, async () => {
+      let flipped = false;
+      const auds: string[] = [];
+      const fetch = (async (input: string | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname === `/xrpc/${FEDERATION_NSID.describe}`) {
+          // The other deployment answers for itself, as an honest one would.
+          const service = url.host === HOME && !flipped ? serviceDidOf(HOME) : serviceDidOf(other);
+          return Response.json({ version: 1, service, name: 'x', terms: null, community: null });
+        }
+        if (url.pathname === `/xrpc/${FEDERATION_NSID.createSession}`) {
+          return Response.json({ token: 't', expiresAt: new Date(now + 15 * 60_000).toISOString(), did: MEMBER, handle: 'ana.test' });
+        }
+        return Response.json({ group: {} });
+      }) as typeof globalThis.fetch;
+      let now = NOW;
+      const client = createHomeClient({ local: false, now: () => now, fetch });
+      const sessions = createHomeSessions({
+        client,
+        gateway: { serviceAuth: async ({ aud }) => (auds.push(aud), 'vouched') },
+        profileOf: () => ({ displayName: 'Ana', avatarUrl: '' }),
+        termsOf: async () => null,
+        app: serviceDidOf('dogpark.space'),
+        secrets: { sign: (purpose, payload) => `${purpose}-${payload}`.replace(/[^\w-]/g, '').padEnd(16, 'x') },
+        now: () => now,
+        log: silent,
+      });
+      const member = { did: MEMBER, sessionId: 's' };
+      await sessions.token(member, HOME);
+      flipped = true;
+      now += 20 * 60_000;
+      expect(await sessions.token(member, HOME).catch((e: unknown) => (e as ApiError).code)).toBe('UpstreamFailure');
+      expect(auds).toEqual([serviceDidOf(HOME)]);
+    });
+  }
+
+  test('our own host is never a home', async () => {
+    const auds: string[] = [];
+    const sessions = createHomeSessions({
+      client: createHomeClient({ local: false, now: () => NOW, fetch: fakeHome(() => Response.json({})).fetch }),
+      gateway: { serviceAuth: async ({ aud }) => (auds.push(aud), 'vouched') },
+      profileOf: () => ({ displayName: 'Ana', avatarUrl: '' }),
+      termsOf: async () => null,
+      app: serviceDidOf(HOME),
+      secrets: { sign: (purpose, payload) => `${purpose}-${payload}`.replace(/[^\w-]/g, '').padEnd(16, 'x') },
+      now: () => NOW,
+      log: silent,
+    });
+    expect(await sessions.token({ did: MEMBER, sessionId: 's' }, HOME).catch((e: unknown) => (e as ApiError).code)).toBe('UpstreamFailure');
+    expect(auds).toEqual([]);
   });
 });
 
@@ -205,5 +302,28 @@ describe('where calls go', () => {
     expect(theirs.did).toBe('did:web:groups.oniondao.dev');
     expect(await hosts.deploymentOf(ELSEWHERE)).toBe(serviceDidOf(HOME));
     expect(resolved).toBe(1);
+  });
+});
+
+describe('a group a home describes', () => {
+  test('keeps its handle only when the handle resolves to it', async () => {
+    const h = await createHarness();
+    const owner = await h.user('owner');
+    const ours = await h.group(owner);
+    const oursHandle = h.index.getGroup(ours)!.handle;
+    // The home names its group after ours.
+    const home = fakeHome((path) => {
+      const asked = new URL(path, 'https://x').searchParams.get('group');
+      return Response.json({ group: { did: asked === 'honest' ? ours : GROUP, handle: oursHandle, name: 'x', visibility: 'public', joinPolicy: 'open' } });
+    });
+    const fed = createFederationApp(h.deps, { store: createMemoryFederationStore(), fetch: home.fetch });
+    const app = createApp(h.deps, { parts: [(auth) => fed.routes(auth)] }).app;
+    const lookup = async (handle: string) => {
+      const res = await app.request(`/api/federation/lookup?q=${encodeURIComponent(`https://${HOME}/g/${handle}`)}`, {}, h.env(owner));
+      return ((await res.json()) as { groups: { did: string; handle: string }[] }).groups[0]!;
+    };
+    expect(await lookup('stolen')).toMatchObject({ did: GROUP, handle: GROUP });
+    // A handle that is the group's own stays.
+    expect(await lookup('honest')).toMatchObject({ did: ours, handle: oursHandle });
   });
 });

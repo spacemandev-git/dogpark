@@ -27,7 +27,7 @@ import { createProfileSync } from './profile.ts';
 import { personSessionsOver } from './sessions.ts';
 
 export { forgetAccess, recordSocialGrant, type SocialAccess } from './access.ts';
-export { onSignedOut, signedOut, type SignedOut } from './signed-out.ts';
+export { onSignedOut, onSuspensionChanged, signedOut, type SignedOut } from './signed-out.ts';
 
 /** The scope of the account's stored OAuth session, read without refreshing it. */
 async function storedScope(did: string): Promise<string | null> {

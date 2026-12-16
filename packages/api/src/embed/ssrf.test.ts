@@ -5,7 +5,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { gzipSync } from 'node:zlib';
 import { guardedFetch, type FetchGuard } from './ssrf.ts';
+
+const BOMB = gzipSync(new Uint8Array(8 * 1024 * 1024));
 
 const RESOLVE: Record<string, string[]> = {
   'pds.test': ['127.0.0.1'],
@@ -32,6 +35,10 @@ beforeAll(() => {
       const url = new URL(req.url);
       hits.push(url.pathname);
       if (url.pathname === '/redirect') return new Response(null, { status: 302, headers: { location: '/secret' } });
+      // Endless, a few hundred bytes that decompress to megabytes, and headers then silence.
+      if (url.pathname === '/endless') return new Response(new ReadableStream({ pull: (c) => c.enqueue(new Uint8Array(64 * 1024)) }));
+      if (url.pathname === '/bomb') return new Response(BOMB, { headers: { 'content-encoding': 'gzip', 'content-type': 'application/json' } });
+      if (url.pathname === '/stall') return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{')) }));
       return Response.json({ method: req.method, host: req.headers.get('host'), dpop: req.headers.get('dpop'), body: await req.text() });
     },
   });
@@ -80,6 +87,25 @@ describe('guardedFetch', () => {
     // A caller that asked to see redirects for itself is shown this one, and still nothing follows it.
     expect((await outward(url, { redirect: 'manual' })).status).toBe(302);
     expect(hits).not.toContain('/secret');
+  });
+
+  test('an answer is cut off past its size, counted after decompression, and at its deadline, body included', async () => {
+    const outward = guardedFetch(new Set(), guard, { maxBytes: 1024 * 1024, timeoutMs: 100 });
+    expect(BOMB.length).toBeLessThan(64 * 1024);
+    await expect((await outward(`http://pds.test:${port}/endless`)).arrayBuffer()).rejects.toThrow('too large');
+    await expect((await outward(`http://pds.test:${port}/bomb`)).text()).rejects.toThrow('too large');
+    // The headers came at once; the rest never does.
+    await expect((await outward(`http://pds.test:${port}/stall`)).text()).rejects.toThrow();
+    // An answer within both is read as it is.
+    expect(await (await outward(`http://pds.test:${port}/xrpc/x`)).json()).toMatchObject({ method: 'GET' });
+  });
+
+  test('a caller that streams on may ask for no limit', async () => {
+    const outward = guardedFetch(new Set(), guard, { maxBytes: null, timeoutMs: null });
+    const reader = (await outward(`http://pds.test:${port}/endless`)).body!.getReader();
+    let read = 0;
+    while (read <= 2 * 1024 * 1024) read += (await reader.read()).value!.byteLength;
+    await reader.cancel();
   });
 
   test('a server of our own configuration is called as it is, private or not', async () => {

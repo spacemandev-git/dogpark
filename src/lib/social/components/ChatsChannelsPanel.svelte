@@ -1,10 +1,14 @@
-<!-- The chats and channels list: the right sidebar on wide screens and the Chats tab on phones. -->
+<!--
+  The chats and channels list: the right sidebar on wide screens and the Chats tab on phones. On a
+  community's own domain chats are not here, and their place says where they are.
+-->
 <script lang="ts">
   import Avatar from '../ui/Avatar.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import InlineError from '../ui/InlineError.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
   import Icon from '../icons/Icon.svelte';
+  import { currentCommunity } from '../community.svelte.ts';
   import { relativeTime } from '../format.ts';
   import { channelPath, chatPath } from '../paths.ts';
   import type { ChannelPreview, ChatPreview, LoadStatus } from '../types.ts';
@@ -20,6 +24,7 @@
   }
 
   let { chats, channels, status = 'ready', currentPath = '', now, headingLevel = 2, onretry }: Props = $props();
+  const elsewhere = $derived(currentCommunity()?.elsewhere ?? null);
   const sortedChats = $derived([...chats].sort((a, b) => (b.lastMessage?.createdAt ?? b.chat.createdAt) - (a.lastMessage?.createdAt ?? a.chat.createdAt)));
   const byGroup = $derived.by(() => {
     const groups = new Map<string, ChannelPreview[]>();
@@ -32,9 +37,11 @@
   <section aria-labelledby="panel-chats">
     <div class="head">
       <svelte:element this={`h${headingLevel}`} id="panel-chats" class="title"><Icon name="lock" size={16} /> Chats</svelte:element>
-      <IconButton icon="plus" label="New chat" href="/chats/new" size={36} />
+      {#if !elsewhere}<IconButton icon="plus" label="New chat" href="/chats/new" size={36} />{/if}
     </div>
-    {#if status === 'loading'}
+    {#if elsewhere}
+      <p class="empty">Your chats are not shown here. <a href={`${elsewhere}/chats`}>Open them at {new URL(elsewhere).host}</a></p>
+    {:else if status === 'loading'}
       {#each { length: 3 }, i (i)}
         <div class="sk-row"><Skeleton circle width="36px" /><Skeleton lines={2} /></div>
       {/each}
@@ -220,6 +227,12 @@
     font-size: var(--text-sm);
     color: var(--ink-soft);
     padding: var(--space-sm);
+  }
+  .empty a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-weight: var(--weight-semibold);
   }
   .sk-row {
     display: flex;

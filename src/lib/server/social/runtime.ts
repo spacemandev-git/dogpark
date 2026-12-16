@@ -58,7 +58,7 @@ import { sql } from '#lib/server/db/index.ts';
 import { communitiesReady } from '#lib/server/site.ts';
 import { createTrafficCounter } from '#lib/server/platform/traffic.ts';
 import { composeSocial, type ComposedSocial } from './compose.ts';
-import { createPeopleDirectory, createPersonSessions, onSignedOut } from './identity/index.ts';
+import { createPeopleDirectory, createPersonSessions, onSignedOut, onSuspensionChanged } from './identity/index.ts';
 
 export interface SocialRuntime {
 	/** See `ComposedSocial.fetch`. */
@@ -168,6 +168,7 @@ async function build(): Promise<SocialRuntime> {
 	// instead of at their next reconnect; when every session ended (`sessionId` null) it also
 	// forgets every push device they registered (`ComposedSocial.signedOut`).
 	const stopListening = onSignedOut((event) => social.signedOut(event));
+	const stopHearingSuspensions = onSuspensionChanged(() => social.shutOutChanged());
 
 	social.start();
 	traffic.start();
@@ -196,6 +197,7 @@ async function build(): Promise<SocialRuntime> {
 			if (stopped) return;
 			stopped = true;
 			stopListening();
+			stopHearingSuspensions();
 			await social.stop();
 			await traffic.stop();
 			log.info('social: stopped');

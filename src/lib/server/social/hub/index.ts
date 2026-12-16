@@ -42,8 +42,8 @@ export interface Hub {
 	changes: ChangeSink;
 	/** `/api/realtime/*`, mounted by the runtime like the other route parts. */
 	routes(auth: AuthMiddleware): Hono<AppEnv>;
-	/** Ends every stream of one person (sign-out everywhere, a ban), or one session's. */
-	closeFor(did: string, sessionId?: string | null): void;
+	/** Ends every stream of one person (sign-out everywhere, a ban), or one session's; `lapsed`: the client may reconnect. */
+	closeFor(did: string, sessionId?: string | null, lapsed?: boolean): void;
 	stop(): void;
 }
 
@@ -86,7 +86,7 @@ export function createHub(options: HubOptions): RunningHub {
 	}, options.sweepEveryMs ?? SWEEP_EVERY_MS);
 	(sweep as { unref?: () => void }).unref?.();
 
-	const call = async <R extends ClientReducerName>(did: string, reducer: R, args: ClientReducers[R]): Promise<void> => {
+	const call = async <R extends ClientReducerName>(did: string, reducer: R, args: ClientReducers[R], within: readonly string[] | null = null): Promise<void> => {
 		let gated = false;
 		/** Brings the index's copy in line with what a call changed. Never throws: the call has committed (or may have). */
 		const refresh = async (changes: readonly Change[]) => {
@@ -114,6 +114,7 @@ export function createHub(options: HubOptions): RunningHub {
 					{
 						me: did,
 						now: now(),
+						within,
 						beforeCommit: () => {
 							// Once per call, though a call rolled back by a deadlock reaches here again.
 							if (gated) return;
@@ -165,8 +166,8 @@ export function createHub(options: HubOptions): RunningHub {
 				}
 			}
 		},
-		routes: (auth) => realtimeRoutes(fanout, (viewer: Viewer, reducer, args) => call(viewer.did, reducer, args), auth),
-		closeFor: (did, sessionId) => fanout.closeFor(did, sessionId),
+		routes: (auth) => realtimeRoutes(fanout, (viewer: Viewer, reducer, args, within) => call(viewer.did, reducer, args, within), auth),
+		closeFor: (did, sessionId, lapsed) => fanout.closeFor(did, sessionId, lapsed),
 		stop() {
 			clearInterval(sweep);
 			fanout.stop();

@@ -422,6 +422,74 @@ describe('streams from one address', () => {
 	});
 });
 
+describe('streams of members of other deployments', () => {
+	const fed = (fanout: Fanout, i: number, app: string, address: string | null) => fanout.open(`did:web:m${i}.evil.example`, `fed:${app}-${i}`, address, null, app);
+
+	test('have totals of their own, per app and per app server, and never take this site’s members’ share', () => {
+		const fanout = new Fanout(db, silentLog, { connections: 10, federatedConnections: 6, federatedPerApp: 3, federatedPerAddress: 4 });
+		try {
+			for (let i = 0; i < 3; i++) fed(fanout, i, 'did:web:a.example', null);
+			// One app, under any number of addresses.
+			expect(() => fed(fanout, 3, 'did:web:a.example', '198.51.100.9')).toThrow('other servers');
+			// One address, under any number of made-up apps.
+			fed(fanout, 4, 'did:web:b.example', '203.0.113.9');
+			expect(() => fed(fanout, 5, 'did:web:c.example', '203.0.113.9')).not.toThrow();
+			fed(fanout, 6, 'did:web:c.example', '203.0.113.10');
+			// Full: 6 in all.
+			expect(() => fed(fanout, 7, 'did:web:d.example', '203.0.113.11')).toThrow('other servers');
+			// This site's members still have all ten, from the address the apps used too.
+			for (let i = 0; i < 10; i++) fanout.open(`did:plc:own${i}`, `own-${i}`, '203.0.113.9');
+			expect(() => fanout.open('did:plc:own10', 'own-10', null)).toThrow('busy');
+			// A federated stream that closes frees its place.
+			fanout.closeFor('did:web:m6.evil.example');
+			expect(() => fed(fanout, 8, 'did:web:d.example', '203.0.113.11')).not.toThrow();
+		} finally {
+			fanout.stop();
+		}
+	});
+
+	test('a federated session’s HEAD on the stream is refused and holds nothing', async () => {
+		const s = serveHub(db);
+		try {
+			const res = await fetch(s.url + REALTIME_PATHS.stream, { method: 'HEAD', headers: { 'x-test-did': ann, 'x-test-session': 'fed:head' } });
+			expect(res.status).toBe(405);
+			const own = await fetch(s.url + REALTIME_PATHS.stream, { method: 'HEAD', headers: { 'x-test-did': ann, 'x-test-session': 'head' } });
+			expect(own.status).toBe(405);
+			expect(s.hub.stats().connections).toBe(0);
+		} finally {
+			await s.stop();
+		}
+	});
+});
+
+describe('a stream past its age', () => {
+	test('is closed without a sign-out, so the client reconnects and its session is checked again', async () => {
+		const fanout = new Fanout(db, silentLog);
+		try {
+			const enqueued: string[] = [];
+			let closed = false;
+			const controller = {
+				desiredSize: 1024,
+				enqueue: (chunk: Uint8Array) => void enqueued.push(new TextDecoder().decode(chunk)),
+				close: () => void (closed = true),
+				error: () => undefined
+			} as unknown as ReadableStreamDefaultController<Uint8Array>;
+			const conn = fanout.open(ann, 'aged', null);
+			fanout.attach(conn, controller);
+			const young = fanout.open(ben, 'young', null);
+			fanout.closeAged(conn.openedAt + fanout.limits.connectionMaxAgeMs - 1);
+			expect(closed).toBe(false);
+			fanout.closeAged(conn.openedAt + fanout.limits.connectionMaxAgeMs);
+			expect(closed).toBe(true);
+			expect(conn.closed).toBe(true);
+			expect(enqueued.some((e) => e.includes('signedOut'))).toBe(false);
+			void young;
+		} finally {
+			fanout.stop();
+		}
+	});
+});
+
 // ---- Too many streams ---------------------------------------------------------------------------
 
 describe('a refused stream', () => {

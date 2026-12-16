@@ -1,13 +1,15 @@
 /**
  * /start: starting a community. Signed in only (sign-in comes back here, with any `?slug=` the
  * front page's address box sent). The action makes the community and goes to /manage/<slug>, which
- * runs the provisioner and shows its progress.
+ * runs the provisioner and shows its progress. On a self-hosted install only its site admins may,
+ * unless its operator opened it (`SELF_HOSTED_OPEN_START`).
  */
 
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { CommunityError } from '@dogpark/communities';
 import { ACCENTS, slugMessage, suggestSlug } from '#lib/platform/start.ts';
-import { platformHost, selfHosted } from '#lib/server/config.ts';
+import { anyoneMayStart, platformHost, selfHosted } from '#lib/server/config.ts';
+import type { SessionUser } from '#lib/server/core/types.ts';
 import { requirePlatform, requireUser } from '#lib/server/guards.ts';
 import { askWhom } from '#lib/server/operator.ts';
 import { communities } from '#lib/server/site.ts';
@@ -15,9 +17,14 @@ import type { Actions, PageServerLoad } from './$types';
 
 type Field = 'name' | 'slug' | 'description' | 'accent' | 'form';
 
+function requireMayStart(user: SessionUser) {
+	if (!anyoneMayStart && !user.isSiteAdmin) error(403, 'On this server, only the people who run it start communities.');
+}
+
 export const load: PageServerLoad = async (event) => {
 	requirePlatform(event);
 	const user = requireUser(event);
+	requireMayStart(user);
 	const { made, total } = await communities().allowanceOf(user.did);
 	const uncapped = selfHosted && user.isSiteAdmin;
 	const slug = suggestSlug(event.url.searchParams.get('slug') ?? '');
@@ -34,6 +41,7 @@ export const actions: Actions = {
 	default: async (event) => {
 		requirePlatform(event);
 		const user = requireUser(event);
+		requireMayStart(user);
 		const form = await event.request.formData();
 		const values = {
 			name: String(form.get('name') ?? '').trim(),

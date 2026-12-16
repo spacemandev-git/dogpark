@@ -77,6 +77,20 @@ describe('memory gateway', () => {
     expect(await gateway.respondToInvite({ actor: alice, groupDid: group.did, accept: true })).toBe('admitted');
   });
 
+  test('a member whose own server cannot be read stays confirmed', async () => {
+    const { gateway, index, deps, admin, alice } = setup();
+    const group = await gateway.createGroup({ actor: admin, name: 'G', address: 'gee', description: '', joinPolicy: 'open', isPublic: true, settings });
+    await gateway.requestJoin({ actor: alice, groupDid: group.did });
+    const extra = { avatarUrl: '', bannerUrl: '', visibility: 'public', listed: true, area: '', createGroups: '' } as const;
+    const state = (await gateway.readGroup(group.did))!;
+    await indexGroupState(deps, state, extra, 1_000);
+    const unconfirmed = state.members.map((m) => (m.did === alice ? { ...m, confirmed: false } : m));
+    await indexGroupState(deps, { ...state, members: unconfirmed, unreadWriters: [alice] }, extra, 2_000);
+    expect(index.getMembership(group.did, alice)?.confirmed).toBe(true);
+    await indexGroupState(deps, { ...state, members: unconfirmed }, extra, 3_000);
+    expect(index.getMembership(group.did, alice)?.confirmed).toBe(false);
+  });
+
   test('a group the index knows is rebuilt after a restart', async () => {
     const { gateway, index, deps, admin, alice } = setup();
     const group = await gateway.createGroup({ actor: admin, name: 'G', address: 'gee', description: '', joinPolicy: 'open', isPublic: true, settings });

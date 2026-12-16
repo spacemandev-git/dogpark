@@ -11,7 +11,7 @@
  */
 
 import { dmChatId } from '@dogpark/crypto';
-import { BUILTIN_ROLES, LIMITS } from '@dogpark/shared';
+import { BUILTIN_ROLES, LIMITS, notificationAccess, notificationChannel } from '@dogpark/shared';
 import type {
   ChannelMessageRow,
   ChannelReadRow,
@@ -107,6 +107,27 @@ function readable(t: FakeTables, groupDid: string, me: string): boolean {
   return isMember(t, groupDid, me) || t.group.some((g) => g.did === groupDid && g.visibility === 'public');
 }
 
+/** Whether `me` may still read what a notification is about (`mayReceiveSql` in the hub). */
+function mayReceive(t: FakeTables, n: NotificationRow, me: string): boolean {
+  const m = t.membership.find((x) => x.groupDid === n.groupDid && x.memberDid === me);
+  switch (notificationAccess(n)) {
+    case 'none':
+      return true;
+    case 'read': {
+      const channelId = notificationChannel(n.subjectUri);
+      if (channelId === null) return readable(t, n.groupDid, me);
+      const channel = t.channel.find((c) => c.id === channelId && c.groupDid === n.groupDid);
+      if (!channel || !m) return false;
+      const allowed = parseRoles(channel.readRoles);
+      return allowed.length === 0 || parseRoles(m.roles).some((r) => allowed.includes(r));
+    }
+    case 'event':
+      return m !== undefined || t.rsvp.some((r) => r.eventUri === n.subjectUri && r.attendeeDid === me);
+    case 'member':
+      return m !== undefined;
+  }
+}
+
 function myPowers(t: FakeTables, groupDid: string, me: string): Set<string> {
   const m = t.membership.find((x) => x.groupDid === groupDid && x.memberDid === me);
   const out = new Set<string>();
@@ -184,6 +205,9 @@ export interface FakeServerOptions {
   leakChatMessages?: boolean;
 }
 
+/** Views a closed group stays in: a person's own memberships, invites and requests. */
+const OWN_LISTS: ReadonlySet<string> = new Set(['my_memberships', 'my_groups', 'my_invites', 'my_join_requests']);
+
 export class FakeServer {
   readonly tables: FakeTables = emptyTables();
   readonly options: FakeServerOptions;
@@ -195,6 +219,42 @@ export class FakeServer {
   private held: { run: () => void; reducer: string; did: string }[] | null = null;
   /** Reducer calls made, in order, with the caller's DID. */
   readonly calls: { did: string; reducer: ClientReducerName; args: unknown }[] = [];
+  /** Groups closed because their community is suspended (`openGroupSql` in the hub). */
+  readonly closedGroups = new Set<string>();
+
+  /** Closes a group (its community suspended) or opens it again; open subscriptions follow. */
+  setClosed(groupDid: string, closed: boolean): void {
+    if (closed) this.closedGroups.add(groupDid);
+    else this.closedGroups.delete(groupDid);
+    for (const c of this.clients) c.deliverAll(false);
+  }
+
+  /**
+   * The tables as a view of `view` reads them: a closed group, and everything in it, is not there,
+   * except for the views that list a person's own memberships, invites and requests (so they can leave).
+   * @internal
+   */
+  tablesFor(view: string): FakeTables {
+    const t = this.tables;
+    if (this.closedGroups.size === 0 || OWN_LISTS.has(view)) return t;
+    const open = (groupDid: string) => !this.closedGroups.has(groupDid);
+    const event = t.event.filter((e) => open(e.groupDid));
+    const events = new Set(event.map((e) => e.uri));
+    return {
+      ...t,
+      group: t.group.filter((g) => open(g.did)),
+      role: t.role.filter((r) => open(r.groupDid)),
+      membership: t.membership.filter((m) => open(m.groupDid)),
+      post: t.post.filter((p) => open(p.groupDid)),
+      comment: t.comment.filter((c) => open(c.groupDid)),
+      pollVote: t.pollVote.filter((v) => open(v.groupDid)),
+      channel: t.channel.filter((c) => open(c.groupDid)),
+      channelMessage: t.channelMessage.filter((m) => open(m.groupDid)),
+      event,
+      rsvp: t.rsvp.filter((r) => events.has(r.eventUri)),
+      ticket: t.ticket.filter((r) => events.has(r.eventUri)),
+    };
+  }
 
   readonly views: ViewImpl = {
     my_profile: (t, me) => t.userPrivate.filter((u) => u.did === me),
@@ -253,21 +313,29 @@ export class FakeServer {
     event_rsvps: (t, me, [uri]) => {
       const e = t.event.find((x) => x.uri === uri);
       if (!e) return [];
-      const admin = parseRoles(e.hosts).includes(me) || myPowers(t, e.groupDid, me).has('manageEvents');
-      const list = e.showAttendees && (isMember(t, e.groupDid, me) || t.rsvp.some((r) => r.eventUri === uri && r.attendeeDid === me));
-      return t.rsvp.filter((r) => r.eventUri === uri && (admin || r.attendeeDid === me || (list && (r.status === 'going' || r.status === 'interested'))));
+      // A host who is no longer a member is no admin; a guest sees the list only while coming.
+      const admin = (parseRoles(e.hosts).includes(me) && isMember(t, e.groupDid, me)) || myPowers(t, e.groupDid, me).has('manageEvents');
+      const coming = t.rsvp.some(
+        (r) => r.eventUri === uri && r.attendeeDid === me && (r.status === 'going' || (r.status === 'interested' && !e.requiresApproval)),
+      );
+      const list = e.showAttendees && (isMember(t, e.groupDid, me) || coming);
+      return t.rsvp
+        .filter((r) => r.eventUri === uri && (admin || r.attendeeDid === me || (list && (r.status === 'going' || r.status === 'interested'))))
+        .map((r) => (admin || r.attendeeDid === me ? r : { ...r, checkedInAt: 0, checkedInBy: '' }));
     },
     my_rsvps: (t, me) => t.rsvp.filter((r) => r.attendeeDid === me),
     my_tickets: (t, me) => t.ticket.filter((r) => r.attendeeDid === me),
     // One about a group shows where the group is listed; one about a chat, everywhere.
     my_notifications: (t, me, [limit], lens) =>
       t.notification
-        .filter((n) => n.recipientDid === me && (n.groupDid === '' || lens(n.groupDid)))
+        .filter((n) => n.recipientDid === me && (n.groupDid === '' || lens(n.groupDid)) && mayReceive(t, n, me))
         .sort((a, b) => (a.id < b.id ? 1 : -1))
         .slice(0, viewLimit(limit)),
     my_notify_settings: (t, me) => t.notifySetting.filter((r) => r.did === me),
     my_chats: (t, me) => t.chat.filter((c) => !!chatMember(t, c.id, me)),
-    my_chat_members: (t, me) => t.chatMember.filter((m) => !!chatMember(t, m.chatId, me)),
+    // How far someone else has read, and whether they muted the chat, are theirs alone.
+    my_chat_members: (t, me) =>
+      t.chatMember.filter((m) => !!chatMember(t, m.chatId, me)).map((m) => (m.memberDid === me ? m : { ...m, lastReadSeq: 0, muted: false })),
     my_chat_keys: (t, me) => t.chatKey.filter((k) => k.recipientDid === me),
     chat_messages: (t, me, [chatId, limit]) => {
       const chat = t.chat.find((c) => c.id === chatId);
@@ -410,23 +478,26 @@ export class FakeServer {
       case 'create_chat': {
         const a = rawArgs as ClientReducers['create_chat'];
         if (!CHAT_ID_RE.test(a.chatId)) throw new Error('Invalid chat ID.');
-        if (t.chat.some((c) => c.id === a.chatId)) throw new Error('A chat with that ID already exists.');
         if (a.kind !== 'dm' && a.kind !== 'group') throw new Error('A chat is a dm or a group.');
         if (a.chatId.startsWith('dm-') !== (a.kind === 'dm')) throw new Error('Invalid chat ID.');
         if (a.title.length > TITLE_MAX) throw new Error('The title is too long.');
         const dids = this.checkKeys(t, a.keys);
         if (!dids.includes(me)) throw new Error('Include yourself in the chat.');
-        this.spendQuota(me, now, 1, dids.length - 1);
         if (a.kind === 'dm') {
           if (dids.length !== 2) throw new Error('A direct message has exactly two people.');
           if (a.title) throw new Error('A direct message has no title.');
           // A direct message's ID is the one its two members give.
           if (a.chatId !== dmChatId(dids[0]!, dids[1]!)) throw new Error('Invalid chat ID.');
-          const pairKey = [...dids].sort().join('#');
-          if (t.dmIndex.some((d) => d.pairKey === pairKey)) throw new Error('A chat with that ID already exists.');
-          t.dmIndex.push({ pairKey, chatId: a.chatId });
         } else if (dids.length < 2) throw new Error('A group chat needs at least one other person.');
-        t.chat.push({ id: a.chatId, kind: a.kind, title: a.title, createdBy: me, createdAt: now, keyEpoch: 1, messageSeq: 0, lastMessageAt: now, keyedEpoch: 1 });
+        // Only once the caller is one of the chat's own people: "already exists" said to anyone else
+        // tells them whether two people have a direct message.
+        const pairKey = [...dids].sort().join('#');
+        if (t.chat.some((c) => c.id === a.chatId) || (a.kind === 'dm' && t.dmIndex.some((d) => d.pairKey === pairKey))) {
+          throw new Error('A chat with that ID already exists.');
+        }
+        this.spendQuota(me, now, 1, dids.length - 1);
+        if (a.kind === 'dm') t.dmIndex.push({ pairKey, chatId: a.chatId });
+        t.chat.push({ id: a.chatId, kind: a.kind, title: a.title, createdBy: me, createdAt: now, keyEpoch: 1, messageSeq: 0, lastMessageAt: now, keyedEpoch: 1, titleEpoch: 0 });
         for (const did of dids) this.addMember(t, a.chatId, did, did === me ? 'owner' : 'member', me, now, 0);
         this.addKeys(t, a.chatId, 1, a.keys, me);
         return;
@@ -454,9 +525,9 @@ export class FakeServer {
       }
       case 'delete_chat_message': {
         const a = rawArgs as ClientReducers['delete_chat_message'];
+        this.requireChat(t, a.chatId, me);
         const msg = t.chatMessage.find((m) => m.chatId === a.chatId && m.seq === a.seq);
         if (!msg || msg.senderDid !== me) throw new Error('You can delete only your own messages.');
-        if (!chatMember(t, a.chatId, me)) throw new Error(NOT_IN_CHAT);
         msg.ciphertext = '';
         msg.nonce = '';
         msg.deleted = true;
@@ -464,7 +535,7 @@ export class FakeServer {
       }
       case 'add_chat_members': {
         const a = rawArgs as ClientReducers['add_chat_members'];
-        const chat = this.requireGroupChat(t, a.chatId);
+        const chat = this.requireGroupChat(this.requireChat(t, a.chatId, me));
         this.requireManager(t, a.chatId, me);
         this.checkEpoch(chat, a.newEpoch);
         if (a.title.length > TITLE_MAX) throw new Error('The title is too long.');
@@ -482,7 +553,7 @@ export class FakeServer {
       }
       case 'remove_chat_member': {
         const a = rawArgs as ClientReducers['remove_chat_member'];
-        const chat = this.requireGroupChat(t, a.chatId);
+        const chat = this.requireGroupChat(this.requireChat(t, a.chatId, me));
         if (a.memberDid === me) throw new Error('To leave a chat, leave it; you cannot remove yourself.');
         this.requireManager(t, a.chatId, me);
         const target = chatMember(t, a.chatId, a.memberDid);
@@ -499,9 +570,8 @@ export class FakeServer {
       // The leaver supplies no key: the chat moves to an epoch with none, for someone who remains.
       case 'leave_chat': {
         const a = rawArgs as ClientReducers['leave_chat'];
-        const chat = this.requireGroupChat(t, a.chatId);
-        const mine = chatMember(t, a.chatId, me);
-        if (!mine) throw new Error(NOT_IN_CHAT);
+        const chat = this.requireGroupChat(this.requireChat(t, a.chatId, me));
+        const mine = chatMember(t, a.chatId, me)!;
         this.dropMember(t, a.chatId, me);
         const remaining = t.chatMember
           .filter((m) => m.chatId === a.chatId)
@@ -513,6 +583,7 @@ export class FakeServer {
           return;
         }
         if (mine.role === 'owner') (remaining.find((m) => m.role === 'admin') ?? remaining[0]!).role = 'owner';
+        chat.titleEpoch = chat.titleEpoch || chat.keyedEpoch || chat.keyEpoch;
         chat.keyedEpoch = chat.keyedEpoch || chat.keyEpoch;
         chat.keyEpoch += 1;
         return;
@@ -525,23 +596,27 @@ export class FakeServer {
         if (chat.kind !== 'group' && a.title) throw new Error('A direct message has no title.');
         const members = t.chatMember.filter((m) => m.chatId === a.chatId).map((m) => m.memberDid);
         this.checkExactly(this.checkKeys(t, a.keys), members, 'Seal the new key to exactly the people in the chat.');
-        this.rotateTo(t, chat, a.newEpoch, a.title, a.keys, me);
+        // Naming a chat is for its owner and admins: from anyone else the title stays as it was,
+        // under the key it was written with.
+        const role = chatMember(t, a.chatId, me)!.role;
+        this.rotateTo(t, chat, a.newEpoch, chat.kind === 'group' && (role === 'owner' || role === 'admin') ? a.title : undefined, a.keys, me);
         return;
       }
       case 'rename_chat': {
         const a = rawArgs as ClientReducers['rename_chat'];
-        const chat = this.requireGroupChat(t, a.chatId);
+        const chat = this.requireGroupChat(this.requireChat(t, a.chatId, me));
         this.requireManager(t, a.chatId, me);
         if (a.title.length > TITLE_MAX) throw new Error('The title is too long.');
         chat.title = a.title;
+        chat.titleEpoch = 0;
         return;
       }
       // The owner makes someone an admin or a member, or hands over ownership (becoming an admin).
       case 'set_chat_member_role': {
         const a = rawArgs as ClientReducers['set_chat_member_role'];
-        this.requireGroupChat(t, a.chatId);
-        const mine = chatMember(t, a.chatId, me);
-        if (!mine || mine.role !== 'owner') throw new Error('Only the owner can change roles.');
+        this.requireGroupChat(this.requireChat(t, a.chatId, me));
+        const mine = chatMember(t, a.chatId, me)!;
+        if (mine.role !== 'owner') throw new Error('Only the owner can change roles.');
         if (a.role !== 'owner' && a.role !== 'admin' && a.role !== 'member') throw new Error('Unknown chat role.');
         const target = chatMember(t, a.chatId, a.memberDid);
         if (!target) throw new Error('That person is not in this chat.');
@@ -576,9 +651,7 @@ export class FakeServer {
     return chat;
   }
 
-  private requireGroupChat(t: FakeTables, chatId: string): ChatRow {
-    const chat = t.chat.find((c) => c.id === chatId);
-    if (!chat) throw new Error('That chat does not exist.');
+  private requireGroupChat(chat: ChatRow): ChatRow {
     if (chat.kind !== 'group') throw new Error('Only group chats can do this.');
     return chat;
   }
@@ -631,10 +704,15 @@ export class FakeServer {
     t.chatKey = t.chatKey.filter((k) => !(k.chatId === chatId && k.recipientDid === did));
   }
 
-  private rotateTo(t: FakeTables, chat: ChatRow, epoch: number, title: string, keys: { did: string; wrappedKey: string }[], me: string): void {
+  /** With no `title`, the title stays as it is, under the key it was written with (`titleEpoch`). */
+  private rotateTo(t: FakeTables, chat: ChatRow, epoch: number, title: string | undefined, keys: { did: string; wrappedKey: string }[], me: string): void {
+    if (title === undefined) chat.titleEpoch = chat.titleEpoch || chat.keyedEpoch || chat.keyEpoch;
+    else {
+      chat.title = title;
+      chat.titleEpoch = 0;
+    }
     chat.keyEpoch = epoch;
     chat.keyedEpoch = epoch;
-    chat.title = title;
     this.addKeys(t, chat.id, epoch, keys, me);
   }
 }
@@ -753,7 +831,7 @@ export class FakeRealtimeClient implements RealtimeClient {
     else {
       const impl = this.server.views[sub.view as ViewName] as (t: FakeTables, me: string, args: unknown[], lens: Lens) => unknown[];
       const listed = this.lensOf?.();
-      rows = impl(t, this.did, sub.args, listed ? (g) => listed.has(g) : ALL);
+      rows = impl(this.server.tablesFor(sub.view), this.did, sub.args, listed ? (g) => listed.has(g) : ALL);
     }
     // Hand out copies, as a real client deserializes fresh objects.
     const copy = rows.map((r) => ({ ...(r as object) }));

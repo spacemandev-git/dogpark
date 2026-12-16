@@ -63,9 +63,12 @@ let xrpc: ReturnType<typeof createApp>['app'];
 let owner: TestUser;
 const documents = new Map<string, object>();
 
+let blocksChanged = 0;
+
 beforeEach(async () => {
   h = await createHarness();
   documents.clear();
+  blocksChanged = 0;
   home = createFederationHome(h.deps, {
     store: createMemoryHomeStore(),
     resolveDid: async (did) => documents.get(did) ?? null,
@@ -74,21 +77,22 @@ beforeEach(async () => {
     communities: { all: () => [], iconUrl: () => '' },
     buildApp: (gateway) => createApp({ ...h.deps, gateway }).app,
     closeStreams: () => undefined,
+    blocksChanged: () => void blocksChanged++,
   });
   xrpc = createApp(h.deps, { parts: [() => home.routes()] }).app;
   owner = await h.user('owner');
 });
 
-async function signIn(v: Visitor, token?: string, client = 'client-0123456789ab') {
+async function signIn(v: Visitor, token?: string, client = 'client-0123456789ab', options: { address?: string; avatarUrl?: string } = {}) {
   documents.set(v.did, v.document);
   const res = await xrpc.request(
     `/xrpc/${FEDERATION_NSID.createSession}`,
     {
       method: 'POST',
       headers: { authorization: `Bearer ${token ?? (await v.token())}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ version: 1, app: 'did:web:app.test', client, displayName: 'Ana\u0007 from afar', avatarUrl: 'https://cdn.example/a.png', terms: null }),
+      body: JSON.stringify({ version: 1, app: 'did:web:app.test', client, displayName: 'Ana\u0007 from afar', avatarUrl: options.avatarUrl ?? 'https://cdn.example/a.png', terms: null }),
     },
-    { identity: null, community: null, address: '203.0.113.9' },
+    { identity: null, community: null, address: options.address ?? '203.0.113.9' },
   );
   return { status: res.status, body: (await res.json()) as Record<string, string> };
 }
@@ -114,12 +118,21 @@ async function complete(session: string, answer: Record<string, unknown>) {
 }
 
 describe('a session', () => {
-  test('is made for the member who signed, with plain rows of their own', async () => {
+  test('is made for the member who signed, with plain rows of their own once they join or write', async () => {
     const ana = await visitor(h, 'ana.elsewhere.test');
     const { status, body } = await signIn(ana);
     expect(status).toBe(200);
     expect(body).toMatchObject({ did: ana.did, handle: 'ana.elsewhere.test' });
-    expect(h.index.getUser(ana.did)).toMatchObject({ displayName: 'Ana from afar', avatarUrl: `/api/embed/image?url=${encodeURIComponent('https://cdn.example/a.png')}` });
+    const picture = `/api/embed/image?url=${encodeURIComponent('https://cdn.example/a.png')}`;
+    // Looking makes no rows: the index holds every one in memory.
+    const group = await h.group(owner, { joinPolicy: 'open' });
+    expect((await ask(body.token!, 'GET', `/api/groups/${group}`)).status).toBe(200);
+    expect(await ask(body.token!, 'GET', '/api/me')).toMatchObject({ status: 200, body: { did: ana.did, displayName: 'Ana from afar', avatarUrl: picture, onboarded: true } });
+    expect(h.index.getUser(ana.did)).toBeUndefined();
+    expect(h.index.getUserPrivate(ana.did)).toBeUndefined();
+    // Asking to join does.
+    expect((await ask(body.token!, 'POST', `/api/groups/${group}/join`, {})).status).toBe(202);
+    expect(h.index.getUser(ana.did)).toMatchObject({ displayName: 'Ana from afar', avatarUrl: picture });
     expect(h.index.getUserPrivate(ana.did)?.onboarded).toBe(true);
   });
 
@@ -135,6 +148,70 @@ describe('a session', () => {
     const once = await ana.token();
     expect((await signIn(ana, once)).status).toBe(200);
     expect((await signIn(ana, once)).status).toBe(401);
+  });
+
+  test('without a jti is good once, however its signature is spelled', async () => {
+    const ana = await visitor(h, 'ana.elsewhere.test');
+    const token = await ana.token({ jti: undefined });
+    // The same 64 bytes of signature: the last character's two spare bits changed.
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = B64.indexOf(token.at(-1)!);
+    const respelled = token.slice(0, -1) + B64[(last & ~3) | ((last + 1) & 3)];
+    expect(respelled).not.toBe(token);
+    expect((await signIn(ana, token)).status).toBe(200);
+    expect((await signIn(ana, respelled)).status).toBe(401);
+  });
+});
+
+describe('strangers', () => {
+  const describeFrom = async (address: string) => (await xrpc.request(`/xrpc/${FEDERATION_NSID.describe}`, {}, { identity: null, community: null, address })).status;
+
+  test('are limited per IPv6 /64, not per address in it', async () => {
+    for (let i = 1; i <= 120; i++) expect(await describeFrom(`2001:db8:1:2::${i.toString(16)}`)).toBe(200);
+    expect(await describeFrom('2001:db8:1:2::ffff')).toBe(429);
+    expect(await describeFrom('2001:db8:1:3::1')).toBe(200);
+  });
+
+  test('arriving for the first time are limited in all, and people seen before are not', async () => {
+    const known = await visitor(h, 'known.elsewhere.test');
+    expect((await signIn(known)).status).toBe(200);
+    // Thirty in a minute, `known` among them.
+    for (let i = 0; i < 29; i++) {
+      const v = await visitor(h, `new${i}.elsewhere.test`);
+      expect((await signIn(v, undefined, undefined, { address: `198.51.100.${i}` })).status).toBe(200);
+    }
+    const late = await visitor(h, 'late.elsewhere.test');
+    expect((await signIn(late, undefined, undefined, { address: '192.0.2.200' })).status).toBe(429);
+    expect((await signIn(known)).status).toBe(200);
+    h.clock.now += 61_000;
+    expect((await signIn(late, undefined, undefined, { address: '192.0.2.200' })).status).toBe(200);
+  });
+
+  test('keep a picture only if its path here is at most 1 KB', async () => {
+    const ana = await visitor(h, 'ana.elsewhere.test');
+    const huge = (await signIn(ana, undefined, undefined, { avatarUrl: `https://cdn.example/${'中'.repeat(2000)}` })).body.token!;
+    expect((await ask(huge, 'GET', '/api/me')).body.avatarUrl).toBe('');
+    const fine = (await signIn(ana)).body.token!;
+    expect((await ask(fine, 'GET', '/api/me')).body.avatarUrl).toBe(`/api/embed/image?url=${encodeURIComponent('https://cdn.example/a.png')}`);
+  });
+
+  test('who have nothing here lose their user rows after a week; members keep theirs', async () => {
+    const asked = await visitor(h, 'asked.elsewhere.test');
+    const joined = await visitor(h, 'joined.elsewhere.test');
+    const closed = await h.group(owner, { joinPolicy: 'approval' });
+    const open = await h.group(owner, { joinPolicy: 'open' });
+    const a = (await signIn(asked)).body.token!;
+    await ask(a, 'POST', `/api/groups/${closed}/join`, {});
+    const j = (await signIn(joined)).body.token!;
+    const join = await ask(j, 'POST', `/api/groups/${open}/join`, {});
+    await h.gateway.requestJoin({ actor: joined.did, groupDid: open });
+    await complete(j, { id: join.body.write.id, ok: true, result: 'admitted' });
+    expect(h.index.getUser(asked.did)).toBeDefined();
+    expect(await home.pruneVisitors()).toBe(0);
+    h.clock.now += 8 * 86_400_000;
+    expect(await home.pruneVisitors()).toBe(1);
+    expect(h.index.getUser(asked.did)).toBeUndefined();
+    expect(h.index.getUser(joined.did)).toBeDefined();
   });
 });
 
@@ -215,39 +292,76 @@ test('a block ends the session and the write it waits on, and refuses the next',
 
   await home.blockHost('elsewhere.example', null);
   expect(await signIn(ana)).toMatchObject({ status: 403, body: { error: 'Blocked' } });
+  // Each block and unblock has what they wrote here read again at once.
+  await home.unblockHost('elsewhere.example');
+  expect(blocksChanged).toBe(4);
 });
 
-test('a live stream lasts while its sign-in is renewed, and ends with its last token', async () => {
-  let dropped = false;
-  const open = () => new Response(new ReadableStream({ cancel: () => void (dropped = true) }), { headers: { 'content-type': 'text/event-stream' } });
-  home = createFederationHome(h.deps, {
-    store: createMemoryHomeStore(),
-    resolveDid: async (did) => documents.get(did) ?? null,
-    name: 'Test Park',
-    terms: null,
-    communities: { all: () => [], iconUrl: () => '' },
-    buildApp: () => new Hono<AppEnv>().get('/api/realtime/stream', open),
-    closeStreams: () => undefined,
-  });
-  xrpc = createApp(h.deps, { parts: [() => home.routes()] }).app;
-  const ana = await visitor(h, 'ana.elsewhere.test');
-  const first = (await signIn(ana)).body.token!;
-  jest.useFakeTimers();
-  try {
-    const pass = (ms: number) => {
-      h.clock.now += ms;
-      jest.advanceTimersByTime(ms);
-    };
-    const stream = await home.serve(new Request(`${TEST_ORIGIN}/federation/api/realtime/stream`, { headers: { authorization: `Bearer ${first}` } }));
-    const ended = stream.body!.getReader().read();
-    pass(SESSION_TTL_MS - 1000);
-    expect((await signIn(ana)).status).toBe(200);
-    pass(2000);
-    expect(dropped).toBe(false);
-    pass(SESSION_TTL_MS);
-    expect((await ended).done).toBe(true);
-    expect(dropped).toBe(true);
-  } finally {
-    jest.useRealTimers();
+describe('a live stream', () => {
+  /** A home whose stream route answers `open`, and that notes which sign-ins' streams it was told to close. */
+  function streaming(open: () => Response) {
+    const closed: { sessionId: string; lapsed: boolean }[] = [];
+    const seen: (string | null | undefined)[] = [];
+    home = createFederationHome(h.deps, {
+      store: createMemoryHomeStore(),
+      resolveDid: async (did) => documents.get(did) ?? null,
+      name: 'Test Park',
+      terms: null,
+      communities: { all: () => [], iconUrl: () => '' },
+      buildApp: () =>
+        new Hono<AppEnv>().get('/api/realtime/stream', (c) => {
+          seen.push(c.env.address, c.env.app);
+          return open();
+        }),
+      closeStreams: (_did, sessionId, lapsed) => void closed.push({ sessionId, lapsed: !!lapsed }),
+    });
+    xrpc = createApp(h.deps, { parts: [() => home.routes()] }).app;
+    const stream = (token: string, method = 'GET') =>
+      home.serve(new Request(`${TEST_ORIGIN}/federation/api/realtime/stream`, { method, headers: { authorization: `Bearer ${token}` } }), '198.51.100.4');
+    return { closed, seen, stream };
   }
+
+  test('lasts while its sign-in is renewed, and is closed with its last token, body or not', async () => {
+    const { closed, seen, stream } = streaming(() => new Response(null, { status: 204 }));
+    const ana = await visitor(h, 'ana.elsewhere.test');
+    const first = (await signIn(ana)).body.token!;
+    jest.useFakeTimers();
+    try {
+      const pass = (ms: number) => {
+        h.clock.now += ms;
+        jest.advanceTimersByTime(ms);
+      };
+      expect((await stream(first)).status).toBe(204);
+      // The hub counts it by the app and the app server's address.
+      expect(seen).toEqual(['198.51.100.4', 'did:web:app.test']);
+      pass(SESSION_TTL_MS - 1000);
+      expect((await signIn(ana)).status).toBe(200);
+      pass(2000);
+      expect(closed).toEqual([]);
+      pass(SESSION_TTL_MS);
+      // Ran out rather than ended: the app may come back with a new token.
+      expect(closed).toEqual([{ sessionId: expect.stringMatching(/^fed:/), lapsed: true }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('is closed at the next request here once the clock has passed its last token', async () => {
+    const { closed, stream } = streaming(() => new Response(null, { status: 204 }));
+    const ana = await visitor(h, 'ana.elsewhere.test');
+    const token = (await signIn(ana)).body.token!;
+    await stream(token);
+    h.clock.now += SESSION_TTL_MS + 1;
+    await home.serve(new Request(`${TEST_ORIGIN}/federation/api/groups/x`));
+    expect(closed).toHaveLength(1);
+  });
+
+  test('is never opened by HEAD', async () => {
+    let opened = 0;
+    const { stream } = streaming(() => (opened++, new Response(null, { status: 204 })));
+    const ana = await visitor(h, 'ana.elsewhere.test');
+    const token = (await signIn(ana)).body.token!;
+    expect((await stream(token, 'HEAD')).status).toBe(405);
+    expect(opened).toBe(0);
+  });
 });

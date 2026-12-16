@@ -155,6 +155,9 @@ export function eventAdminData(did: string, getView: () => GroupView, rkey: stri
     onundocheckin(attendeeDid: string) {
       void act(() => social.events.undoCheckIn(uri, attendeeDid), 'Check-in undone.');
     },
+    onremoveguest(attendeeDid: string) {
+      void act(() => social.events.removeGuest(uri, attendeeDid), 'Guest removed. The share link has changed.');
+    },
   };
 }
 

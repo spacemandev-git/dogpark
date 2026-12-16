@@ -14,6 +14,16 @@ export function describeAudit(action: string, detail: Record<string, unknown>): 
 	switch (action) {
 		case 'admin.bootstrap':
 			return detail.via === 'did' ? 'Made a site admin at sign-in: their DID is in SITE_ADMIN_DIDS' : 'Made a site admin at sign-in: their confirmed email is in ADMIN_EMAILS';
+		case 'admin.remove':
+			return 'No longer a site admin, from this sign-in: neither SITE_ADMIN_DIDS nor a trusted email in ADMIN_EMAILS names them';
+		case 'federation.block':
+			return `Blocked ${s(detail.did) ?? '?'} from groups here and from signing in`;
+		case 'federation.unblock':
+			return `Unblocked ${s(detail.did) ?? '?'}`;
+		case 'federation.block-host':
+			return `Blocked everyone whose account is on ${s(detail.host) ?? '?'}`;
+		case 'federation.unblock-host':
+			return `Unblocked account server ${s(detail.host) ?? '?'}`;
 		case 'account.suspend':
 			return withReason(`Suspended, ending ${n(detail.sessionsEnded)} session(s)`);
 		case 'account.restore':

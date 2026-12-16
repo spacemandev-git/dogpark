@@ -237,6 +237,11 @@ export class Events {
     await this.session.api.call('POST /api/events/rsvp/decide', { body: { eventUri, attendeeDid, accept } });
   }
 
+  /** Takes a guest off the list; the share link changes, so they cannot come back by it. */
+  async removeGuest(eventUri: string, attendeeDid: string): Promise<void> {
+    await this.session.api.call('POST /api/events/rsvp/remove', { body: { eventUri, attendeeDid } });
+  }
+
   async shareLink(uri: string): Promise<string> {
     return (await this.session.api.call('GET /api/events/share-link', { query: { uri } })).url;
   }

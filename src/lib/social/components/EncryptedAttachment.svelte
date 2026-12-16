@@ -4,6 +4,7 @@
   full file when the person opens it, into a blob URL that lives only in this tab.
 -->
 <script lang="ts">
+  import { chatFileOpening } from '@dogpark/crypto';
   import { formatBytes, type EncryptedMediaRef } from '@dogpark/shared';
   import { onDestroy } from 'svelte';
   import { messageOf } from '../errors.ts';
@@ -49,10 +50,15 @@
     if (opening) return;
     opening = true;
     error = null;
+    // The type is the sender's word: only pictures and video open in a tab (on this app's origin),
+    // and anything else is saved as bytes, never shown as a page.
+    const how = chatFileOpening(file);
     // Opened now, before the download, so the browser treats it as a response to the click.
-    const tab = file.kind === 'image' || file.kind === 'video' ? window.open('', '_blank') : null;
+    const tab = how.tab ? window.open('', '_blank') : null;
+    // Nothing in that tab can reach back to this one.
+    if (tab) tab.opener = null;
     try {
-      const url = blobUrl(await open(file, false), file.mime);
+      const url = blobUrl(await open(file, false), how.type);
       if (tab) tab.location.href = url;
       else {
         const a = document.createElement('a');

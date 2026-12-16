@@ -48,7 +48,8 @@ interface: in development `bonfire` and `meadow`, answering at `<slug>.<platform
 5. `com.atproto.server.getSession` gives `email` and `emailConfirmed`. `completeSignIn` makes or
    updates the `accounts` row (under an advisory lock on the DID) and makes it a site admin when
    the DID is in `SITE_ADMIN_DIDS`, or the email is in `ADMIN_EMAILS` and confirmed by a trusted
-   issuer; either is audited. Then the platform session is made.
+   issuer about an account on that issuer's own PDS; either is audited. Someone who is a site admin
+   and is named by neither loses it at that sign-in (`admin.remove` in the audit log). Then the platform session is made.
 6. **The hand-off.** If a community sent the person, the callback checks the target again (it may
    have changed while they signed in) and stores a code: single use, good for 60 seconds, bound to
    that host and to the community's browser token (`core/handoff.ts`, only hashes are stored). The
@@ -60,7 +61,8 @@ interface: in development `bonfire` and `meadow`, answering at `<slug>.<platform
 7. Otherwise the browser goes to `/auth/verify-email` for a new account whose email is not
    confirmed yet, or to `returnTo`.
 
-A suspended account gets a plain "Account suspended" page and its OAuth session is revoked. A
+A suspended account gets a plain "Account suspended" page and its OAuth session is revoked, and so
+does someone on the `/admin/federation` block lists ("Account blocked"), by DID or by their PDS's host. A
 suspension takes effect at once: every session and hand-off code is deleted, and a session read
 for a suspended account deletes the rest.
 
@@ -114,14 +116,19 @@ country, or when the list does not know, `/signup` shows a form to ask with inst
 
 1. The person gives a name, an email and a note on who they are, past Turnstile. At most 10 requests
    a day from one address and 50 for one community. They get a link of their own,
-   `<their community>/signup?request=<token>`, which shows the answer.
-2. **The admins of the community they came from** get a notification in its app and answer at
-   `/manage/<slug>`. They see the name, the country and the note, and never the email. Someone who came
-   to the platform itself is for the site admins, at `/admin/requests`, which also has every
-   community's; support@oniondao.dev is told at most once an hour. A suspended community's admins
-   cannot answer.
-3. A yes mints the single-use code there and then, takes one of the day's `SIGNUPS_PER_DAY`, and mails
-   the person their link (`RESEND_API_KEY`). The link then shows the ordinary form with the code in
+   `<platform>/signup?request=<token>`, which shows the answer. It is always on the platform's host,
+   never a community's own domain.
+2. **The site admins** answer at `/admin/requests`, which shows which community each came from;
+   support@oniondao.dev is told at most once an hour. **The admins of the community they came from**
+   answer too, at `/manage/<slug>` after a notification in its app, but only once a site admin has
+   allowed that community to (`/admin/communities/<id>`, "Requests for an account", audited as
+   `community.approvals`). It is off for every community until then, and its requests follow the
+   switch. They see the name, the country and the note, and never the email. A suspended
+   community's admins cannot answer.
+3. A yes mints the single-use code there and then and mails the person their link (`RESEND_API_KEY`).
+   Approvals have their own budget, apart from `SIGNUPS_PER_DAY`: 5 a day by one community's admins
+   and 50 a day in all (`APPROVALS_PER_COMMUNITY_PER_DAY`, `APPROVALS_PER_DAY` in
+   `packages/communities/src/limits.ts`), counted from the answered requests. The link then shows the ordinary form with the code in
    place of Turnstile. The code is listed at `/admin/invites`, with who said yes and the account it
    became, and the answer is in the audit log.
 4. The email is deleted with the answer, the rest 30 days later (`signup_requests`).
@@ -315,7 +322,8 @@ The two differ only in their fetch budget:
 | `getSocialOAuth()` (the social space acting as a member) | 30 s, 8 MB (`SOCIAL_FETCH_BUDGET`) |
 
 Both go through `safe-fetch`'s SSRF guard. Space reads do not use member sessions at all: they use
-the service account and the API's own guarded fetch (30 s, 8 MB), as before. The service account
+the service account and the API's own guarded fetch: 10 s and 256 KB for a DID document or handle,
+30 s and 8 MB for another group host, 30 s and 16 MB for one member's repo in a space. The service account
 is unchanged.
 
 ### The account is the profile
@@ -335,7 +343,9 @@ Avatars (`/avatars/<id>`) are public, except a suspended account's, which is a 4
 
 People search finds every account but a suspended one (`PeopleDirectory.findable`,
 `identity/directory.ts`): the suspended DIDs, read again every minute and at once after a
-suspension; until the first read nobody is findable.
+suspension; until the first read nobody is findable. In a community's app it looks among the
+community's members, and only for someone who may read its home group: a private community's
+members are found by its members alone (`routes/me.ts`).
 
 ### Signing out reaches the social space
 
@@ -423,7 +433,7 @@ scope.
 | `SIGNUP_COUNTRIES` | `US,PR,GU,VI,AS,MP` | Open sign-up is for these. Elsewhere a person asks and admins decide. Empty: every country. |
 | `RESEND_API_KEY`, `MAIL_FROM` | Resend's, `Dog Park <noreply@dogpark.space>` | Mail about approved requests. No key: none is sent. |
 | `ADMIN_EMAILS`, `SITE_ADMIN_DIDS` | | Who becomes a site admin on sign-in (email only if a trusted issuer confirmed it). |
-| `TRUSTED_EMAIL_ISSUERS` | empty | Empty means `PDS_URL` + `https://bsky.social`. Compared with the token's `iss`, as origins. |
+| `TRUSTED_EMAIL_ISSUERS` | empty | Empty means `PDS_URL` + `https://bsky.social`. Compared with the token's `iss`, as origins. An issuer is believed only about accounts on its own origin, or for `https://bsky.social` on `https://*.host.bsky.network`: any PDS can name any issuer. |
 | `PLC_URL` | `https://plc.directory` | Resolves `did:plc`. |
 | `SITE_DID_PRIVATE_JWK` | from infra/groups/README.md | The site's DID key, read only with the social space on. Never logged. |
 

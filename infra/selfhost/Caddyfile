@@ -15,9 +15,10 @@
 	on_demand_tls {
 		ask http://127.0.0.1:9000/ask
 	}
-	servers {
-		trusted_proxies static private_ranges
-	}
+	# No `trusted_proxies`: nothing stands in front of Caddy, so a visitor's own X-Forwarded-For is
+	# never believed, and the address the services count (sign-in tries, sign-ups) is the real one.
+	# IPv6 visitors arrive with their own address because the compose network has IPv6
+	# (compose.yaml); without it Docker would hand them over from a private gateway address.
 }
 
 (proxy_common) {

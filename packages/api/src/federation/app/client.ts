@@ -87,7 +87,8 @@ function parseService(v: unknown): FederationService | null {
 export function createHomeClient(options: HomeClientOptions): HomeClient {
   const { local, now } = options;
   // Nothing of ours is trusted here: a home is always somebody else's server.
-  const outward = options.fetch ?? guardedFetch(new Set(), options.guard ?? localNetworkGuard(local), { streamBody: true });
+  // No overall limit: answers (files, live streams) are passed on to the browser as they come; `json` bounds its own.
+  const outward = options.fetch ?? guardedFetch(new Set(), options.guard ?? localNetworkGuard(local), { streamBody: true, timeoutMs: null, maxBytes: null });
   const described = new Map<string, { value: Promise<Described>; until: number; settled?: Described }>();
 
   const hostOf = (value: string) => deploymentHost(value, local);

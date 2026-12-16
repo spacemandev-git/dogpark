@@ -1,6 +1,6 @@
 // Data for settings: location, installing the app, push on this device, chat passphrase, theme,
 // sign out, and sign out of every device. The profile itself is edited at the site's /profile.
-import { communityName } from '#lib/social/community.svelte.ts';
+import { communityName, currentCommunity } from '#lib/social/community.svelte.ts';
 import { act } from '#lib/social/data/act.ts';
 import { social } from '#lib/social/data/client.ts';
 import { holdGate, leaveFor, session, stayAfterAll } from '#lib/social/data/session.svelte.ts';
@@ -30,8 +30,8 @@ export function settingsData() {
   });
 
   // What push can do here: the server may have no key, the person may have blocked it, or this
-  // device may already be registered.
-  if (supported()) {
+  // device may already be registered. Not asked on a community's own domain, where push is not set.
+  if (supported() && !currentCommunity()?.elsewhere) {
     void (async () => {
       try {
         const { vapidPublicKey } = await social.session.api.call('GET /api/push/config');

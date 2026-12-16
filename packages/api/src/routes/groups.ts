@@ -12,6 +12,7 @@ import {
   JOIN_POLICIES,
   LIMITS,
   mergePowerPermissions,
+  permissionsToPowers,
   normalizeArea,
   NSID,
   POWERS,
@@ -154,9 +155,18 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     return powersOf(index, owner.homeGroupDid, did).includes('manageGroup') ? 'communityAdmin' : null;
   };
 
+  /**
+   * An invite `did` can still accept. The group host may keep an invite past its time; the app
+   * refuses it either way.
+   */
+  const liveInvite = (groupDid: string, did: string) => {
+    const invite = index.getInvite(groupDid, did);
+    return invite && !(invite.expiresAt > 0 && invite.expiresAt <= now()) ? invite : undefined;
+  };
+
   /** Whether the group is any business of `did`: a member, invited, or asked to join. */
   const canSee = (group: GroupRow, did: string) =>
-    isMember(index, group.did, did) || !!index.getInvite(group.did, did) || !!index.getJoinRequest(group.did, did);
+    isMember(index, group.did, did) || !!liveInvite(group.did, did) || !!index.getJoinRequest(group.did, did);
 
   const groupByHandle = (handle: string): GroupRow => {
     const wanted = handle.toLowerCase();
@@ -336,7 +346,7 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const member = isMember(index, group.did, did);
     const status: ViewerGroupStatus = member
       ? 'member'
-      : index.getInvite(group.did, did)
+      : liveInvite(group.did, did)
         ? 'invited'
         : index.getJoinRequest(group.did, did)
           ? 'pending'
@@ -379,27 +389,29 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     // Undefined leaves the area as it is; null removes it.
     const area = body.isNull('area') ? null : body.has('area') ? readArea(body.raw('area')) : undefined;
 
-    const next: GroupRow = { ...group, updatedAt: now() };
-    if (name !== undefined) next.name = name;
-    if (description !== undefined) next.description = description;
-    if (visibility !== undefined) next.visibility = visibility;
-    if (joinPolicy !== undefined) next.joinPolicy = joinPolicy;
-    if (listed !== undefined) next.listed = listed;
-    if (area !== undefined) next.area = area ? JSON.stringify(area) : '';
+    // Only what this request changes: the row read above is never written back whole, so another
+    // admin's change made while the host answers (making the group private, say) is not undone.
+    const changes: Partial<GroupRow> = {};
+    if (name !== undefined) changes.name = name;
+    if (description !== undefined) changes.description = description;
+    if (visibility !== undefined) changes.visibility = visibility;
+    if (joinPolicy !== undefined) changes.joinPolicy = joinPolicy;
+    if (listed !== undefined) changes.listed = listed;
+    if (area !== undefined) changes.area = area ? JSON.stringify(area) : '';
     let avatarChanged = false;
     if (body.isNull('avatarMediaId')) {
-      next.avatarUrl = '';
+      changes.avatarUrl = '';
       avatarChanged = true;
     } else if (body.has('avatarMediaId')) {
-      next.avatarUrl = readImage(body.string('avatarMediaId', { max: 128 }), actor, group.did).url;
+      changes.avatarUrl = readImage(body.string('avatarMediaId', { max: 128 }), actor, group.did).url;
       avatarChanged = true;
     }
     let bannerChanged = false;
     if (body.isNull('bannerMediaId')) {
-      next.bannerUrl = '';
+      changes.bannerUrl = '';
       bannerChanged = true;
     } else if (body.has('bannerMediaId')) {
-      next.bannerUrl = readImage(body.string('bannerMediaId', { max: 128 }), actor, group.did).url;
+      changes.bannerUrl = readImage(body.string('bannerMediaId', { max: 128 }), actor, group.did).url;
       bannerChanged = true;
     }
 
@@ -414,10 +426,11 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       });
     }
     if (visibility !== undefined || listed !== undefined || area !== undefined || avatarChanged || bannerChanged) {
-      await gateway.putSettings({ actor, groupDid: group.did, record: settingsRecordOf(deps, next, now()) });
+      // The settings record is one record, so it is built from the group as it stands now.
+      const current = index.getGroup(group.did) ?? group;
+      await gateway.putSettings({ actor, groupDid: group.did, record: settingsRecordOf(deps, { ...current, ...changes }, now()) });
     }
-    const { memberCount: _m, postSeq: _p, ...input } = next;
-    await index.putGroup(input);
+    await index.updateGroup(group.did, { ...changes, updatedAt: now() });
     await publishHome(actor, group.did);
     return c.json({ ok: true as const });
   });
@@ -484,6 +497,9 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const group = groupParam(c.req.param('did'));
     const actor = c.var.viewer.did;
     if (isMember(index, group.did, actor)) throw conflict('You are already a member of this group.');
+    // An unlisted private group is invisible to people it has no business with: asking to join it
+    // must not tell them it exists, or what it is called.
+    if (!group.listed && group.visibility !== 'public' && !canSee(group, actor)) throw notFound('That group');
     const message = (await readJson(c)).optString('message', { max: LIMITS.joinMessageMax }) ?? '';
     // An open home group admits at once, so that is a new member; a request waits for approval, which checks then.
     if (group.joinPolicy === 'open') await requireMemberRoom(group.did);
@@ -508,9 +524,13 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
   });
 
   app.post('/api/groups/:did/leave', auth.requireOnboarded, async (c) => {
-    const group = groupParam(c.req.param('did'));
+    // Leaving is never refused, not even from a group closed with its community, so neither
+    // `groupParam` nor `isMember` (both of which a closed group fails) decides here.
+    const did = c.req.param('did');
+    const group = isDid(did) ? index.getGroup(did) : undefined;
+    if (!group) throw notFound('That group');
     const actor = c.var.viewer.did;
-    if (!isMember(index, group.did, actor)) {
+    if (!index.getMembership(group.did, actor)) {
       // Leaving a group you only asked to join withdraws the request.
       if (index.getJoinRequest(group.did, actor)) {
         await gateway.cancelJoinRequest({ actor, groupDid: group.did });
@@ -588,7 +608,8 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const accept = body.bool('accept');
     const actor = c.var.viewer.did;
     requireGroup(index, groupDid);
-    if (!index.getInvite(groupDid, actor)) throw notFound('That invite');
+    // An invite past its time can still be declined, never accepted.
+    if (!(accept ? liveInvite(groupDid, actor) : index.getInvite(groupDid, actor))) throw notFound('That invite');
     if (accept) await requireMemberRoom(groupDid);
     const status = await gateway.respondToInvite({ actor, groupDid, accept });
     if (status === 'admitted') await admitIntoIndex(groupDid, actor);
@@ -618,9 +639,18 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       if (assignable !== '*' && !assignable.has(roleId)) throw forbidden('Your roles do not let you assign or remove that role.');
     }
     if (changed.length === 0) return c.json({ ok: true as const });
+    // A group always keeps an admin: leaving is refused in the same position.
+    if (current.includes(BUILTIN_ROLES.admin) && !next.has(BUILTIN_ROLES.admin)) {
+      const admins = await index.listRoleHolders(group.did, [BUILTIN_ROLES.admin], 2);
+      if (admins.every((m) => m.memberDid === memberDid)) {
+        throw conflict(`${memberDid === actor ? 'You are' : 'They are'} the only admin. Make someone else an admin first.`);
+      }
+    }
     const roles = [...next];
     await gateway.setMemberRoles({ actor, groupDid: group.did, memberDid, roles });
-    await index.putMembership({ ...membership, roles: JSON.stringify(roles) });
+    // Only the roles, and only while they are still a member: a removal meanwhile stays.
+    await index.updateMembership(group.did, memberDid, { roles: JSON.stringify(roles) });
+    if (!isMember(index, group.did, memberDid)) return c.json({ ok: true as const });
     const names = roles.map((r) => index.getRole(group.did, r)?.name ?? r).join(', ');
     await notify([{ recipientDid: memberDid, kind: 'roleChanged', actorDid: actor, groupDid: group.did, subjectUri: group.did, preview: excerpt(names), createdAt: now() }]);
     return c.json({ ok: true as const });
@@ -638,6 +668,11 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     if (target.includes(BUILTIN_ROLES.admin) && !isAdmin(index, group.did, actor)) throw forbidden('Only an admin can remove an admin.');
     await gateway.removeMember({ actor, groupDid: group.did, memberDid });
     await index.deleteMembership(group.did, memberDid);
+    // As a member they could read every shared event's link, and a link lets its holder in as a
+    // guest: the group's shared events get new ones. Guests who already answered keep their place.
+    for (const event of index.listEvents(group.did)) {
+      if (event.shareable && event.shareToken) await index.updateEvent(event.uri, { shareToken: deps.secrets.randomToken(18) });
+    }
     return c.json({ ok: true as const });
   });
 
@@ -717,23 +752,29 @@ export function groupRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const role = index.getRole(group.did, roleId);
     if (!role) throw notFound('That role');
     if (role.isDefault || role.isBot || roleId === BUILTIN_ROLES.admin) throw forbidden('That role is built in and cannot be deleted.');
+    // Deleting a role takes its powers from its holders, so it needs what editing them away needs.
+    const held = powersOf(index, group.did, actor);
+    const carried = new Set([...jsonStrings(role.powers), ...permissionsToPowers(jsonStrings(role.permissions))]);
+    if ([...carried].some((power) => (POWERS as readonly string[]).includes(power) && !held.includes(power as Power))) {
+      throw forbidden('You cannot delete a role with powers you do not have.');
+    }
     await gateway.deleteRole({ actor, groupDid: group.did, roleId });
     await gateway.deleteFlair({ actor, groupDid: group.did, roleId }).catch((error: unknown) => {
       if (!(error instanceof ApiError && error.code === 'NotFound')) throw error;
     });
     await index.deleteRole(group.did, roleId);
     // The group host drops the role from its holders; mirror that so powers stop at once.
-    for (const membership of await index.listRoleHolders(group.did, [roleId], Number.MAX_SAFE_INTEGER)) {
-      const roles = jsonStrings(membership.roles);
-      await index.putMembership({ ...membership, roles: JSON.stringify(roles.filter((r) => r !== roleId)) });
+    for (const { memberDid } of await index.listRoleHolders(group.did, [roleId], Number.MAX_SAFE_INTEGER)) {
+      // Read again now, and only the roles written: a member removed or changed meanwhile stays so.
+      const roles = rolesOf(index, group.did, memberDid);
+      if (roles?.includes(roleId)) await index.updateMembership(group.did, memberDid, { roles: JSON.stringify(roles.filter((r) => r !== roleId)) });
     }
     for (const channel of index.listChannels(group.did)) {
       const readRoles = jsonStrings(channel.readRoles);
       if (readRoles.includes(roleId)) {
-        const { messageSeq: _s, lastMessageAt: _l, ...input } = channel;
         // A channel only that role could read must not open up to everyone: it falls back to admins.
         const remaining = readRoles.filter((r) => r !== roleId);
-        await index.putChannel({ ...input, readRoles: JSON.stringify(remaining.length > 0 ? remaining : [BUILTIN_ROLES.admin]) });
+        await index.updateChannel(channel.id, { readRoles: JSON.stringify(remaining.length > 0 ? remaining : [BUILTIN_ROLES.admin]) });
       }
     }
     return c.json({ ok: true as const });

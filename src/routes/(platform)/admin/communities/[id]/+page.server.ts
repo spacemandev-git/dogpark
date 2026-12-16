@@ -15,12 +15,14 @@ import { requireSiteAdmin } from '#lib/server/guards.ts';
 import {
 	restoreCommunity,
 	retryProvisioning,
+	setCommunityApprovals,
 	setCommunityLimits,
 	suspendCommunity,
 	type CommunityAdminDeps
 } from '#lib/server/platform/admin.ts';
 import { loadCommunityReport } from '#lib/server/platform/dashboard.ts';
 import { domainsEnabled, provisioner } from '#lib/server/platform/index.ts';
+import { approvalsOn } from '#lib/server/signup/index.ts';
 import { communities } from '#lib/server/site.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -75,6 +77,8 @@ export const load: PageServerLoad = async (event) => {
 			lastCheckedAt: d.lastCheckedAt
 		})),
 		domainsEnabled: domainsEnabled(),
+		approvalsOn,
+		approvesSignups: row.approvesSignups,
 		maker,
 		allowance,
 		history,
@@ -113,6 +117,16 @@ export const actions: Actions = {
 			},
 			{ ...values, reason: field(form, 'reason') } as Record<string, string>
 		);
+	},
+
+	approvals: async (event) => {
+		const admin = requireSiteAdmin(event);
+		const form = await event.request.formData();
+		const on = field(form, 'on') === 'on';
+		return runAction('approvals', async () => {
+			await setCommunityApprovals(deps(), { actorId: admin.id, communityId: event.params.id, on, reason: field(form, 'reason') });
+			return on ? 'Its admins can now approve requests. Those waiting moved to their list.' : 'Its admins can no longer approve requests. Those waiting are on your list.';
+		});
 	},
 
 	retry: async (event) => {

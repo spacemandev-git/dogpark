@@ -66,6 +66,13 @@
 		<form method="POST" action="?/continue" class="panel stack" onsubmit={() => (pending = 'continue')}>
 			{@render carried()}
 			<p>You are signed in to Dog Park as <strong>{data.signedInAs}</strong>.</p>
+			{#if data.community.ownDomain}
+				<p class="muted">
+					You will be signed in at <strong class="mono">{data.community.host}</strong>, {data.community.name}’s own domain. Its
+					owner runs that address, not Dog Park. There you see {data.community.name}’s groups only; your chats and other groups
+					stay at <span class="mono">{data.community.platformAddress}</span>.
+				</p>
+			{/if}
 			<button class="btn block" type="submit" disabled={pending !== null}>Continue to {data.community.name}</button>
 		</form>
 		<h2>Or use another account</h2>

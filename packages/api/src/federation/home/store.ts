@@ -33,6 +33,13 @@ export interface FederationHomeStore {
   seen(person: Omit<FederationPerson, 'firstSeen' | 'lastSeen' | 'blockedAt'>, at: number): Promise<void>;
   /** The visitors seen most recently, blocked ones included. */
   recent(limit: number): Promise<FederationPerson[]>;
+  /**
+   * DIDs of visitors last seen before `before`, longest gone first, at most `limit`: candidates for
+   * removing their user rows, which the caller checks one by one. Blocked ones are left out. The
+   * Postgres store also leaves out those with no user row, and those with a membership or a post,
+   * so a batch is not spent on people who would be kept.
+   */
+  idle(before: number, limit: number): Promise<string[]>;
   /** `by` is the site admin's account, when there is one. */
   block(did: string, by: string | null, at: number): Promise<void>;
   unblock(did: string): Promise<void>;
@@ -61,6 +68,13 @@ export function createMemoryHomeStore(accounts: Map<string, boolean> = new Map()
     },
     async recent(limit) {
       return [...people.values()].sort((a, b) => b.lastSeen - a.lastSeen).slice(0, limit).map((row) => ({ ...row }));
+    },
+    async idle(before, limit) {
+      return [...people.values()]
+        .filter((row) => row.lastSeen < before && row.blockedAt === null)
+        .sort((a, b) => a.lastSeen - b.lastSeen)
+        .slice(0, limit)
+        .map((row) => row.did);
     },
     async block(did, _by, at) {
       const row = people.get(did);

@@ -335,10 +335,61 @@ describe('refusals and limits', () => {
 			'Seal the new key to everyone already in the chat.'
 		);
 		await expect(s.hub.call(ben, 'add_chat_members', { chatId, newEpoch: 3, title: '', keys: keys(3, [ann, ben, cat]) })).rejects.toThrow('Only the owner or an admin');
-		await expect(s.hub.call(ann, 'add_chat_members', { chatId: 'markers-x', newEpoch: 3, title: '', keys: [] })).rejects.toThrow('That chat does not exist.');
+		await expect(s.hub.call(ann, 'add_chat_members', { chatId: 'markers-x', newEpoch: 3, title: '', keys: [] })).rejects.toThrow('You are not in this chat.');
 		const dm = dmChatId(ann, dan);
 		await s.hub.call(ann, 'create_chat', { chatId: dm, kind: 'dm', title: '', keys: keys(1, [ann, dan]) });
 		await expect(s.hub.call(ann, 'rename_chat', { chatId: dm, title: 'x' })).rejects.toThrow('Only group chats can do this.');
+	});
+
+	test('someone not in a chat gets one answer, whether the chat exists or not, and spends nothing', async () => {
+		// A direct message's ID is worked out from two public DIDs, so any difference here would tell a
+		// stranger whether two people talk.
+		const talking = dmChatId(ben, cat);
+		await s.hub.call(ben, 'create_chat', { chatId: talking, kind: 'dm', title: '', keys: keys(1, [ben, cat]) });
+		const silent = dmChatId(ben, dan);
+		const answer = (did: string, call: Parameters<typeof s.hub.call>[1], args: object) =>
+			s.hub.call(did, call, args as never).then(
+				() => 'done',
+				(e: Error & { code?: string }) => `${e.code ?? ''}: ${e.message}`
+			);
+		const probes: [Parameters<typeof s.hub.call>[1], (chatId: string) => object][] = [
+			['create_chat', (chatId) => ({ chatId, kind: 'dm', title: '', keys: [] })],
+			['create_chat', (chatId) => ({ chatId, kind: 'dm', title: '', keys: keys(1, [dan, ann]) })],
+			['send_chat_message', (chatId) => ({ chatId, epoch: 1, nonce: 'n', ciphertext: 'c', clientId: '' })],
+			['delete_chat_message', (chatId) => ({ chatId, seq: 1 })],
+			['add_chat_members', (chatId) => ({ chatId, newEpoch: 2, title: '', keys: keys(2, [ben, cat, dan]) })],
+			['remove_chat_member', (chatId) => ({ chatId, memberDid: cat, newEpoch: 2, title: '', keys: keys(2, [ben]) })],
+			['leave_chat', (chatId) => ({ chatId })],
+			['rekey_chat', (chatId) => ({ chatId, newEpoch: 2, title: '', keys: keys(2, [ben, cat]) })],
+			['rename_chat', (chatId) => ({ chatId, title: 'x' })],
+			['set_chat_member_role', (chatId) => ({ chatId, memberDid: cat, role: 'admin' })],
+			['mark_chat_read', (chatId) => ({ chatId, seq: 1 })],
+			['set_chat_muted', (chatId) => ({ chatId, muted: true })]
+		];
+		const spent = async () => (await t.sql`SELECT chats, people FROM social_chat_quota WHERE did = ${ann}`)[0] ?? null;
+		const before = await spent();
+		for (const [call, args] of probes) {
+			const there = await answer(ann, call, args(talking));
+			expect(there).not.toBe('done');
+			expect(await answer(ann, call, args(silent))).toBe(there);
+		}
+		expect(await spent()).toEqual(before);
+	});
+
+	test('only an owner or admin sets the title; an ordinary member supplying a key leaves it as it was', async () => {
+		const chatId = 'titled-1';
+		await s.hub.call(ann, 'create_chat', { chatId, kind: 'group', title: 'name@1', keys: keys(1, [ann, ben, cat]) });
+		const chat = async () => (await t.sql`SELECT title, key_epoch, keyed_epoch, title_epoch FROM social_chats WHERE id = ${chatId}`)[0]!;
+		await s.hub.call(cat, 'leave_chat', { chatId });
+		expect(await chat()).toMatchObject({ title: 'name@1', keyEpoch: 2, keyedEpoch: 1, titleEpoch: 1 });
+		await s.hub.call(ben, 'rekey_chat', { chatId, newEpoch: 3, title: 'junk', keys: keys(3, [ann, ben]) });
+		expect(await chat()).toMatchObject({ title: 'name@1', keyEpoch: 3, keyedEpoch: 3, titleEpoch: 1 });
+		await s.hub.call(ann, 'rekey_chat', { chatId, newEpoch: 4, title: 'name@4', keys: keys(4, [ann, ben]) });
+		expect(await chat()).toMatchObject({ title: 'name@4', keyEpoch: 4, titleEpoch: 0 });
+		await s.hub.call(ben, 'rekey_chat', { chatId, newEpoch: 5, title: 'junk', keys: keys(5, [ann, ben]) });
+		expect(await chat()).toMatchObject({ title: 'name@4', titleEpoch: 4 });
+		await s.hub.call(ann, 'rename_chat', { chatId, title: 'name@5' });
+		expect(await chat()).toMatchObject({ title: 'name@5', titleEpoch: 0 });
 	});
 
 	test('mark_notifications_read and mark_channel_read', async () => {
@@ -377,7 +428,9 @@ describe('refusals and limits', () => {
 	test('a seq the contract allows but an integer column cannot hold is refused like any other', async () => {
 		const a = s.client(ann);
 		// u32 allows it; Postgres would refuse it as a value, which must not reach the caller as a 500.
-		await expect(a.call('delete_chat_message', { chatId: 'chat-no-such', seq: 3_000_000_000 })).rejects.toThrow('You can delete only your own messages.');
+		await expect(a.call('delete_chat_message', { chatId: 'chat-no-such', seq: 3_000_000_000 })).rejects.toThrow('You are not in this chat.');
+		await a.call('create_chat', { chatId: 'chat-big-seq', kind: 'group', title: '', keys: keys(1, [ann, ben]) });
+		await expect(a.call('delete_chat_message', { chatId: 'chat-big-seq', seq: 3_000_000_000 })).rejects.toThrow('You can delete only your own messages.');
 		a.close();
 	});
 

@@ -84,6 +84,19 @@ describe('a post', () => {
     refuses(put(NSID.post, { text: 'new' }, board(), OLD_KEY), mine);
     refuses(put(NSID.post, { text: 'new' }), edit(item(OTHER, NSID.post)));
   });
+
+  test('keeps the poll the member was shown through an edit, and gains no other', () => {
+    const uri = item(MEMBER, NSID.post);
+    const createdAt = '2026-12-31T12:00:00Z';
+    const poll = { options: ['yes', 'no'], endsAt: '2027-01-01T12:00:00.000Z' };
+    const shown = asked('PATCH', '/api/posts', { uri, text: 'new', poll: { options: ['yes', 'no'] } });
+    expect(checkMemberWrite(put(NSID.post, { text: 'new', createdAt, poll }), shown).input).toMatchObject({ record: { poll: { options: ['yes', 'no'] } } });
+    // A post that was not a poll, as far as the member saw.
+    refuses(put(NSID.post, { text: 'new', createdAt, poll }), asked('PATCH', '/api/posts', { uri, text: 'new' }));
+    // Other answers than the ones shown.
+    refuses(put(NSID.post, { text: 'new', createdAt, poll: { ...poll, options: ['words the member never wrote', 'no'] } }), shown);
+    refuses(put(NSID.post, { text: 'new', createdAt, poll: { ...poll, options: ['yes', 'no', 'maybe'] } }), shown);
+  });
 });
 
 test('a comment stays on the post the member was reading, under a comment of the same group', () => {

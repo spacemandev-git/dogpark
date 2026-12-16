@@ -34,3 +34,13 @@ export async function requireRunner(event: Event): Promise<{ user: SessionUser; 
 	if (!mayRun(community, user.did, index)) error(404, 'Not found');
 	return { user, community };
 }
+
+/**
+ * `requireRunner` for anything that changes the community. While a site admin has it suspended,
+ * its runners can look but not change it, add domains or delete it: `restore` must find it as it was.
+ */
+export async function requireRunnerToChange(event: Event): Promise<{ user: SessionUser; community: Community }> {
+	const found = await requireRunner(event);
+	if (found.community.status === 'suspended') error(403, 'This community is suspended, so nothing about it can be changed. Write to the people who run this site to ask why.');
+	return found;
+}

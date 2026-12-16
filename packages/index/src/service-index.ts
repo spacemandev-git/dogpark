@@ -56,6 +56,8 @@ export type MembershipInput = Maintained<MembershipRow, 'id'>;
 export type GroupInviteInput = Maintained<GroupInviteRow, 'id'>;
 export type JoinRequestInput = Maintained<JoinRequestRow, 'id'>;
 export type NotificationInput = Maintained<NotificationRow, 'id' | 'readAt' | 'postUri'> & { postUri?: string };
+/** What an author's edit of a post or comment changes: its body, and when. */
+export type ContentChanges = Partial<Pick<PostRow, 'text' | 'facets' | 'media' | 'embed' | 'editedAt'>>;
 
 export interface RsvpInput {
   eventUri: string;
@@ -172,6 +174,12 @@ export interface ServiceIndexReads {
   getPost(uri: string): Promise<PostRow | undefined>;
   getComment(uri: string): Promise<CommentRow | undefined>;
   getChannelMessage(uri: string): Promise<ChannelMessageRow | undefined>;
+  /**
+   * The post, comment or channel message of `authorDid` in `groupDid` that carries upload `mediaId`
+   * (its `media` column names `"id":"<mediaId>"`), posts first, then comments, then messages. For who
+   * may read the file: a hidden carrier, or a channel's roles, close it too.
+   */
+  findMediaCarrier(groupDid: string, authorDid: string, mediaId: string): Promise<MediaCarrier | undefined>;
 
   // Everything indexed for one group or channel, in one read. For the reconciler, which compares
   // the index with a space as a whole; routes use the point queries above.
@@ -182,6 +190,12 @@ export interface ServiceIndexReads {
   listPostsBy(authorDid: string): Promise<PostRow[]>;
   /** The newest `limit` group deletions in one community, newest first. */
   listGroupDeletions(communityId: string, limit: number): Promise<GroupDeletionRow[]>;
+}
+
+/** Which content carries an upload (`findMediaCarrier`). */
+export interface MediaCarrier {
+  kind: 'post' | 'comment' | 'channel_message';
+  uri: string;
 }
 
 export interface ServiceIndexWrites {
@@ -199,12 +213,23 @@ export interface ServiceIndexWrites {
 
   /** Inserts (counting memberships that arrived first) or updates keeping `memberCount` and `postSeq`. */
   putGroup(row: GroupInput): Promise<void>;
+  /**
+   * Writes only the columns in `changes` of a group the index still holds; a group that is gone
+   * stays gone. For a request that changes some settings: a row read before a network call is never
+   * written back whole, so a change made meanwhile (made private, say) is not undone.
+   */
+  updateGroup(did: string, changes: Partial<Omit<GroupInput, 'did'>>): Promise<void>;
   /** Removes the group and everything indexed under it. */
   deleteGroup(did: string): Promise<void>;
   putRole(row: RoleInput): Promise<void>;
   deleteRole(groupDid: string, roleId: string): Promise<void>;
   /** Inserts or updates. Clears any invite or join request of the same person, and keeps `memberCount`. */
   putMembership(row: MembershipInput): Promise<void>;
+  /**
+   * Writes only the columns in `changes` of a membership that still exists, and keeps `memberCount`.
+   * Never brings back a membership removed meanwhile (`putMembership` is for joining).
+   */
+  updateMembership(groupDid: string, memberDid: string, changes: Partial<Pick<MembershipInput, 'roles' | 'confirmed'>>): Promise<void>;
   /**
    * Also removes the member's RSVPs (with their tickets) to the group's events, except those made
    * as a guest through a share link, recounting each event's `goingCount`, and their read markers
@@ -224,6 +249,12 @@ export interface ServiceIndexWrites {
    */
   putPost(row: PostInput): Promise<void>;
   /**
+   * Writes only the columns in `changes` of a post the index still holds; a post deleted meanwhile
+   * stays deleted. For an author's edit: it never writes `hidden` (only `setHidden` and the
+   * reconciler do), so a moderator's hide made while the edit was on its way stands.
+   */
+  updatePost(uri: string, changes: ContentChanges): Promise<void>;
+  /**
    * Sets, changes or (with `option` null) removes one person's vote in a post's poll and recounts
    * `pollTally`. Refused, in this order: "That post has no poll." (no such post, or no poll on it),
    * "This post has been hidden by the moderators.", "This poll has closed." (`at` or the index's
@@ -234,6 +265,8 @@ export interface ServiceIndexWrites {
   deletePost(uri: string): Promise<void>;
   /** Inserts (raising the post's `commentCount`) or updates in place. */
   putComment(row: CommentRow): Promise<void>;
+  /** As `updatePost`, for a comment. */
+  updateComment(uri: string, changes: ContentChanges): Promise<void>;
   /** Deletes the comment and every reply under it. */
   deleteComment(uri: string): Promise<void>;
   /** Hides or restores a post, comment or channel message, whichever table holds `uri`. Refused for anything else: "Nothing with that URI is indexed." */
@@ -241,6 +274,11 @@ export interface ServiceIndexWrites {
 
   /** Inserts, or updates keeping `messageSeq` and `lastMessageAt`. */
   putChannel(row: ChannelInput): Promise<void>;
+  /**
+   * Writes only the columns in `changes` of a channel the index still holds; a channel deleted
+   * meanwhile stays deleted. A rename on its way never undoes another admin's `readRoles`.
+   */
+  updateChannel(id: string, changes: Partial<Pick<ChannelInput, 'name' | 'description' | 'readRoles'>>): Promise<void>;
   /** Deletes the channel, its messages and its read markers. */
   deleteChannel(channelId: string): Promise<void>;
   /**
@@ -253,12 +291,18 @@ export interface ServiceIndexWrites {
 
   /** Inserts or updates keeping `goingCount`. Refused when another event has the same non-empty share token: "That share token is already in use." */
   putEvent(row: EventInput): Promise<void>;
+  /**
+   * Writes only the columns in `changes` of an event the index still holds, keeping `goingCount`;
+   * an edit on its way never un-cancels an event. Refused as `putEvent` is for a share token in use.
+   */
+  updateEvent(uri: string, changes: Partial<Omit<EventInput, 'uri' | 'groupDid'>>): Promise<void>;
   /** Deletes the event, its RSVPs and its tickets. */
   deleteEvent(uri: string): Promise<void>;
   /**
    * Sets an RSVP, issues (dated by the index's clock) or removes the ticket, and keeps the event's
-   * `goingCount`. Refused: "Unknown RSVP status.", "Unknown event.", "A ticket code is required
-   * for going."
+   * `goingCount`. Refused: "Unknown RSVP status.", "Unknown event.", "This event is full." (going,
+   * not going already, and the event's `capacity` reached by others, counted under the event's lock),
+   * "A ticket code is required for going."
    */
   setRsvp(input: RsvpInput): Promise<void>;
   deleteRsvp(eventUri: string, attendeeDid: string): Promise<void>;

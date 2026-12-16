@@ -84,7 +84,9 @@ kill_timeout = 30
   SIGNUP_COUNTRIES = "US,PR,GU,VI,AS,MP"
   MAIL_FROM = "Dog Park <noreply@dogpark.space>"
   PLC_URL = "https://plc.directory"
-  ADMIN_EMAILS = "hello@dogpark.space"
+  # Empty on purpose: SITE_ADMIN_DIDS (a secret) names the operators. A DID is proven by the
+  # sign-in; an email is only some server's word, and this address is public.
+  ADMIN_EMAILS = ""
   # Empty: our PDS and https://bsky.social (src/env.ts).
   TRUSTED_EMAIL_ISSUERS = ""
   # DEV_AUTH is never set here: /dev/login must not exist in production.

@@ -13,6 +13,11 @@
  * at us, a wildcard only when an admin turns member handles on, and both are given up when the
  * domain is removed, turns handles off, or finally fails its rechecks. Deleting a community removes
  * its domains first (`remove` on each).
+ *
+ * Browser sessions made on a domain are tied to its row (`src/lib/server/core/sessions.ts`): they
+ * stop at the first recheck that misses and work again once one passes, and they and any hand-off
+ * codes for the host are deleted when the domain is removed or finally fails. A domain that changes
+ * hands must never sign its next holder in as the people who used it.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -31,6 +36,12 @@ const TOKEN_PREFIX = 'dogpark-verify=';
 export const RECHECK_MISSES = 3;
 export const RECHECK_FAILING_FOR_MS = 3 * DAY;
 export const RECHECK_EVERY_MS = 6 * HOUR;
+/**
+ * A domain whose DNS cannot be asked (SERVFAIL, timeouts) is given the benefit of the doubt for
+ * this long since its last answer; after that each try counts as a miss. Otherwise a domain owner
+ * whose servers fail only our resolver's questions would never be rechecked at all.
+ */
+export const DNS_UNAVAILABLE_GRACE_MS = DAY;
 
 export type VerifyResult =
   | { ok: true; domain: DomainRow }
@@ -120,6 +131,12 @@ export function createDomains(
     return opts.certificates.request(host);
   }
 
+  /** Ends everyone's sign-in on a host that is no longer this community's, in the change that says so. */
+  async function endSessions(tx: Tx, host: string) {
+    await tx`DELETE FROM sessions WHERE host = ${host}`;
+    await tx`DELETE FROM handoff_codes WHERE host = ${host}`;
+  }
+
   /** Notes, with the change that makes them useless, certificates to give up. */
   async function noteRelease(tx: Tx, hosts: string[]) {
     for (const host of hosts) {
@@ -156,13 +173,16 @@ export function createDomains(
       if (existing) return { domain: existing, records: domains.records(existing) };
       const holder = service.siteFor(host);
       if (holder.kind === 'community' && holder.community.id !== cid) throw new CommunityError('domain-taken', 'Another community uses that domain.');
-      const allowed = await service.limits.check(cid, 'customDomains');
-      if (!allowed.ok) throw new CommunityError('limit', 'This community already has as many custom domains as it may have.', allowed);
-      await db`
-        INSERT INTO community_domains (community_id, host, token, created_at)
-        VALUES (${cid}, ${host}, ${randomBytes(18).toString('base64url')}, ${new Date(now())})
-        ON CONFLICT (community_id, host) DO NOTHING
-      `;
+      // Checked and written under one lock, so several adds at once cannot pass the limit together.
+      await db.begin(async (tx) => {
+        const allowed = await service.checkInTx(tx, cid, 'customDomains');
+        if (!allowed.ok) throw new CommunityError('limit', 'This community already has as many custom domains as it may have.', allowed);
+        await tx`
+          INSERT INTO community_domains (community_id, host, token, created_at)
+          VALUES (${cid}, ${host}, ${randomBytes(18).toString('base64url')}, ${new Date(now())})
+          ON CONFLICT (community_id, host) DO NOTHING
+        `;
+      });
       await service.core.refresh();
       const domain = service.core.domains(cid).find((d) => d.host === host)!;
       return { domain, records: domains.records(domain) };
@@ -185,6 +205,10 @@ export function createDomains(
       const t = new Date(now());
       try {
         await db.begin(async (tx) => {
+          // A failed domain does not count toward the limit, so verifying it again is one more:
+          // otherwise "let one fail, add another, verify the first again" passes the limit.
+          const allowed = await service.checkInTx(tx, d.communityId, 'customDomains', d.status === 'failed' ? 1 : 0);
+          if (!allowed.ok) throw new CommunityError('limit', 'This community already has as many custom domains as it may have.', allowed);
           await tx`
             UPDATE community_domains
                SET status = 'verified', verified_at = ${t}, last_checked_at = ${t}, misses = 0, failing_since = NULL
@@ -239,6 +263,9 @@ export function createDomains(
       const d = find(domainId);
       await db.begin(async (tx) => {
         await tx`DELETE FROM community_domains WHERE id = ${d.id}`;
+        // Member handles under it stop resolving; removing them frees the names for whoever has the domain next.
+        await tx`DELETE FROM community_handles WHERE community_id = ${d.communityId} AND handle LIKE ${'%.' + d.host.replace(/[%_\\]/g, '\\$&')}`;
+        if (d.status === 'verified') await endSessions(tx, d.host);
         await noteRelease(tx, certificatesOf(d));
       });
       await service.core.refresh();
@@ -284,6 +311,13 @@ export function createDomains(
       } catch (err) {
         if (!(err instanceof DnsUnavailable)) throw err;
       }
+      // A wildcard costs about ten plain certificates: asked for only once `*.<host>` points here.
+      if (!pointing) {
+        const certificate: CertificateInfo = d.wildcardRequested ? await opts.certificates.check(`*.${d.host}`) : { state: 'none' };
+        await db`UPDATE community_domains SET handles_ready = false WHERE id = ${d.id}`;
+        await service.core.refresh();
+        return { ready: false, records, certificate };
+      }
       // Noted before asking, so a crash between the two still leaves it to be given up.
       if (!d.wildcardRequested) await db`UPDATE community_domains SET wildcard_requested = true WHERE id = ${d.id}`;
       const certificate = await requestCertificate(`*.${d.host}`);
@@ -307,9 +341,11 @@ export function createDomains(
         try {
           ok = (await hasToken(d)) && (await pointsAtUs(d.host));
         } catch (err) {
-          // Our DNS having a bad moment says nothing about theirs.
-          if (err instanceof DnsUnavailable) continue;
-          throw err;
+          if (!(err instanceof DnsUnavailable)) throw err;
+          // Our DNS having a bad moment says nothing about theirs, for a while
+          // (`DNS_UNAVAILABLE_GRACE_MS`); `last_checked_at` is left as it was, so it is tried again soon.
+          if (d.lastCheckedAt !== null && t - d.lastCheckedAt < DNS_UNAVAILABLE_GRACE_MS) continue;
+          ok = false;
         }
         const at = new Date(t);
         if (ok) {
@@ -328,6 +364,7 @@ export function createDomains(
                      misses = ${misses}, last_checked_at = ${at}
                WHERE id = ${d.id}
             `;
+            await endSessions(tx, d.host);
             await noteRelease(tx, certificatesOf(d));
           });
           failed.push(d.id);

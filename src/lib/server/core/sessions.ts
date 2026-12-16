@@ -3,6 +3,11 @@
  * copy of the database signs nobody in. A session belongs to the one host its cookie was set on,
  * and is refused anywhere else even if the cookie were carried there. It lasts 30 days from its
  * last use.
+ *
+ * A session made on a community's own domain also names that domain's row (`domainId`), and is
+ * good only while that row is the host's verified one and its last recheck found the domain still
+ * pointing here (docs/custom-domains.md). Whoever holds the name next, or holds it while it points
+ * elsewhere, cannot use a cookie a browser still sends there.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -30,14 +35,14 @@ export function hashToken(token: string): string {
 export async function createSession(
 	db: Db,
 	account: Pick<Account, 'id' | 'isSuspended'>,
-	options: { host: string; userAgent?: string | null }
+	options: { host: string; userAgent?: string | null; domainId?: string | null }
 ): Promise<{ token: string; id: string }> {
 	if (account.isSuspended) throw new SuspendedError();
 	const token = randomBytes(32).toString('base64url');
 	const [row] = await db<{ id: string }[]>`
-		INSERT INTO sessions (account_id, token_hash, host, user_agent, expires_at)
+		INSERT INTO sessions (account_id, token_hash, host, domain_id, user_agent, expires_at)
 		VALUES (
-			${account.id}, ${hashToken(token)}, ${options.host}, ${options.userAgent?.slice(0, 400) ?? null},
+			${account.id}, ${hashToken(token)}, ${options.host}, ${options.domainId ?? null}, ${options.userAgent?.slice(0, 400) ?? null},
 			now() + make_interval(secs => ${SESSION_TTL_SECONDS})
 		)
 		RETURNING id
@@ -45,14 +50,28 @@ export async function createSession(
 	return { token, id: row.id };
 }
 
-/** The account a cookie token belongs to on `host`, or null: unknown, expired, another host's, or suspended. */
-export async function getSessionUser(db: Db, token: string | undefined | null, host: string): Promise<SessionUser | null> {
+/**
+ * The account a cookie token belongs to on `host`, or null: unknown, expired, another host's, or
+ * suspended. `domainId` is the verified domain row `host` answers under when it is a community's
+ * own domain (`site.ts`, `customDomainIdOf`), null for the platform's own hosts.
+ */
+export async function getSessionUser(
+	db: Db,
+	token: string | undefined | null,
+	host: string,
+	domainId: string | null = null
+): Promise<SessionUser | null> {
 	if (!token || token.length > 200) return null;
 	const [row] = await db<(Account & { sessionId: string; sessionLastSeenAt: Date })[]>`
 		SELECT a.*, s.id AS session_id, s.last_seen_at AS session_last_seen_at
 		FROM sessions s
 		JOIN accounts a ON a.id = s.account_id
 		WHERE s.token_hash = ${hashToken(token)} AND s.host = ${host} AND s.expires_at > now()
+		  AND s.domain_id IS NOT DISTINCT FROM ${domainId}::uuid
+		  AND (s.domain_id IS NULL OR EXISTS (
+		    SELECT 1 FROM community_domains d
+		     WHERE d.id = s.domain_id AND d.host = s.host AND d.status = 'verified' AND d.misses = 0
+		  ))
 	`;
 	if (!row) return null;
 	if (row.isSuspended) {

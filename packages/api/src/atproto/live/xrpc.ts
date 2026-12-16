@@ -28,7 +28,7 @@ export function originHandler(origin: string, fetchImpl: typeof fetch = fetch): 
   return (path, init) => fetchImpl(new URL(path, origin), init);
 }
 
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
+export const XRPC_MAX_BYTES = 8 * 1024 * 1024;
 /**
  * How long one call may take, answer included. The servers called are other people's as often as
  * ours, and one that accepts a request and says nothing would otherwise hold a reconciler pass
@@ -37,7 +37,7 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const XRPC_TIMEOUT_MS = 30_000;
 
 async function readJson(nsid: string, res: Response): Promise<unknown> {
-  const text = await readResponseCapped(res, MAX_BODY_BYTES);
+  const text = await readResponseCapped(res, XRPC_MAX_BYTES);
   if (text === null) throw new XrpcError(nsid, 502, 'ResponseTooLarge', 'The answer was too large.');
   if (!text) return {};
   try {

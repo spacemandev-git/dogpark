@@ -9,6 +9,7 @@ import { notifyMany } from '../domain/background.ts';
 import {
   checkPollOptions,
   LIMITS,
+  NOTIFY_BOUNDS,
   NSID,
   parsePoll,
   POLL_DURATION_MS,
@@ -94,6 +95,31 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
   const boardReader = (group: GroupRow) => (did: string) =>
     group.visibility === 'public' ? index.getUser(did) !== undefined : isMember(index, group.did, did);
 
+  /**
+   * Whom a board's mentions tell, of those named: the group's members, and its community's. A public
+   * group's mention of anyone else still shows as a link but tells nobody, since anyone can start a
+   * public group and it must not be a way to reach strangers. At most `mentionsPerItem` people.
+   */
+  const toldOfMentions = (groupDid: string, mentions: readonly string[]): string[] => {
+    const home = deps.communities.communityOf(groupDid)?.homeGroupDid;
+    return mentions
+      .filter((did) => isMember(index, groupDid, did) || (!!home && isMember(index, home, did)))
+      .slice(0, NOTIFY_BOUNDS.mentionsPerItem);
+  };
+
+  /**
+   * After the gateway took a new record: the author may have been removed, or lost the channel,
+   * while it was on its way. Their record is taken back and the write refused, so it is never
+   * indexed (nor found again by the reconciler).
+   */
+  const refuseIfGone = async (allowed: () => boolean, actor: string, uri: string, message: string) => {
+    if (allowed()) return;
+    const ref = parseRecordUri(uri);
+    if (ref) await gateway.deleteRecord({ actor, ref }).catch((error: unknown) => deps.log.warn('content: could not take back a write by someone removed', { error: String(error) }));
+    throw forbidden(message);
+  };
+  const NO_LONGER_MEMBER = 'You are no longer a member of this group.';
+
   const postRow = async (uri: string): Promise<PostRow> => {
     readRecordUri(uri, NSID.post, NSID.boardSpace);
     const row = await index.getPost(uri);
@@ -142,6 +168,7 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       createdAt: new Date(at).toISOString(),
     };
     const written = await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: tid(at), record: { ...record } });
+    await refuseIfGone(() => isMember(index, group.did, actor), actor, written.uri, NO_LONGER_MEMBER);
     await index.putPost({
       uri: written.uri,
       groupDid: group.did,
@@ -156,7 +183,7 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       { actorDid: actor, groupDid: group.did, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at },
       [
         // A mention first, so someone both mentioned and following every post hears of it once, as the mention.
-        ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+        ...toldOfMentions(group.did, content.mentions).map((did) => ({ did, kind: 'mention' as const })),
         ...postFollowers(group.did).map((did) => ({ did, kind: 'post' as const })),
       ],
     );
@@ -185,11 +212,12 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     };
     await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.post, rkey: ref.rkey, record: { ...record } });
     const at = now();
-    await index.putPost({ uri, groupDid: group.did, authorDid: actor, ...contentColumns(content), createdAt: row.createdAt, editedAt: at, hidden: row.hidden, poll: row.poll });
+    // The body only: a moderator may have hidden the post while the edit was on its way.
+    await index.updatePost(uri, { ...contentColumns(content), editedAt: at });
     await dropMedia(deps, actor, group.did, row.media, content.media);
     await notifyFor(
       { actorDid: actor, groupDid: group.did, subjectUri: uri, preview: excerpt(content.text), createdAt: at },
-      content.mentions.filter((did) => !before.has(did)).map((did) => ({ did, kind: 'mention' as const })),
+      toldOfMentions(group.did, content.mentions.filter((did) => !before.has(did))).map((did) => ({ did, kind: 'mention' as const })),
     );
     return c.json({ ok: true as const });
   });
@@ -263,6 +291,7 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       createdAt: new Date(at).toISOString(),
     };
     const written = await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.comment, rkey: tid(at), record: { ...record } });
+    await refuseIfGone(() => isMember(index, group.did, actor), actor, written.uri, NO_LONGER_MEMBER);
     await index.putComment({
       uri: written.uri,
       postUri,
@@ -279,7 +308,7 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     await notifyFor({ actorDid: actor, groupDid: group.did, subjectUri: written.uri, postUri, preview: excerpt(content.text), createdAt: at }, [
       { did: parent?.authorDid, kind: 'reply' },
       { did: post.authorDid, kind: 'comment' },
-      ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+      ...toldOfMentions(group.did, content.mentions).map((did) => ({ did, kind: 'mention' as const })),
     ]);
     return c.json({ uri: written.uri });
   });
@@ -302,7 +331,8 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       createdAt: new Date(row.createdAt).toISOString(),
     };
     await gateway.putRecord({ actor, space: BOARD(group.did), collection: NSID.comment, rkey: ref.rkey, record: { ...record } });
-    await index.putComment({ ...row, ...contentColumns(content), editedAt: now() });
+    // The body only, as for a post.
+    await index.updateComment(uri, { ...contentColumns(content), editedAt: now() });
     await dropMedia(deps, actor, group.did, row.media, content.media);
     return c.json({ ok: true as const });
   });
@@ -361,6 +391,8 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const name = body.optString('name', { max: LIMITS.channelNameMax, min: 1 });
     const description = body.has('description') ? (body.optString('description', { max: LIMITS.groupDescriptionMax }) ?? '') : undefined;
     const readRoles = readRolesOf(body, channel.groupDid);
+    // Who may read a channel is decided by those who can: otherwise clearing its roles opens it to oneself.
+    if (readRoles && !canUseChannel(index, channel, actor)) throw forbidden('Only people who can read this channel can change who reads it.');
     const next = {
       name: name ?? channel.name,
       description: description ?? channel.description,
@@ -373,8 +405,12 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
       createdAt: new Date(channel.createdAt).toISOString(),
     };
     await gateway.updateChannel({ actor, space, ...(infoChanged ? { info } : {}), ...(readRoles ? { readRoles } : {}) });
-    const { messageSeq: _s, lastMessageAt: _l, ...input } = channel;
-    await index.putChannel({ ...input, ...next, ...(readRoles ? { readRoles: JSON.stringify(readRoles) } : {}) });
+    // Only what this request changed: another admin's change made meanwhile (its roles, say) stands.
+    await index.updateChannel(channel.id, {
+      ...(name !== undefined ? { name } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(readRoles ? { readRoles: JSON.stringify(readRoles) } : {}),
+    });
     return c.json({ ok: true as const });
   });
 
@@ -413,6 +449,15 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const at = now();
     const record: MessageRecord = { $type: NSID.message, ...contentRecordFields(content), ...(replyTo ? { replyTo } : {}), createdAt: new Date(at).toISOString() };
     const written = await gateway.putRecord({ actor, space, collection: NSID.message, rkey: tid(at), record: { ...record } });
+    await refuseIfGone(
+      () => {
+        const current = index.getChannel(channel.id);
+        return current !== undefined && canUseChannel(index, current, actor);
+      },
+      actor,
+      written.uri,
+      'You can no longer post in that channel.',
+    );
     await index.putChannelMessage({
       uri: written.uri,
       channelId: channel.id,
@@ -426,7 +471,7 @@ export function contentRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     });
     await notifyFor({ actorDid: actor, groupDid: channel.groupDid, subjectUri: written.uri, preview: excerpt(content.text), createdAt: at }, [
       { did: replyAuthor, kind: 'reply' },
-      ...content.mentions.map((did) => ({ did, kind: 'mention' as const })),
+      ...content.mentions.slice(0, NOTIFY_BOUNDS.mentionsPerItem).map((did) => ({ did, kind: 'mention' as const })),
     ]);
     return c.json({ uri: written.uri });
   });

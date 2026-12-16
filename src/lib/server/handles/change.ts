@@ -8,7 +8,9 @@
  *    own transaction and refuses a taken or reserved name);
  * 3. our own `/.well-known/atproto-did` answer for it names their DID;
  * 4. only then their PDS is asked to change it (`com.atproto.identity.updateHandle`);
- * 5. what we keep of their handle (accounts row, social profile) is brought up to date.
+ * 5. what we keep of their handle (accounts row, social profile) is brought up to date, but only
+ *    with a handle that resolves both ways: their PDS's "done" is its own word, and anyone can run
+ *    a PDS that says yes to `alice.example.org`.
  *
  * If 3 or 4 fails the reservation is undone: the name they had in that community before comes
  * back, or none. A PDS that will not grant the permission (`needs-permission`) is the one case
@@ -58,6 +60,11 @@ export interface ChangeDeps {
 	 * when this deployment can be reached that way. Absent in development.
 	 */
 	checkAnswer?: (handle: string, did: string) => Promise<boolean>;
+	/**
+	 * The handle the DID's document names now, checked both ways, or null. Absent only with
+	 * `DEV_AUTH=1`, whose stand-in PDS changes nothing that could be resolved.
+	 */
+	resolveHandle?: (did: string) => Promise<string | null>;
 	/** Writes the new handle where the app reads it (accounts row, social profile). */
 	remember(did: string, handle: string): Promise<void>;
 	log?: (line: string, fields?: Record<string, unknown>) => void;
@@ -119,6 +126,8 @@ export async function changeHandle(deps: ChangeDeps, did: string, target: Target
 		if (!checked.ok) return checked;
 		const refused = await askPds(pds, target.handle);
 		if (refused) return refused;
+		const unresolved = await resolvesBothWays(deps, did, target.handle);
+		if (unresolved) return unresolved;
 		await settled(deps, did, target.handle, null);
 		return { ok: true, handle: target.handle };
 	}
@@ -133,8 +142,32 @@ export async function changeHandle(deps: ChangeDeps, did: string, target: Target
 		await undo();
 		return refused;
 	}
+	// Kept reserved either way: their server may have made the change, and the name must keep answering.
+	const unresolved = await resolvesBothWays(deps, did, handle);
+	if (unresolved) return unresolved;
 	await settled(deps, did, handle, target.communityId);
 	return { ok: true, handle };
+}
+
+/**
+ * Null when `handle` is what the DID's document names and resolves back to the DID. Otherwise a
+ * failure, and what we keep is set to what does resolve, if anything does.
+ */
+async function resolvesBothWays(deps: ChangeDeps, did: string, handle: string): Promise<ChangeFailure | null> {
+	if (!deps.resolveHandle) return null;
+	let resolved: string | null = null;
+	try {
+		resolved = await deps.resolveHandle(did);
+	} catch {
+		resolved = null;
+	}
+	if (resolved === handle) return null;
+	if (resolved) await deps.remember(did, resolved);
+	return fail(
+		'no-answer',
+		`Your account server says it made the change, but ${handle} does not point to your account yet, so Dog Park keeps showing ${resolved ?? 'your old handle'} for now. Open this page again in a few minutes to see whether it has caught up.`,
+		handle
+	);
 }
 
 /**

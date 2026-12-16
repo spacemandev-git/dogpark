@@ -13,6 +13,7 @@ import type {
 	ChannelInput,
 	ChannelMessageInput,
 	CommentRow,
+	ContentChanges,
 	EventInput,
 	GroupInput,
 	GroupInviteInput,
@@ -43,12 +44,20 @@ import {
 	removeEvent,
 	removeGroup,
 	removePost,
+	updateRow,
 	upsertRow,
 	type ChangeCollector
 } from '../db/index.ts';
 import type { Slice } from './copy.ts';
 
 type Tx = postgres.TransactionSql;
+
+/** The body columns of an edit, whatever else a caller passed: never `hidden`, a poll or a key. */
+function contentOnly(columns: ContentChanges): ContentChanges {
+	const out: ContentChanges = {};
+	for (const key of ['text', 'facets', 'media', 'embed', 'editedAt'] as const) if (columns[key] !== undefined) (out as Record<string, unknown>)[key] = columns[key];
+	return out;
+}
 
 /** What a write hands back to the index besides its changes. */
 export interface Outcome {
@@ -151,6 +160,12 @@ export function createWrites({ now }: WriteContext) {
 			if (!held) await recountMembers(tx, changes, row.did);
 		},
 
+		/** Only the columns a request changed, of a group that is still there. */
+		async updateGroup(tx: Tx, changes: ChangeCollector, did: string, columns: Partial<Omit<GroupInput, 'did'>>): Promise<void> {
+			const { memberCount: _m, postSeq: _p, ...settable } = columns as Partial<GroupInput> & { memberCount?: number; postSeq?: number };
+			if (await updateRow(tx, 'group', { did }, settable)) changes.touch({ table: 'group', groupDid: did });
+		},
+
 		async deleteGroup(tx: Tx, changes: ChangeCollector, did: string): Promise<void> {
 			await removeGroup(tx, changes, did);
 		},
@@ -184,6 +199,21 @@ export function createWrites({ now }: WriteContext) {
 			if ((await tx`DELETE FROM social_join_requests WHERE group_did = ${groupDid} AND member_did = ${memberDid} RETURNING 1`).length > 0) {
 				changes.touch({ table: 'join_request', groupDid, did: memberDid });
 			}
+		},
+
+		/** Only the columns a request changed, of a membership that still exists; never one that is gone. */
+		async updateMembership(
+			tx: Tx,
+			changes: ChangeCollector,
+			groupDid: string,
+			memberDid: string,
+			columns: Partial<Pick<MembershipInput, 'roles' | 'confirmed'>>
+		): Promise<void> {
+			await lockGroup(tx, groupDid);
+			if (!(await updateRow(tx, 'membership', { groupDid, memberDid }, columns))) return;
+			changes.touch({ table: 'membership', groupDid, did: memberDid });
+			// Which roles are the bot's decides who counts as a member.
+			await recountMembers(tx, changes, groupDid);
 		},
 
 		/**
@@ -273,6 +303,14 @@ export function createWrites({ now }: WriteContext) {
 			changes.touch({ table: 'post', groupDid: row.groupDid, postUri: row.uri });
 		},
 
+		/** An author's edit: the body only, of a post that is still there. `hidden` and the poll stay. */
+		async updatePost(tx: Tx, changes: ChangeCollector, uri: string, columns: ContentChanges): Promise<void> {
+			const [held] = await tx<{ groupDid: string }[]>`SELECT group_did FROM social_posts WHERE uri = ${uri} FOR UPDATE`;
+			if (!held) return;
+			await updateRow(tx, 'post', { uri }, contentOnly(columns));
+			changes.touch({ table: 'post', groupDid: held.groupDid, postUri: uri });
+		},
+
 		/**
 		 * Sets, changes or (with `option` null) takes back one person's vote, and recounts the tally.
 		 * Refused, in this order: no such post or no poll on it, the post hidden, the poll closed
@@ -315,6 +353,14 @@ export function createWrites({ now }: WriteContext) {
 			}
 		},
 
+		/** As `updatePost`, for a comment. */
+		async updateComment(tx: Tx, changes: ChangeCollector, uri: string, columns: ContentChanges): Promise<void> {
+			const [held] = await tx<{ groupDid: string; postUri: string }[]>`SELECT group_did, post_uri FROM social_comments WHERE uri = ${uri} FOR UPDATE`;
+			if (!held) return;
+			await updateRow(tx, 'comment', { uri }, contentOnly(columns));
+			changes.touch({ table: 'comment', groupDid: held.groupDid, postUri: held.postUri });
+		},
+
 		async deleteComment(tx: Tx, changes: ChangeCollector, uri: string): Promise<void> {
 			await removeCommentTree(tx, changes, uri);
 		},
@@ -351,6 +397,20 @@ export function createWrites({ now }: WriteContext) {
 			await upsertRow(tx, 'channel', { ...row, messageSeq: 0, lastMessageAt: 0 }, { keep: ['messageSeq', 'lastMessageAt'] });
 			changes.touch({ table: 'channel', groupDid: row.groupDid, channelId: row.id });
 			if (held && held.groupDid !== row.groupDid) changes.touch({ table: 'channel', groupDid: held.groupDid, channelId: row.id });
+		},
+
+		/** Only the columns a request changed, of a channel that is still there. */
+		async updateChannel(
+			tx: Tx,
+			changes: ChangeCollector,
+			id: string,
+			columns: Partial<Pick<ChannelInput, 'name' | 'description' | 'readRoles'>>
+		): Promise<void> {
+			const [held] = await tx<{ groupDid: string }[]>`SELECT group_did FROM social_channels WHERE id = ${id} FOR UPDATE`;
+			if (!held) return;
+			const { name, description, readRoles } = columns;
+			await updateRow(tx, 'channel', { id }, { ...(name !== undefined ? { name } : {}), ...(description !== undefined ? { description } : {}), ...(readRoles !== undefined ? { readRoles } : {}) });
+			changes.touch({ table: 'channel', groupDid: held.groupDid, channelId: id });
 		},
 
 		async deleteChannel(tx: Tx, changes: ChangeCollector, channelId: string): Promise<void> {
@@ -407,6 +467,24 @@ export function createWrites({ now }: WriteContext) {
 			if (!held) await recountGoing(tx, changes, row.uri);
 		},
 
+		/** Only the columns a request changed, of an event that is still there, keeping `goingCount`. */
+		async updateEvent(tx: Tx, changes: ChangeCollector, uri: string, columns: Partial<Omit<EventInput, 'uri' | 'groupDid'>>): Promise<void> {
+			const { goingCount: _g, ...settable } = columns as Partial<EventInput> & { goingCount?: number };
+			const inUse = new Error('That share token is already in use.');
+			if (settable.shareToken) {
+				const [other] = await tx`SELECT 1 FROM social_events WHERE share_token = ${settable.shareToken} AND uri <> ${uri} LIMIT 1`;
+				if (other) throw inUse;
+			}
+			const [held] = await tx<{ groupDid: string }[]>`SELECT group_did FROM social_events WHERE uri = ${uri} FOR UPDATE`;
+			if (!held) return;
+			try {
+				await updateRow(tx, 'event', { uri }, settable);
+			} catch (error) {
+				throw isUniqueViolation(error, 'social_events_share_token_key') ? inUse : error;
+			}
+			changes.touch({ table: 'event', groupDid: held.groupDid, eventUri: uri });
+		},
+
 		async deleteEvent(tx: Tx, changes: ChangeCollector, uri: string): Promise<void> {
 			await removeEvent(tx, changes, uri);
 		},
@@ -420,9 +498,17 @@ export function createWrites({ now }: WriteContext) {
 			const { eventUri, attendeeDid, status } = input;
 			if (!(RSVP_STATUSES as readonly string[]).includes(status)) throw new Error('Unknown RSVP status.');
 			// Every RSVP to one event waits for the one before it.
-			const [event] = await tx`SELECT 1 FROM social_events WHERE uri = ${eventUri} FOR UPDATE`;
+			const [event] = await tx<{ capacity: number }[]>`SELECT capacity FROM social_events WHERE uri = ${eventUri} FOR UPDATE`;
 			if (!event) throw new Error('Unknown event.');
 			const going = status === 'going';
+			// Counted here, under the event's lock: a check made before it lets ten at once past a capacity of two.
+			if (going && event.capacity > 0) {
+				const [n] = await tx<{ others: number }[]>`
+					SELECT count(*)::int AS others FROM social_rsvps
+					 WHERE event_uri = ${eventUri} AND status = 'going' AND attendee_did <> ${attendeeDid}`;
+				const [mine] = await tx<{ status: string }[]>`SELECT status FROM social_rsvps WHERE event_uri = ${eventUri} AND attendee_did = ${attendeeDid}`;
+				if (mine?.status !== 'going' && n!.others >= event.capacity) throw new Error('This event is full.');
+			}
 			if (going) {
 				const [ticket] = await tx`SELECT 1 FROM social_tickets WHERE event_uri = ${eventUri} AND attendee_did = ${attendeeDid}`;
 				if (!ticket) {

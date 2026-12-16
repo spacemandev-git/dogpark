@@ -30,3 +30,21 @@ test('a visit keeps a block, and an account here is told apart', async () => {
 	await store.unblockHost('pds.example.org');
 	expect(await store.blockedHosts()).toEqual([]);
 });
+
+test('idle visitors are those gone long enough who have user rows and no membership, not blocked', async () => {
+	const store = createHomeStore(t.sql);
+	for (const [did, at] of [
+		['did:plc:idle', 1_000],
+		['did:plc:member', 1_000],
+		['did:plc:norows', 1_000],
+		['did:plc:blocked', 1_000],
+		['did:plc:recent', 9_000]
+	] as const) {
+		await store.seen({ ...ANA, did }, at);
+		if (did !== 'did:plc:norows') await t.sql`INSERT INTO social_users (did, handle) VALUES (${did}, ${did})`;
+	}
+	await t.sql`INSERT INTO social_groups (did, handle) VALUES ('did:plc:g', 'g')`;
+	await t.sql`INSERT INTO social_memberships (group_did, member_did, roles) VALUES ('did:plc:g', 'did:plc:member', '[]')`;
+	await store.block('did:plc:blocked', null, 1_000);
+	expect(await store.idle(5_000, 10)).toEqual(['did:plc:idle']);
+});

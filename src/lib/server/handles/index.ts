@@ -51,6 +51,7 @@ export function changeDeps(): ChangeDeps {
 	return {
 		communities: communities(),
 		...(platformUrl.protocol === 'https:' && !devAuthEnabled ? { checkAnswer } : {}),
+		...(devAuthEnabled ? {} : { resolveHandle: resolveCurrentHandle }),
 		remember,
 		log
 	};

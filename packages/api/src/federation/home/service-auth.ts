@@ -170,6 +170,8 @@ export async function checkServiceAuth(
   if (!good || !document) refuse('the signature is not the member’s');
 
   const jti = typeof claims.jti === 'string' && claims.jti.length > 0 && claims.jti.length <= 256 ? claims.jti : null;
-  const once = `${did} ${jti ?? createHash('sha256').update(token).digest('base64url')}`;
+  // The signed text, not the whole token: one signature can be written in more than one base64url
+  // text (the last character's spare bits), and each would otherwise count as a new token.
+  const once = `${did} ${jti ?? createHash('sha256').update(`${head}.${body}`).digest('base64url')}`;
   return { did, once, expiresAt: exp, document: document! };
 }

@@ -123,6 +123,20 @@ export async function retryProvisioning(deps: CommunityAdminDeps, input: { actor
 	}
 }
 
+/**
+ * Lets a community's runners say yes to requests for an account from countries sign-up is not
+ * open to, or stops them. Off for every community until a site admin switches it on; its waiting
+ * requests follow the switch (`waitingRequests`).
+ */
+export async function setCommunityApprovals(deps: CommunityAdminDeps, input: { actorId: string; communityId: string; on: boolean; reason: string }) {
+	const c = find(deps, input.communityId);
+	const reason = reasonOf(input.reason, input.on);
+	const before = deps.service.core.row(c.id)?.approvesSignups ?? false;
+	if (before === input.on) throw new AdminActionError('no_change', input.on ? 'Its runners can already approve requests.' : 'Its runners already cannot approve requests.');
+	await deps.service.setApprovesSignups(c.id, input.on).catch(refused);
+	await audit(deps, input.actorId, 'community.approvals', { communityId: c.id, slug: c.slug, on: input.on, reason });
+}
+
 /** Lets one person make `extra` more communities than everyone may. Taking some back deletes nothing. */
 export async function setCommunityAllowance(deps: CommunityAdminDeps, input: { actorId: string; did: string; extra: number; reason: string }) {
 	const did = input.did.trim();

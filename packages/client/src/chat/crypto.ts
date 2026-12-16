@@ -67,6 +67,10 @@ export interface ChatCrypto {
   unwrap(wrappedKey: string, me: Identity, wrapper: PublicIdentity, ctx: EpochContext): OpenedKey;
   /** Seals a key I have opened to myself, with what was stated about it unchanged, to keep on this device. */
   sealForKeeping(opened: OpenedKey, me: Identity, ctx: EpochContext): string;
+  /** Encrypts text so that only my own key opens it, to keep on this device (my list of other people's keys). */
+  sealToSelf(text: string, me: Identity): Promise<string>;
+  /** Opens what `sealToSelf` made. Throws if my key is not the one it was sealed with. */
+  openFromSelf(sealed: string, me: Identity): Promise<string>;
   /** The digest a key sealed for exactly these DIDs carries, whatever their order. */
   membersDigest(dids: readonly string[]): string;
   /** Whether `link` is what someone holding `previousKey` would have sealed into the key of `ctx.epoch`. */

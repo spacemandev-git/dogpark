@@ -319,7 +319,8 @@ export const toChatRow = (r: Raw): ChatRow => ({
 	keyEpoch: r.keyEpoch,
 	messageSeq: r.messageSeq,
 	lastMessageAt: r.lastMessageAt,
-	keyedEpoch: r.keyedEpoch
+	keyedEpoch: r.keyedEpoch,
+	titleEpoch: r.titleEpoch
 });
 
 export const toDmIndexRow = (r: Raw): DmIndexRow => ({
@@ -499,7 +500,7 @@ export const SOCIAL_TABLES: { readonly [K in SocialTableName]: TableInfo<K> } = 
 	ticket: info<'ticket'>('social_tickets', ['eventUri', 'attendeeDid', 'code', 'issuedAt'], ['eventUri', 'attendeeDid'], toTicketRow),
 	chat: info<'chat'>(
 		'social_chats',
-		['id', 'kind', 'title', 'createdBy', 'createdAt', 'keyEpoch', 'messageSeq', 'lastMessageAt', 'keyedEpoch'],
+		['id', 'kind', 'title', 'createdBy', 'createdAt', 'keyEpoch', 'messageSeq', 'lastMessageAt', 'keyedEpoch', 'titleEpoch'],
 		['id'],
 		toChatRow
 	),
@@ -605,4 +606,28 @@ export async function upsertRow<K extends SocialTableName>(
 	const [existing] = await db`SELECT ${select(db, name)} FROM ${db(t.table)} WHERE ${where.reduce((a, b) => db`${a} AND ${b}`)}`;
 	if (!existing) throw new Error(`upsertRow: no ${name} row after writing it.`);
 	return t.toRow(existing) as SocialRows[K];
+}
+
+/**
+ * Writes only `changes`' columns of the row `key` names, if it is still there: never inserts, and
+ * leaves every other column as it stands. For a request that changes a few fields of a row it read
+ * before a network call, so what changed meanwhile is not written back over. Answers whether the
+ * row was there.
+ */
+export async function updateRow<K extends SocialTableName>(
+	db: Db,
+	name: K,
+	key: Partial<SocialRows[K]>,
+	changes: Partial<SocialRows[K]>
+): Promise<boolean> {
+	const t = SOCIAL_TABLES[name];
+	const where = t.key
+		.map((k) => db`${db(k)} = ${(key as unknown as Record<string, string | number>)[k]!}`)
+		.reduce((a, b) => db`${a} AND ${b}`);
+	const cols = writable(name).filter((c) => c in changes && !t.key.includes(c));
+	const found =
+		cols.length > 0
+			? await db`UPDATE ${db(t.table)} SET ${db(changes as HelperRows, cols)} WHERE ${where} RETURNING 1`
+			: await db`SELECT 1 FROM ${db(t.table)} WHERE ${where}`;
+	return found.length > 0;
 }

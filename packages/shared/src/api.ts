@@ -539,7 +539,12 @@ export interface ApiRoutes {
   'DELETE /api/groups/:did/roles': Route<Ok, never, { roleId: string }>;
 
   'POST /api/posts': Route<{ uri: string }, CreatePostRequest>;
-  'PATCH /api/posts': Route<Ok, ContentInput & { uri: string }>;
+  /**
+   * `poll`: the options the person was shown, for a post that is a poll. The server here ignores
+   * it; a member's own app checks it against the poll a group's home of another deployment puts in
+   * the record, so a home cannot add a poll to the post or change its options.
+   */
+  'PATCH /api/posts': Route<Ok, ContentInput & { uri: string; poll?: { options: string[] } }>;
   'DELETE /api/posts': Route<Ok, never, { uri: string }>;
   /** Votes in a post's poll, changes my vote, or takes it back, while the poll is open. Members only. */
   'POST /api/posts/vote': Route<Ok, PollVoteRequest>;
@@ -563,6 +568,8 @@ export interface ApiRoutes {
   'GET /api/events/share-link': Route<{ url: string }, never, { uri: string }>;
   'POST /api/events/rsvp': Route<RsvpResponse, RsvpRequest>;
   'POST /api/events/rsvp/decide': Route<Ok, { eventUri: string; attendeeDid: string; accept: boolean }>;
+  /** Takes a guest (someone outside the group, in by the share link) off the list, for a host. The link changes. Addition. */
+  'POST /api/events/rsvp/remove': Route<Ok, { eventUri: string; attendeeDid: string }>;
   /**
    * `eventUri` is the event whose check-in screen the scanner has open. With it, a ticket for any
    * other event is refused (409), even one the same person hosts.

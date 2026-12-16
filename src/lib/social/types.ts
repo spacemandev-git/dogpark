@@ -115,6 +115,10 @@ export interface ChatPreview {
    * the viewer accepts the new key. Omitted means none.
    */
   changedKeys?: UserRow[];
+  /** Why this device will not send here or give the chat a new key, when it refuses what it is shown. */
+  keyProblem?: string | null;
+  /** The chat's current key, made by someone this device cannot place, until the viewer accepts it. */
+  unknownKey?: { epoch: number; from: UserRow } | null;
 }
 
 /** One decrypted chat message. `payload` is null when this device cannot decrypt it. */

@@ -4,7 +4,9 @@
   shared and when it was updated, never the coordinates), installing the app, push notifications
   on this device, encrypted chat (change passphrase, what's protected), theme, sign out, sign
   out of every device, and who provides the service (its terms, privacy notice and help), when
-  anyone does: a self-hosted server has no such part.
+  anyone does: a self-hosted server has no such part. On a community's own domain the parts about
+  the whole account (location, notifications, chat, every device) are at the community's address on
+  the platform, and one line says so.
 -->
 <script lang="ts">
   import { accountUrl, communityName } from '../community.svelte.ts';
@@ -17,6 +19,7 @@
   import RadioGroup from '../ui/RadioGroup.svelte';
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
+  import Elsewhere from '../components/Elsewhere.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import { profilePath } from '../paths.ts';
   import type { InstallState } from '../data/pwa.svelte.ts';
@@ -78,6 +81,8 @@
     signOutEverywhereError?: string | null;
     /** Null on a self-hosted server, which shows no "About" part. */
     about?: About | null;
+    /** On a community's own domain: only what belongs to this community is here. */
+    ownDomain?: boolean;
   }
 
   let {
@@ -105,6 +110,7 @@
     signingOutEverywhere = false,
     signOutEverywhereError = null,
     about = null,
+    ownDomain = false,
   }: Props = $props();
   const name = $derived(communityName());
 
@@ -136,80 +142,84 @@
     <div><Button variant="primary" href={accountUrl()} icon="edit">Edit your profile</Button></div>
   </section>
 
-  <section class="card stack" aria-labelledby="set-location">
-    <h2 id="set-location" class="section-title">Location</h2>
-    <p class="small muted">
-      Some groups only let people nearby post, comment or chat. {name} checks your last location against those groups’ areas and for
-      nothing else. It’s rounded to about 100 meters and never shown to anyone. When this browser allows it, {name} updates it by
-      itself each time you open the community, unless you choose “Forget my location”, which stops that until you share it again.
-    </p>
-    <p class="status" role="status">
-      {#if viewer.location}
-        <span class="dot on" aria-hidden="true"></span> Shared · last updated {timeAgo(viewer.location.at, now)}
-      {:else}
-        <span class="dot" aria-hidden="true"></span> Not shared. Groups with an area treat you as outside it.
-      {/if}
-    </p>
-    {#if locationError}<Banner tone="warning">{locationError}</Banner>{/if}
-    <div class="row wrap">
-      <Button icon="pin" variant={viewer.location ? 'secondary' : 'primary'} loading={locationBusy === 'update'} disabled={!!locationBusy} onclick={onupdatelocation}>
-        {viewer.location ? 'Update now' : 'Share my location'}
-      </Button>
-      {#if viewer.location}
-        <Button variant="ghost" icon="trash" loading={locationBusy === 'forget'} disabled={!!locationBusy} onclick={onforgetlocation}>Forget my location</Button>
-      {/if}
-    </div>
-  </section>
+  {#if ownDomain}
+    <Elsewhere what="Your location, notifications, encrypted chat and signing out of all devices" path="/settings" />
+  {:else}
+    <section class="card stack" aria-labelledby="set-location">
+      <h2 id="set-location" class="section-title">Location</h2>
+      <p class="small muted">
+        Some groups only let people nearby post, comment or chat. {name} checks your last location against those groups’ areas and for
+        nothing else. It’s rounded to about 100 meters and never shown to anyone. When this browser allows it, {name} updates it by
+        itself each time you open the community, unless you choose “Forget my location”, which stops that until you share it again.
+      </p>
+      <p class="status" role="status">
+        {#if viewer.location}
+          <span class="dot on" aria-hidden="true"></span> Shared · last updated {timeAgo(viewer.location.at, now)}
+        {:else}
+          <span class="dot" aria-hidden="true"></span> Not shared. Groups with an area treat you as outside it.
+        {/if}
+      </p>
+      {#if locationError}<Banner tone="warning">{locationError}</Banner>{/if}
+      <div class="row wrap">
+        <Button icon="pin" variant={viewer.location ? 'secondary' : 'primary'} loading={locationBusy === 'update'} disabled={!!locationBusy} onclick={onupdatelocation}>
+          {viewer.location ? 'Update now' : 'Share my location'}
+        </Button>
+        {#if viewer.location}
+          <Button variant="ghost" icon="trash" loading={locationBusy === 'forget'} disabled={!!locationBusy} onclick={onforgetlocation}>Forget my location</Button>
+        {/if}
+      </div>
+    </section>
 
-  {#if install === 'available' || install === 'ios'}
-    <section class="card stack" aria-labelledby="set-install">
-      <h2 id="set-install" class="section-title">Install {name}</h2>
-      {#if install === 'available'}
-        <p class="small">Add {name} to this device. It opens in its own window, with its own icon, and can show notifications.</p>
-        <div><Button variant="primary" icon="download" onclick={oninstall}>Install app</Button></div>
+    {#if install === 'available' || install === 'ios'}
+      <section class="card stack" aria-labelledby="set-install">
+        <h2 id="set-install" class="section-title">Install {name}</h2>
+        {#if install === 'available'}
+          <p class="small">Add {name} to this device. It opens in its own window, with its own icon, and can show notifications.</p>
+          <div><Button variant="primary" icon="download" onclick={oninstall}>Install app</Button></div>
+        {:else}
+          <p class="small">Add {name} to your Home Screen to use it like an app and to get notifications on this iPhone or iPad:</p>
+          <ol class="small steps">
+            <li>Tap the Share button in Safari’s toolbar.</li>
+            <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+            <li>Open {name} from your Home Screen and turn on notifications below.</li>
+          </ol>
+        {/if}
+      </section>
+    {/if}
+
+    <section class="card stack" aria-labelledby="set-push">
+      <h2 id="set-push" class="section-title">Notifications</h2>
+      {#if push === 'install'}
+        <p class="muted">On iPhone and iPad, notifications come only to the installed app. Add {name} to your Home Screen (see above), open it from there, and turn them on here.</p>
+      {:else if push === 'unsupported'}
+        <p class="muted">This browser can't receive push notifications. You'll still see them in Notifications.</p>
+      {:else if push === 'unavailable'}
+        <p class="muted">Push notifications aren't turned on for {name} yet. You'll still see everything in Notifications.</p>
+      {:else if push === 'denied'}
+        <Banner tone="warning" title="Notifications are blocked">Allow notifications for this site in your browser's settings, then come back here.</Banner>
       {:else}
-        <p class="small">Add {name} to your Home Screen to use it like an app and to get notifications on this iPhone or iPad:</p>
-        <ol class="small steps">
-          <li>Tap the Share button in Safari’s toolbar.</li>
-          <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
-          <li>Open {name} from your Home Screen and turn on notifications below.</li>
-        </ol>
+        <Toggle label="Push notifications on this device" description="Mentions, replies, invites, event updates and new chat messages. Chat previews never include message text." checked={push === 'on'} disabled={pushBusy} onchange={onpush} />
+      {/if}
+      <p class="small muted">Each group, chat and event has its own notification settings: open a group's member menu, a chat's People page or an event to choose what it tells you about.</p>
+    </section>
+
+    <section class="card stack" aria-labelledby="set-chat">
+      <h2 id="set-chat" class="section-title">Encrypted chat</h2>
+      {#if keyState === 'notSetUp'}
+        <p>Encrypted chat isn't set up yet.</p>
+        <div><Button variant="primary" href="/onboarding?step=chat">Set up encrypted chat</Button></div>
+      {:else}
+        <p class="small">
+          Your chats are end-to-end encrypted. Your recovery passphrase unlocks them on a new device. We keep a copy of your key that only that passphrase opens.
+        </p>
+        {#if keyState === 'locked'}<Banner tone="info">This device is locked. <a href="/chats/unlock">Unlock it</a> to read chats here.</Banner>{/if}
+        <div class="row">
+          <Button icon="key" onclick={() => (passOpen = true)} disabled={keyState !== 'ready'}>Change passphrase</Button>
+          <Button variant="ghost" href="/chats" icon="shield">Safety numbers are in each chat</Button>
+        </div>
       {/if}
     </section>
   {/if}
-
-  <section class="card stack" aria-labelledby="set-push">
-    <h2 id="set-push" class="section-title">Notifications</h2>
-    {#if push === 'install'}
-      <p class="muted">On iPhone and iPad, notifications come only to the installed app. Add {name} to your Home Screen (see above), open it from there, and turn them on here.</p>
-    {:else if push === 'unsupported'}
-      <p class="muted">This browser can't receive push notifications. You'll still see them in Notifications.</p>
-    {:else if push === 'unavailable'}
-      <p class="muted">Push notifications aren't turned on for {name} yet. You'll still see everything in Notifications.</p>
-    {:else if push === 'denied'}
-      <Banner tone="warning" title="Notifications are blocked">Allow notifications for this site in your browser's settings, then come back here.</Banner>
-    {:else}
-      <Toggle label="Push notifications on this device" description="Mentions, replies, invites, event updates and new chat messages. Chat previews never include message text." checked={push === 'on'} disabled={pushBusy} onchange={onpush} />
-    {/if}
-    <p class="small muted">Each group, chat and event has its own notification settings: open a group's member menu, a chat's People page or an event to choose what it tells you about.</p>
-  </section>
-
-  <section class="card stack" aria-labelledby="set-chat">
-    <h2 id="set-chat" class="section-title">Encrypted chat</h2>
-    {#if keyState === 'notSetUp'}
-      <p>Encrypted chat isn't set up yet.</p>
-      <div><Button variant="primary" href="/onboarding?step=chat">Set up encrypted chat</Button></div>
-    {:else}
-      <p class="small">
-        Your chats are end-to-end encrypted. Your recovery passphrase unlocks them on a new device. We keep a copy of your key that only that passphrase opens.
-      </p>
-      {#if keyState === 'locked'}<Banner tone="info">This device is locked. <a href="/chats/unlock">Unlock it</a> to read chats here.</Banner>{/if}
-      <div class="row">
-        <Button icon="key" onclick={() => (passOpen = true)} disabled={keyState !== 'ready'}>Change passphrase</Button>
-        <Button variant="ghost" href="/chats" icon="shield">Safety numbers are in each chat</Button>
-      </div>
-    {/if}
-  </section>
 
   <section class="card stack" aria-labelledby="set-theme">
     <h2 id="set-theme" class="section-title">Appearance</h2>
@@ -230,7 +240,7 @@
     <h2 id="set-account" class="section-title">Account</h2>
     <p class="small muted">Signing out ends your session with {name} in this browser.</p>
     <div><Button variant="danger" icon="signOut" loading={signingOut} onclick={() => (keyState === 'ready' ? (signOutOpen = true) : onsignout({ forgetChatKey: false }))}>Sign out</Button></div>
-    {#if onsignouteverywhere}
+    {#if onsignouteverywhere && !ownDomain}
       <p class="small muted">Lost a phone, or signed in somewhere you shouldn't have stayed? You can sign out of every browser and phone at once.</p>
       <div><Button variant="secondary" icon="signOut" onclick={() => (everywhereOpen = true)}>Sign out of all devices</Button></div>
     {/if}

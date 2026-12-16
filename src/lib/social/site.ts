@@ -26,13 +26,19 @@ export interface CommunitySiteView {
 	homeGroupDid: string | null;
 	/** The platform's origin, for links to its pages (the community's look, address, domain and usage). */
 	platformOrigin: string;
+	/**
+	 * On the community's own domain, its address on the platform (`https://<slug>.dogpark.space`),
+	 * where the person's chats and groups from elsewhere are; null at that address itself. The server
+	 * decides what is reachable here; this only says so.
+	 */
+	elsewhere: string | null;
 }
 
 export type SiteView = PlatformSiteView | CommunitySiteView;
 
 export const PLATFORM_NAME = 'Dog Park';
 
-export function communitySiteView(community: Community, platformOrigin: string): CommunitySiteView {
+export function communitySiteView(community: Community, platformOrigin: string, elsewhere: string | null = null): CommunitySiteView {
 	return {
 		kind: 'community',
 		id: community.id,
@@ -43,7 +49,8 @@ export function communitySiteView(community: Community, platformOrigin: string):
 		iconVersion: community.brand.iconVersion,
 		iconTag: iconTagOf(community.brand.iconVersion, community.brand.accent, community.name),
 		homeGroupDid: community.homeGroupDid,
-		platformOrigin
+		platformOrigin,
+		elsewhere
 	};
 }
 

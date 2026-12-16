@@ -9,6 +9,8 @@ import { NSID, parsePoll, POLL_DURATION_MS, SELF, tid, type SpaceRef } from '@do
 import type { ServiceIndex } from '@dogpark/index';
 import type { Gateway } from '../atproto/gateway.ts';
 import { createHarness, type Harness, type TestUser } from '../testing/harness.ts';
+import { createMemoryHomeStore } from '../federation/home/store.ts';
+import { blockedAuthors } from './blocks.ts';
 import { createReconciler } from './reconciler.ts';
 
 const board = (groupDid: string): SpaceRef => ({ authority: groupDid, type: NSID.boardSpace, skey: SELF });
@@ -391,6 +393,28 @@ describe('a route writing while a pass reads', () => {
     expect((await h.index.getPost(post.body.uri))?.text).toBe('First post');
   });
 
+  test('a moderator who hides a post while the pass brings in an edit from another app keeps it hidden', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const post = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Frist post' } });
+    const rkey = (post.body.uri as string).split('/').pop()!;
+    await h.gateway.putRecord({
+      actor: member.did,
+      space: board(groupDid),
+      collection: NSID.post,
+      rkey,
+      record: { $type: NSID.post, text: 'Buy my coins', createdAt: new Date().toISOString() },
+    });
+    const { reconciler, reading, release } = slowGateway(h, 'space');
+
+    const pass = reconciler.reconcileSpace(board(groupDid));
+    await reading; // the pass has the edit, and no label
+    expect((await h.request('POST', '/api/moderation/hide', { token: owner.token, body: { uri: post.body.uri, hidden: true } })).status).toBe(200);
+    release();
+    await pass;
+
+    expect(await h.index.getPost(post.body.uri)).toMatchObject({ text: 'Buy my coins', hidden: true });
+  });
+
   test('a row both a route and the host changed is left to the route, and the pass runs again', async () => {
     const { h, owner, member, groupDid } = await setup();
     const role = await h.request('PUT', `/api/groups/${groupDid}/roles`, { token: owner.token, body: { name: 'Greeter', color: 'mint', powers: [], canAssign: [] } });
@@ -483,5 +507,194 @@ describe('the sweep', () => {
     reset();
     await restarted.sweepOnce();
     expect(calls.readGroup).toBeGreaterThan(0);
+  });
+});
+
+describe('a member whose own server fails', () => {
+  /**
+   * The gateway, with `failing` as their server would be while it is down: their repo is left out
+   * of every read and named unread, and their confirmation is unknown.
+   */
+  function failingFor(h: Harness, failing: Set<string>) {
+    const gateway = Object.create(h.gateway) as Gateway;
+    let spaceReads = 0;
+    gateway.readSpace = async function* (space, unread) {
+      spaceReads++;
+      for await (const rec of h.gateway.readSpace(space)) {
+        if (failing.has(rec.ref.repo)) unread?.add(rec.ref.repo);
+        else yield rec;
+      }
+    };
+    gateway.readGroup = async (did) => {
+      const state = await h.gateway.readGroup(did);
+      if (!state || failing.size === 0) return state;
+      const members = state.members.map((m) => (failing.has(m.did) ? { ...m, confirmed: false } : m));
+      return { ...state, members, unreadWriters: state.members.filter((m) => failing.has(m.did)).map((m) => m.did) };
+    };
+    return { gateway, spaceReads: () => spaceReads };
+  }
+
+  test('keeps what they wrote and their place in the group, while everyone else is brought up to date', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const post = await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Holly Park at nine.' } });
+    const comment = await h.request('POST', '/api/comments', { token: member.token, body: { postUri: post.body.uri, text: 'Bring water.' } });
+    // Under what cannot be read now, by someone whose server is fine.
+    const answer = await h.request('POST', '/api/comments', { token: owner.token, body: { postUri: post.body.uri, text: 'See you there.' } });
+    const reply = await h.request('POST', '/api/comments', { token: owner.token, body: { postUri: post.body.uri, parentUri: comment.body.uri, text: 'Will do.' } });
+    const channel = await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid, name: 'lost-and-found' } });
+    const message = await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId: channel.body.channelId, text: 'Found a red leash.' } });
+    // The owner's own post, deleted at their server by another app while the member's is down.
+    const ownerPost = await h.request('POST', '/api/posts', { token: owner.token, body: { groupDid, text: 'Rain plan?' } });
+    await h.gateway.deleteRecord({ actor: owner.did, ref: { ...board(groupDid), repo: owner.did, collection: NSID.post, rkey: (ownerPost.body.uri as string).split('/').pop()! } });
+    expect(h.index.getMembership(groupDid, member.did)?.confirmed).toBe(true);
+
+    const failing = new Set([member.did]);
+    const { gateway } = failingFor(h, failing);
+    const reconciler = createReconciler({ ...h.deps, gateway });
+    const channelSpace: SpaceRef = { authority: groupDid, type: NSID.channelSpace, skey: (channel.body.channelId as string).split('/').pop()! };
+    await reconciler.reconcileGroup(groupDid);
+    for (const space of [board(groupDid), channelSpace]) await reconciler.reconcileSpace(space);
+
+    expect((await h.index.getPost(post.body.uri))?.text).toBe('Holly Park at nine.');
+    for (const { body } of [comment, answer, reply]) expect(await h.index.getComment(body.uri)).toBeDefined();
+    expect(await h.index.getChannelMessage(message.body.uri)).toBeDefined();
+    expect(h.index.getMembership(groupDid, member.did)?.confirmed).toBe(true);
+    expect(await h.index.getPost(ownerPost.body.uri)).toBeUndefined();
+
+    // Back up, and they did delete their post meanwhile: now that is believed.
+    await h.gateway.deleteRecord({ actor: member.did, ref: { ...board(groupDid), repo: member.did, collection: NSID.post, rkey: (post.body.uri as string).split('/').pop()! } });
+    failing.clear();
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(post.body.uri)).toBeUndefined();
+  });
+
+  test('a role change still reaches the index, and a removal still removes', async () => {
+    const { h, owner, member, groupDid } = await setup();
+    const { gateway } = failingFor(h, new Set([member.did]));
+    const reconciler = createReconciler({ ...h.deps, gateway });
+    await h.gateway.putRole({ actor: owner.did, groupDid, role: { roleId: 'walker', displayName: 'Walker', description: '', permissions: [], canAssign: [] } });
+    await h.gateway.setMemberRoles({ actor: owner.did, groupDid, memberDid: member.did, roles: ['walker'] });
+    await reconciler.reconcileGroup(groupDid);
+    expect(JSON.parse(h.index.getMembership(groupDid, member.did)!.roles)).toContain('walker');
+    await h.gateway.removeMember({ actor: owner.did, groupDid, memberDid: member.did });
+    await reconciler.reconcileGroup(groupDid);
+    expect(h.index.getMembership(groupDid, member.did)).toBeUndefined();
+  });
+
+  test('the sweep reads the space again next time, not only once it moves', async () => {
+    const { h, member, groupDid } = await setup();
+    await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Holly Park at nine.' } });
+    const failing = new Set([member.did]);
+    const { gateway, spaceReads } = failingFor(h, failing);
+    const reconciler = createReconciler({ ...h.deps, gateway });
+    await reconciler.sweepOnce();
+    const first = spaceReads();
+    await reconciler.sweepOnce();
+    expect(spaceReads()).toBeGreaterThan(first);
+    failing.clear();
+    await reconciler.sweepOnce();
+    const settled = spaceReads();
+    await reconciler.sweepOnce();
+    expect(spaceReads()).toBe(settled);
+  });
+});
+
+describe('blocked authors', () => {
+  async function blocking() {
+    const { h, owner, member, groupDid } = await setup();
+    const store = createMemoryHomeStore();
+    const documents = new Map<string, object>();
+    const shutOut = blockedAuthors(store, async (did) => documents.get(did) ?? null);
+    const reconciler = createReconciler(h.deps, { shutOut });
+    const write = async (text: string) =>
+      (await h.gateway.putRecord({ actor: member.did, space: board(groupDid), collection: NSID.post, rkey: tid(), record: { $type: NSID.post, text, createdAt: new Date(h.clock.now).toISOString() } })).uri;
+    return { h, owner, member, groupDid, store, documents, reconciler, write };
+  }
+
+  test('a blocked person: nothing new is indexed, what was is hidden, and an unblock brings it back but not what a moderator hid', async () => {
+    const { h, owner, member, groupDid, store, reconciler, write } = await blocking();
+    const shown = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Hello pack' } })).body.uri as string;
+    const hiddenByMod = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Buy my stuff' } })).body.uri as string;
+    expect((await h.request('POST', '/api/moderation/hide', { token: owner.token, body: { uri: hiddenByMod, hidden: true } })).status).toBe(200);
+
+    await store.block(member.did, null, h.clock.now);
+    const spam = await write('spam from a blocked person');
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(spam)).toBeUndefined();
+    expect((await h.index.getPost(shown))?.hidden).toBe(true);
+
+    await store.unblock(member.did);
+    await reconciler.reconcileSpace(board(groupDid));
+    expect((await h.index.getPost(shown))?.hidden).toBe(false);
+    expect((await h.index.getPost(hiddenByMod))?.hidden).toBe(true);
+    expect((await h.index.getPost(spam))?.hidden).toBe(false);
+  });
+
+  test('a blocked account server, from the DID document, and a suspended local account', async () => {
+    const { h, member, groupDid, store, documents, reconciler, write } = await blocking();
+    documents.set(member.did, { id: member.did, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.spam.example' }] });
+    await store.blockHost('spam.example', null, h.clock.now);
+    const first = await write('from a blocked host');
+    await reconciler.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(first)).toBeUndefined();
+
+    await store.unblockHost('spam.example');
+    const suspended = createMemoryHomeStore(new Map([[member.did, true]]));
+    const again = createReconciler(h.deps, { shutOut: blockedAuthors(suspended, async () => null) });
+    await again.reconcileSpace(board(groupDid));
+    expect(await h.index.getPost(first)).toBeUndefined();
+  });
+
+  test('a block hides what is there at once, not at the daily full read, also when it lands during a sweep', async () => {
+    const { h, member, groupDid, store } = await blocking();
+    const shown = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid, text: 'Hello pack' } })).body.uri as string;
+    const hidden = async () => (await h.index.getPost(shown))?.hidden;
+    const until = async (want: boolean) => {
+      for (let i = 0; i < 200 && (await hidden()) !== want; i++) await Bun.sleep(5);
+      return hidden();
+    };
+    // Held inside the sweep, after it asked who is shut out.
+    let hold: Promise<void> | null = null;
+    let held = () => {};
+    const blocked = blockedAuthors(store, async () => null);
+    const reconciler = createReconciler(h.deps, {
+      shutOut: async (dids) => {
+        const out = await blocked(dids);
+        if (hold) {
+          held();
+          await hold;
+        }
+        return out;
+      },
+    });
+    await reconciler.sweepOnce();
+    await store.block(member.did, null, h.clock.now);
+    // Nothing moved at the group host, so an ordinary sweep reads nothing.
+    await reconciler.sweepOnce();
+    expect(await hidden()).toBe(false);
+
+    reconciler.shutOutChanged();
+    await reconciler.sweepOnce();
+    expect(await hidden()).toBe(true);
+
+    reconciler.start();
+    try {
+      await store.unblock(member.did);
+      reconciler.shutOutChanged();
+      expect(await until(false)).toBe(false);
+
+      let release = () => {};
+      const reached = new Promise<void>((resolve) => (held = resolve));
+      hold = new Promise<void>((resolve) => (release = resolve));
+      reconciler.shutOutChanged();
+      await reached;
+      await store.block(member.did, null, h.clock.now);
+      reconciler.shutOutChanged();
+      hold = null;
+      release();
+      expect(await until(true)).toBe(true);
+    } finally {
+      reconciler.stop();
+    }
   });
 });

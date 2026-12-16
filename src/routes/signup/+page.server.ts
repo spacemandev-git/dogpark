@@ -49,7 +49,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, getClientAddr
 		signedInAs: locals.user ? (locals.user.handle ?? locals.user.name) : null,
 		/** The code a yes came with: the form uses it in place of the check that a person is there. */
 		approvedCode: request?.code ?? null,
-		requestLink: request && token ? requestLink(token, request.communityId) : null,
+		requestLink: request && token ? requestLink(token) : null,
 		/** The link was for a request we no longer have. */
 		requestGone: token !== null && !request,
 		ask: mode === 'ask' ? { country: country && countryName(country), limits: { name: MAX_NAME, note: MAX_NOTE } } : null,

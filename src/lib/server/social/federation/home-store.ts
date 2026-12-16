@@ -63,6 +63,18 @@ export function createHomeStore(db: Db): FederationHomeStore {
 			const rows = await db<PersonRow[]>`SELECT * FROM federation_people ORDER BY last_seen DESC LIMIT ${limit}`;
 			return rows.map(person);
 		},
+		async idle(before, limit) {
+			const rows = await db<{ did: string }[]>`
+				SELECT p.did FROM federation_people p
+				WHERE p.last_seen < ${new Date(before)} AND p.blocked_at IS NULL
+					AND EXISTS (SELECT 1 FROM social_users u WHERE u.did = p.did)
+					AND NOT EXISTS (SELECT 1 FROM social_memberships m WHERE m.member_did = p.did)
+					AND NOT EXISTS (SELECT 1 FROM social_posts o WHERE o.author_did = p.did)
+				ORDER BY p.last_seen
+				LIMIT ${limit}
+			`;
+			return rows.map((row) => row.did);
+		},
 		async block(did, by, at) {
 			const when = new Date(at);
 			// A person can be blocked by their DID before they ever come.

@@ -318,8 +318,9 @@ export class Feed {
     return (await this.session.api.call('POST /api/posts', { body: { ...content, groupDid } })).uri;
   }
 
-  async editPost(uri: string, input: ContentInput): Promise<void> {
-    await this.session.api.call('PATCH /api/posts', { body: { ...checkContent(input, LIMITS.postTextMax), uri } });
+  /** `poll`: the options of the poll the post is, as shown, so a home elsewhere cannot add or change one. */
+  async editPost(uri: string, input: ContentInput, poll?: { options: string[] }): Promise<void> {
+    await this.session.api.call('PATCH /api/posts', { body: { ...checkContent(input, LIMITS.postTextMax), uri, ...(poll ? { poll } : {}) } });
   }
 
   async deletePost(uri: string): Promise<void> {

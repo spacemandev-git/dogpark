@@ -39,7 +39,9 @@ export type ErrorCode =
   | 'limit'
   | 'domains-disabled'
   | 'not-member'
-  | 'conflict';
+  | 'conflict'
+  /** Not allowed for this person at all: on a self-hosted install, starting a community is for site admins. */
+  | 'forbidden';
 
 /** A refusal the app turns into a message. `code` is stable; `message` is for logs. */
 export class CommunityError extends Error {
@@ -68,6 +70,12 @@ export interface CommunitiesOptions {
    * may make as many communities as they like.
    */
   selfHosted?: boolean;
+  /**
+   * Whether anyone signed in may start a community. Always on the hosted platform; on a
+   * self-hosted install only when its operator says so (`SELF_HOSTED_OPEN_START=1`), since sign-in
+   * there is open to every atproto account and an address, once taken, is never given back.
+   */
+  anyoneMayStart?: boolean;
 }
 
 /** What one try at making a community's home group is known by on the group host (`provisioning.ts`). */
@@ -89,6 +97,8 @@ export interface CommunityRow {
   provisionError: string;
   homeGroupDid: string | null;
   limitOverrides: LimitOverrides;
+  /** A site admin has let its runners say yes to requests for an account (`signup/requests.ts`). */
+  approvesSignups: boolean;
   createdBy: string;
   createdAt: number;
 }
@@ -178,6 +188,8 @@ export interface CommunityService extends Communities {
   /** Removes a community. Its slug stays taken forever. */
   remove(id: string): Promise<void>;
   setLimitOverrides(id: string, overrides: unknown): Promise<void>;
+  /** Whether its runners may say yes to requests for an account. A site admin's switch; off by default. */
+  setApprovesSignups(id: string, on: boolean): Promise<void>;
   /** How many communities one person may make: `COMMUNITIES_PER_PERSON` plus what a site admin allowed. */
   allowanceOf(did: Did): Promise<{ extra: number; total: number; made: number }>;
   /** A site admin lets one person make `extra` more communities than everyone may. */
@@ -214,9 +226,13 @@ export interface CommunityService extends Communities {
   /**
    * A person deleted their account here: forgets what this package keeps of theirs (the outside
    * groups they added to any community's app, and their member handles). Communities they made
-   * stay: they are their members' too.
+   * stay: they are their members' too. Addresses they took in the last 30 days stay counted
+   * against their DID until `forgetOldMakers` clears them, so deleting one's data does not let one
+   * take three more at once.
    */
   forgetPerson(did: Did): Promise<void>;
+  /** Housekeeping: forgets who took addresses that no longer count against anyone. Answers how many. */
+  forgetOldMakers(): Promise<number>;
   /**
    * `check` inside the caller's transaction, holding a lock on this community's count until it
    * commits. Use it where two requests could both take the last place (joins, uploads): call it,
@@ -238,6 +254,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
   const platformHost = options.platformHost.toLowerCase();
   const origin = new URL(options.platformOrigin);
   const selfHosted = options.selfHosted ?? false;
+  const anyoneMayStart = !selfHosted || (options.anyoneMayStart ?? false);
 
   let snap: Snapshot = emptySnapshot();
   const added = new Map<string, Set<Did>>(); // `${cid}\n${did}` -> groups
@@ -287,6 +304,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         provisionError: r.provisionError,
         homeGroupDid: r.homeGroupDid,
         limitOverrides: safeOverrides(r.limitOverrides),
+        approvesSignups: r.approvesSignups === true,
         createdBy: r.createdBy,
         createdAt: r.createdAt.getTime()
       };
@@ -664,7 +682,9 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         return { members, groups: groups.filter((g) => g !== row.homeGroupDid).length, storageBytes };
       },
       check: (id, name, adding) => checkWith(db, id, name, adding),
-      personalStorageBytes: selfHosted ? null : PERSONAL_STORAGE_BYTES,
+      // Kept on a self-hosted install too: its disk is shared with the database and the account
+      // server, and anyone with an atproto account can sign in and send files to a chat.
+      personalStorageBytes: PERSONAL_STORAGE_BYTES,
       async warnings(id) {
         const limits = limitsOf(id);
         const out: { name: LimitName; limit: number; used: number }[] = [];
@@ -701,6 +721,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       if (typeof input.createdBy !== 'string' || !input.createdBy.startsWith('did:')) {
         throw new CommunityError('invalid', 'createdBy must be a DID.');
       }
+      if (!anyoneMayStart && !input.bySiteAdmin) throw new CommunityError('forbidden', 'Only site admins start communities here.');
       const at = new Date(now());
       const result = await write(async (tx) => {
         // One person making two at once must not get past the number they may make.
@@ -796,6 +817,8 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       const at = new Date(now());
       await write((tx) => tx`UPDATE communities SET status = 'suspended', suspended_at = ${at}, updated_at = ${at} WHERE id = ${id}`);
       log('communities: suspended', { id });
+      // Its groups close in every app (the social API's access rules): open pages follow.
+      moved(id);
       return community(id)!;
     },
 
@@ -810,6 +833,7 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         `
       );
       log('communities: restored', { id });
+      moved(id);
       return community(id)!;
     },
 
@@ -830,6 +854,11 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
         throw new CommunityError('invalid', err instanceof Error ? err.message : String(err));
       }
       await write((tx) => tx`UPDATE communities SET limit_overrides = ${tx.json(parsed as postgres.JSONValue)}, updated_at = ${new Date(now())} WHERE id = ${id}`);
+    },
+
+    async setApprovesSignups(id, on) {
+      require(id);
+      await write((tx) => tx`UPDATE communities SET approves_signups = ${on}, updated_at = ${new Date(now())} WHERE id = ${id}`);
     },
 
     async allowanceOf(did) {
@@ -944,10 +973,25 @@ export async function createCommunities(options: CommunitiesOptions): Promise<Co
       const gone = await write(async (tx) => {
         const rows = await tx`DELETE FROM community_added_groups WHERE member_did = ${did} RETURNING community_id, group_did`;
         await tx`DELETE FROM community_handles WHERE member_did = ${did}`;
-        await tx`UPDATE community_slugs s SET taken_by = NULL WHERE taken_by = ${did} AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.slug = s.slug)`;
+        // Only those that no longer count (`countMade`): a recent one would otherwise free a place.
+        await tx`
+          UPDATE community_slugs s SET taken_by = NULL
+           WHERE taken_by = ${did} AND taken_at <= ${new Date(now() - DELETED_COUNTS_FOR_MS)}
+             AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.slug = s.slug)
+        `;
         return rows.map((r) => ({ cid: r.communityId as string, groupDid: r.groupDid as string }));
       });
       for (const { cid, groupDid } of gone) noteAdded(cid, did, groupDid, false);
+    },
+
+    async forgetOldMakers() {
+      const rows = await db`
+        UPDATE community_slugs s SET taken_by = NULL
+         WHERE taken_by IS NOT NULL AND taken_at <= ${new Date(now() - DELETED_COUNTS_FOR_MS)}
+           AND NOT EXISTS (SELECT 1 FROM communities c WHERE c.slug = s.slug)
+        RETURNING slug
+      `;
+      return rows.length;
     }
   };
 

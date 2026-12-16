@@ -79,6 +79,7 @@ function publicIPv4([a, b, c]: number[]): boolean {
 	if (a === 172 && b >= 16 && b <= 31) return false; // private
 	if (a === 192 && b === 168) return false; // private
 	if (a === 192 && b === 0 && (c === 0 || c === 2)) return false; // IETF, TEST-NET-1
+	if (a === 192 && b === 88 && c === 99) return false; // 6to4 relay anycast
 	if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking
 	if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
 	if (a === 203 && b === 0 && c === 113) return false; // TEST-NET-3
@@ -98,6 +99,7 @@ function publicIPv6(g: number[]): boolean {
 	if (g[0] === 0x2001 && g[1] < 0x200) return false; // IETF assignments, Teredo
 	if (g[0] === 0x2001 && g[1] === 0xdb8) return false; // documentation
 	if (g[0] === 0x2002) return false; // 6to4: may wrap any IPv4 address
+	if (g[0] === 0x3fff && g[1] < 0x1000) return false; // documentation 3fff::/20, never routed
 	if ((g[0] & 0xfe00) === 0xfc00) return false; // unique local (Fly's 6PN is fdaa::/16)
 	if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return false; // link-local, site-local
 	if ((g[0] & 0xff00) === 0xff00) return false; // multicast

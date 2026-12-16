@@ -95,7 +95,7 @@ export const variables = defineEnvVars({
 	TRUSTED_EMAIL_ISSUERS: {
 		description:
 			'Comma-separated OAuth issuer origins whose word about an account email is believed. ' +
-			'Only accounts from these can become a site admin through ADMIN_EMAILS. ' +
+			"Only accounts from these, on the issuer's own origin (or *.host.bsky.network for https://bsky.social), can become a site admin through ADMIN_EMAILS. " +
 			'Empty means PDS_URL plus https://bsky.social.',
 		schema: commaList('')
 	},
@@ -145,6 +145,11 @@ export const variables = defineEnvVars({
 		description:
 			'1 on a server you run for your own community: no limits at all, and site admins may make as many communities as they like. Empty on the hosted platform.',
 		schema: v.optional(v.picklist(['', '1'], 'SELF_HOSTED must be 1 or empty'), '')
+	},
+	SELF_HOSTED_OPEN_START: {
+		description:
+			'1 lets anyone who signs in start a community on a self-hosted install (three each). Empty: only site admins can. Ignored on the hosted platform, where anyone can.',
+		schema: v.optional(v.picklist(['', '1'], 'SELF_HOSTED_OPEN_START must be 1 or empty'), '')
 	},
 	SITE_ADMIN_DIDS: {
 		description: 'Comma-separated DIDs that become a site admin when they sign in. The sign-in proves the DID.',

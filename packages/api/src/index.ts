@@ -53,7 +53,7 @@ export { createLiveGateway, type LiveGatewayOptions } from './atproto/live/index
 export type { FetchHandler, PersonSession, PersonSessions } from './atproto/people.ts';
 export { createMemoryGateway, type MemoryGateway } from './atproto/memory/index.ts';
 export { createHomeGroupHost, homeGroupAddress, type HomeGroupHostDeps } from './atproto/home-groups.ts';
-export { createMediaService, mediaRoutes, type MediaOptions } from './media/index.ts';
+export { createMediaService, imageQueue, mediaRoutes, type MediaOptions } from './media/index.ts';
 export {
   createPushService,
   createReminders,
@@ -63,11 +63,12 @@ export {
   type Reminders,
 } from './push/index.ts';
 export { embedRoutes } from './embed/index.ts';
-export { createReconciler, syncRoutes } from './sync/index.ts';
+export { blockedAuthors, createReconciler, syncRoutes } from './sync/index.ts';
 export { createSecrets } from './secrets.ts';
 export { createLogger, type LoggerOptions } from './logger.ts';
 export { ApiError } from './errors.ts';
 export { holdersOf } from './domain/access.ts';
+export { OWN_DOMAIN_CALLS, OWN_DOMAIN_ROUTES, OWN_DOMAIN_VIEWS, callRefusal, currentLimit, elsewhereMessage, routeKeyOf, viewRefusal, withinRows } from './domain/own-domain.ts';
 export {
   createFederationHome,
   createMemoryHomeStore,

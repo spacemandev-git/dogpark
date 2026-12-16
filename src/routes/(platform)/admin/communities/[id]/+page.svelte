@@ -151,6 +151,31 @@
 	{/if}
 </section>
 
+{#if data.approvalsOn}
+	<section class="stack">
+		<h2>Requests for an account</h2>
+		<p class="muted">
+			{#if data.approvesSignups}
+				Its admins can say yes to people asking for an account from a country sign-up is not open to (5 a day, and 50 a day for every community together).
+			{:else}
+				People asking for an account through this community from a country sign-up is not open to wait on <a href="/admin/requests">your list</a>. Its admins cannot see or answer them.
+			{/if}
+		</p>
+		<ActionMessage {form} action="approvals" />
+		<Confirm label={data.approvesSignups ? 'Stop its admins approving' : 'Let its admins approve'} open={form?.action === 'approvals' && !form.ok}>
+			<form method="POST" action="?/approvals" class="stack">
+				<input type="hidden" name="on" value={data.approvesSignups ? '' : 'on'} />
+				{#if !data.approvesSignups}<p>Each yes makes a new account on our account server. Allow this only for a community you know.</p>{/if}
+				<label class="field">
+					<span class="label">Reason ({data.approvesSignups ? 'optional, ' : ''}kept in the audit log)</span>
+					<input class="input" name="reason" maxlength="500" required={!data.approvesSignups} />
+				</label>
+				<div class="row"><button class="btn" type="submit">{data.approvesSignups ? 'Stop' : 'Allow'}</button></div>
+			</form>
+		</Confirm>
+	</section>
+{/if}
+
 <section class="stack">
 	<h2>Actions</h2>
 	<ActionMessage {form} action={['suspend', 'restore']} />

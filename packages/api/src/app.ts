@@ -6,9 +6,11 @@
 
 import { Hono, type Context, type Next } from 'hono';
 import { createAuthMiddleware } from './auth/middleware.ts';
+import { closeGroupsWhen } from './domain/access.ts';
+import { ownDomainGate } from './domain/own-domain.ts';
 import type { AppEnv, AuthMiddleware, Deps, Logger } from './context.ts';
 import { ApiError } from './errors.ts';
-import { createErrorHandler, errorResponse } from './http/errors.ts';
+import { createErrorHandler, errorResponse, loggedPath } from './http/errors.ts';
 import { mapTileRoutes, type MapTileOptions } from './map/tiles.ts';
 import { DEFAULT_RATE_LIMITS, RateLimiter, type RateLimits } from './http/rate-limit.ts';
 import { communityRoutes } from './routes/community.ts';
@@ -42,10 +44,7 @@ function notFoundResponse(c: Context) {
   return errorResponse(c, new ApiError('NotFound', 'That page could not be found.'));
 }
 
-/** A path as the request log writes it. A shared event's link is its permission, so its token is left out. */
-export function loggedPath(path: string): string {
-  return path.replace(/^(\/e\/|\/api\/events\/shared\/)[^/]+/, '$1[redacted]');
-}
+export { loggedPath };
 
 function requestLog(log: Logger) {
   return async (c: Context, next: Next) => {
@@ -76,8 +75,12 @@ export function createApp(deps: Deps, options: AppOptions = {}): BuiltApp {
   const locationLimiter = new RateLimiter(limits.location ?? DEFAULT_RATE_LIMITS.location, deps.now);
   // Who the viewer is comes from the site (`c.env.identity`); writes are counted per person.
   const auth = createAuthMiddleware(deps, writeLimiter);
+  // A suspended community's groups are closed from every community's app (domain/access.ts).
+  closeGroupsWhen(deps.index, (groupDid) => deps.communities.communityOf(groupDid)?.status === 'suspended');
 
   const app = base(deps);
+  // Before every route, the parts' included: what a session on a community's own domain may reach.
+  app.use('*', ownDomainGate(deps));
   app.route('/', meRoutes(deps, auth, locationLimiter));
   app.route('/', mapTileRoutes(deps, auth, options.mapTiles));
   app.route('/', groupRoutes(deps, auth));

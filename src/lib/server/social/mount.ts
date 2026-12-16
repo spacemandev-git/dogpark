@@ -9,6 +9,7 @@
 
 import type { RequestEvent } from '@sveltejs/kit';
 import { originOfHost, socialEnabled } from '#lib/server/config.ts';
+import { isOwnDomainHost, platformAddressOf } from '#lib/server/site.ts';
 
 /**
  * The two routes that take an upload of up to 500 MB (they count the bytes themselves, see
@@ -57,7 +58,15 @@ export async function socialRequest(event: RequestEvent): Promise<Response> {
 
 	// The community is the one the site resolved from the host (`hooks.server.ts`), never the client's word.
 	const site = event.locals.site;
-	const community = site.kind === 'community' ? { id: site.community.id, origin: originOfHost(event.locals.host) } : null;
+	const community =
+		site.kind === 'community'
+			? {
+					id: site.community.id,
+					origin: originOfHost(event.locals.host),
+					// On the community's own domain the API reaches its groups only (`own-domain.ts` in the API).
+					ownDomain: isOwnDomainHost(event.locals.host) ? { platformOrigin: platformAddressOf(site.community.slug) } : null
+				}
+			: null;
 	const response = await runtime.fetch(event.request, await identityOf(event.locals.user), community, clientAddress(event));
 	// An API answer that does not say otherwise is never stored anywhere, signed in or not (a
 	// shared event link is read without a session). Media, tiles and link previews set their own.

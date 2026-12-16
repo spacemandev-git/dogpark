@@ -65,7 +65,7 @@ const FULL: { [K in SocialTableName]: SocialRows[K] } = {
 		updatedAt: T1, checkedInAt: T2, checkedInBy: 'did:plc:alice'
 	},
 	ticket: { id: 'at://did:plc:group/space.dogpark.event/1#did:plc:bob', eventUri: 'at://did:plc:group/space.dogpark.event/1', attendeeDid: 'did:plc:bob', code: 'QR:signed', issuedAt: T1 },
-	chat: { id: 'chat-0001-abcd', kind: 'group', title: 'nonce+ciphertext', createdBy: 'did:plc:alice', createdAt: T1, keyEpoch: 3, messageSeq: 12, lastMessageAt: T2, keyedEpoch: 2 },
+	chat: { id: 'chat-0001-abcd', kind: 'group', title: 'nonce+ciphertext', createdBy: 'did:plc:alice', createdAt: T1, keyEpoch: 3, messageSeq: 12, lastMessageAt: T2, keyedEpoch: 2, titleEpoch: 1 },
 	dm_index: { pairKey: 'did:plc:alice#did:plc:bob', chatId: 'chat-0001-abcd' },
 	chat_member: {
 		id: 'chat-0001-abcd#did:plc:alice', chatId: 'chat-0001-abcd', memberDid: 'did:plc:alice', role: 'owner', addedBy: 'did:plc:alice', joinedAt: T1, joinedSeq: 4, lastReadSeq: 11, muted: true

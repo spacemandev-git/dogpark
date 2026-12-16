@@ -1,5 +1,6 @@
 /** Who may run a community from the platform: the rule in `access.ts`, against the in-memory index. */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { createMemoryIndex } from '@dogpark/api/testing';
 import { mayRun } from './access.ts';
@@ -97,5 +98,31 @@ describe('who may run a community', () => {
 
 	test('with no index to ask, nobody runs an active community', () => {
 		expect(mayRun(active, ADMIN, null)).toBe(false);
+	});
+});
+
+describe('the management page', () => {
+	// Every action of /manage/<slug> changes something, so each must refuse a suspended community, and
+	// those that change domains or delete it leave a row in the site admins' audit log.
+	const source = readFileSync(new URL('../../routes/(platform)/manage/[slug]/+page.server.ts', import.meta.url), 'utf8');
+	const actions = source.slice(source.indexOf('export const actions'));
+	const bodies = actions.split(/\n\t(?=[a-zA-Z]+: )/).slice(1);
+
+	test('lets runners of a suspended community look, and change nothing', () => {
+		expect(bodies.length).toBeGreaterThan(10);
+		for (const body of bodies) {
+			const name = body.slice(0, body.indexOf(':'));
+			const own = body.includes('requireRunnerToChange') || /^\w+: \(event\) => answer\(/.test(body);
+			expect({ name, own }).toEqual({ name, own: true });
+		}
+		expect(actions).not.toContain('requireRunner(event)');
+		expect(source).toMatch(/async function answer[\s\S]*?requireRunnerToChange/);
+	});
+
+	test('writes an audit row for every domain change and for deleting the community', () => {
+		for (const name of ['addDomain', 'verifyDomain', 'makePrimary', 'removeDomain', 'setUpHandles', 'turnOffHandles', 'delete']) {
+			const body = bodies.find((b) => b.startsWith(`${name}:`)) ?? '';
+			expect({ name, audited: /await audit\(user\.id, community, '/.test(body) }).toEqual({ name, audited: true });
+		}
 	});
 });

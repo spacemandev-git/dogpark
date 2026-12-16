@@ -21,6 +21,9 @@ export interface FederationSession {
   /** `fed:<hash>`: the same for each token of one sign-in at one app, so a live stream survives a new token. */
   sessionId: string;
   expiresAt: number;
+  /** What their app said to call them, cleaned, and their picture as a path here or empty: their user rows, once they write. */
+  displayName: string;
+  picture: string;
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('base64url');

@@ -43,7 +43,7 @@ import {
 	type SubscriptionsResponse,
 	type ViewName
 } from '@dogpark/index';
-import type { Logger } from '@dogpark/api';
+import { viewRefusal, withinRows, type Logger } from '@dogpark/api';
 import { addressKey } from '../../address.ts';
 import type { Db } from '../../db/client.ts';
 import type { Change } from '../db/index.ts';
@@ -69,8 +69,20 @@ export interface FanoutLimits {
 	connectionsPerPerson: number;
 	/** Open streams from one address (an IPv4 address, or an IPv6 /64), whoever they belong to. */
 	connectionsPerAddress: number;
-	/** Open streams in all. */
+	/** Open streams in all, of this site's own sessions. Members of other deployments have their own total. */
 	connections: number;
+	/** Open streams of members of other deployments in all, apart from `connections`. */
+	federatedConnections: number;
+	/** The same, through one app (the deployment that vouched for them). */
+	federatedPerApp: number;
+	/** The same, from one app server's address (`addressKey`). */
+	federatedPerAddress: number;
+	/**
+	 * Longest a stream stays open. It is then closed with no reason, and the client reconnects,
+	 * which checks its session again: a session that expired, or was deleted where no sign-out
+	 * was heard, holds no stream for longer than this.
+	 */
+	connectionMaxAgeMs: number;
 	/** How often each stream gets a heartbeat comment. */
 	heartbeatMs: number;
 	/** Longest a pass waits for client calls that are committing. */
@@ -102,6 +114,17 @@ export interface FanoutLimits {
  * still holds at most 64 / 1000 = 6.4% of the streams, so taking them all needs 16 addresses (or
  * /64s), not one machine. An address the site could not read is capped per person and in total
  * only. The address is used for this count alone: never logged, never stored.
+ *
+ * Members of other deployments come through their app's server, so the streams of everyone
+ * using one app share its address, and an app is a name anyone can make up (`did:web` of any
+ * host). They are counted apart: at most `federatedConnections` (250) in all, `federatedPerApp`
+ * (100) per app and `federatedPerAddress` (100) per app server's address, and never against
+ * `connections`, so however many there are, this site's own members still have all of theirs.
+ * 1000 + 250 stays well under Fly's `hard_limit`. 100 lets a busy app's members watch groups
+ * here at once; filling the 250 takes three addresses, and refuses only other apps' members.
+ *
+ * A stream lives at most `connectionMaxAgeMs` (an hour), then reconnects, which checks the
+ * session again: once an hour, a stream is one more request.
  *
  * Memory one person can pin, in the worst case they can arrange:
  * - each stream's unread bytes are at most `queueMaxBytes` (8 MiB): a frame is measured before it
@@ -140,6 +163,10 @@ export const DEFAULT_LIMITS: FanoutLimits = {
 	connectionsPerPerson: 8,
 	connectionsPerAddress: 64,
 	connections: 1_000,
+	federatedConnections: 250,
+	federatedPerApp: 100,
+	federatedPerAddress: 100,
+	connectionMaxAgeMs: 60 * 60_000,
 	heartbeatMs: 20_000,
 	gateWaitMs: 50,
 	retryMs: 1_000
@@ -192,8 +219,17 @@ export interface Connection {
 	readonly sessionId: string;
 	/** The community whose app opened it, taken from that request; null for the platform's site. */
 	readonly community: string | null;
+	/**
+	 * Opened on the community's own domain: it sees that community's groups and nothing else of the
+	 * person's (`own-domain.ts` in the API names each view's rule, and `run` keeps the rows to them).
+	 */
+	readonly ownDomain: boolean;
 	/** What it is counted under per address (`addressKey`); null for an address the site could not read. */
 	readonly addressKey: string | null;
+	/** The app of a member of another deployment, `did:web:<host>`; null for this site's own sessions. */
+	readonly app: string | null;
+	/** `Date.now()` when it opened. */
+	readonly openedAt: number;
 	readonly subs: Map<string, Sub>;
 	/** The `key` of every subscription in `subs`. */
 	readonly keys: Set<string>;
@@ -215,6 +251,7 @@ interface Work {
 	owner: string;
 	did: string;
 	community: string | null;
+	ownDomain: boolean;
 	view: ViewName | null;
 	args: readonly unknown[];
 	users: readonly string[] | null;
@@ -225,7 +262,7 @@ interface Work {
  * The groups a community's app lists to one person (null: nothing narrowed, for tests of the hub
  * alone; the runtime always answers a list). Read at each run, so it is never stale.
  */
-export type LensOf = (community: string | null, did: string) => Lens;
+export type LensOf = (community: string | null, did: string, ownOnly?: boolean) => Lens;
 
 /** One subscription's place in a connection's frame: a part to send (or none: unchanged), and what to do once sent. */
 interface Entry {
@@ -262,6 +299,12 @@ const hashKey = (text: string) => createHash('sha256').update(text).digest('base
 const errorPart = (id: string, message: string) => `{"id":${JSON.stringify(id)},"error":${JSON.stringify(message)}}`;
 /** The largest error part there is, with its comma. */
 const ERROR_PART_MAX = Math.max(...[FAILED, TOO_LARGE, TOO_MUCH].map((m) => byteLength(errorPart('x'.repeat(32), m)) + 1));
+/** Adds `by` to `key`'s count, forgetting a count that reaches 0. */
+function bump(counts: Map<string, number>, key: string, by: number): void {
+	const n = (counts.get(key) ?? 0) + by;
+	if (n > 0) counts.set(key, n);
+	else counts.delete(key);
+}
 const live = ({ conn, sub }: Target) => !conn.closed && conn.subs.get(sub.id) === sub;
 
 /** The Postgres error code, or the error's name: never its message, which may quote a row. */
@@ -304,6 +347,10 @@ export class Fanout {
 	private readonly byDid = new Map<string, Set<Connection>>();
 	/** Open streams by `addressKey`. */
 	private readonly byAddress = new Map<string, number>();
+	/** Open streams of members of other deployments: in all, by app, and by `addressKey`. */
+	private federated = 0;
+	private readonly byApp = new Map<string, number>();
+	private readonly byFederatedAddress = new Map<string, number>();
 	private pending: Change[] = [];
 	private waiters: (() => void)[] = [];
 	private freshCount = 0;
@@ -326,6 +373,7 @@ export class Fanout {
 		this.limits = { ...DEFAULT_LIMITS, ...limits };
 		this.rowsMax = this.limits.queueMaxBytes - FRAME_OVERHEAD - this.limits.subscriptionsPerConnection * ERROR_PART_MAX;
 		this.heartbeat = setInterval(() => {
+			this.closeAged();
 			for (const conn of [...this.connections.values()]) this.send(conn, SSE_HEARTBEAT);
 		}, this.limits.heartbeatMs);
 		(this.heartbeat as { unref?: () => void }).unref?.();
@@ -335,25 +383,39 @@ export class Fanout {
 
 	/**
 	 * Registers a stream for one person and session, from `address` (null: one the site could not
-	 * read). Throws `TooManyConnections` past the bounds.
+	 * read). `app` names the app of a member of another deployment, whose streams are counted apart
+	 * (`federatedConnections`). Throws `TooManyConnections` past the bounds.
 	 */
-	open(did: string, sessionId: string, address: string | null = null, community: string | null = null): Connection {
+	open(did: string, sessionId: string, address: string | null = null, community: string | null = null, app: string | null = null, ownDomain = false): Connection {
 		if (this.stopped) throw new TooManyConnections('The server is restarting. Try again in a moment.', 5);
 		const mine = this.byDid.get(did);
 		if ((mine?.size ?? 0) >= this.limits.connectionsPerPerson) {
 			throw new TooManyConnections('You have too many tabs or devices connected. Close some and try again.', 15);
 		}
 		const fromKey = addressKey(address);
-		if (fromKey !== null && (this.byAddress.get(fromKey) ?? 0) >= this.limits.connectionsPerAddress) {
-			throw new TooManyConnections('Too many live connections are open from your network. Close some tabs, or try again in a minute.', 30);
+		if (app !== null) {
+			if (
+				this.federated >= this.limits.federatedConnections ||
+				(this.byApp.get(app) ?? 0) >= this.limits.federatedPerApp ||
+				(fromKey !== null && (this.byFederatedAddress.get(fromKey) ?? 0) >= this.limits.federatedPerAddress)
+			) {
+				throw new TooManyConnections('Too many members of other servers are connected here. Try again in a minute.', 30);
+			}
+		} else {
+			if (fromKey !== null && (this.byAddress.get(fromKey) ?? 0) >= this.limits.connectionsPerAddress) {
+				throw new TooManyConnections('Too many live connections are open from your network. Close some tabs, or try again in a minute.', 30);
+			}
+			if (this.connections.size - this.federated >= this.limits.connections) throw new TooManyConnections('The server is busy. Try again in a minute.', 30);
 		}
-		if (this.connections.size >= this.limits.connections) throw new TooManyConnections('The server is busy. Try again in a minute.', 30);
 		const conn: Connection = {
 			id: crypto.randomUUID(),
 			did,
 			sessionId,
 			community,
+			ownDomain,
 			addressKey: fromKey,
+			app,
+			openedAt: Date.now(),
 			subs: new Map(),
 			keys: new Set(),
 			people: 0,
@@ -361,7 +423,11 @@ export class Fanout {
 			controller: null,
 			closed: false
 		};
-		if (fromKey !== null) this.byAddress.set(fromKey, (this.byAddress.get(fromKey) ?? 0) + 1);
+		if (app !== null) {
+			this.federated++;
+			bump(this.byApp, app, 1);
+			if (fromKey !== null) bump(this.byFederatedAddress, fromKey, 1);
+		} else if (fromKey !== null) bump(this.byAddress, fromKey, 1);
 		this.connections.set(conn.id, conn);
 		if (mine) mine.add(conn);
 		else this.byDid.set(did, new Set([conn]));
@@ -389,11 +455,11 @@ export class Fanout {
 		const mine = this.byDid.get(conn.did);
 		mine?.delete(conn);
 		if (mine?.size === 0) this.byDid.delete(conn.did);
-		if (conn.addressKey !== null) {
-			const left = (this.byAddress.get(conn.addressKey) ?? 1) - 1;
-			if (left > 0) this.byAddress.set(conn.addressKey, left);
-			else this.byAddress.delete(conn.addressKey);
-		}
+		if (conn.app !== null) {
+			this.federated--;
+			bump(this.byApp, conn.app, -1);
+			if (conn.addressKey !== null) bump(this.byFederatedAddress, conn.addressKey, -1);
+		} else if (conn.addressKey !== null) bump(this.byAddress, conn.addressKey, -1);
 		for (const sub of [...conn.subs.values()]) this.forget(conn, sub);
 		const controller = conn.controller;
 		conn.controller = null;
@@ -409,11 +475,20 @@ export class Fanout {
 		}
 	}
 
-	/** Ends every stream of a person, or of one of their sessions. */
-	closeFor(did: string, sessionId?: string | null): void {
+	/**
+	 * Ends every stream of a person, or of one of their sessions. `lapsed`: the session ran out
+	 * rather than ended, so the client is not told it signed out, and reconnects (and is asked
+	 * for a session again).
+	 */
+	closeFor(did: string, sessionId?: string | null, lapsed = false): void {
 		for (const conn of [...(this.byDid.get(did) ?? [])]) {
-			if (sessionId == null || conn.sessionId === sessionId) this.close(conn, 'signedOut');
+			if (sessionId == null || conn.sessionId === sessionId) this.close(conn, lapsed ? undefined : 'signedOut');
 		}
+	}
+
+	/** Closes the streams older than `connectionMaxAgeMs` at `now`; their clients reconnect. Run with each heartbeat. */
+	closeAged(now = Date.now()): void {
+		for (const conn of [...this.connections.values()]) if (now - conn.openedAt >= this.limits.connectionMaxAgeMs) this.close(conn);
 	}
 
 	stats(): { connections: number; subscriptions: number; people: number } {
@@ -494,7 +569,9 @@ export class Fanout {
 					const args = viewArgs(spec.view, spec.args);
 					// A listing view answers per community, so two apps' streams never share a run.
 					const where = LISTING_VIEWS.has(spec.view) ? `${conn.community ?? ''}\u0000` : '';
-					const key = hashKey(`${conn.did}\u0000${where}${subscriptionKey({ view: spec.view, args })}`);
+					// Narrowed to one community on its own domain, so never sharing a run with a stream that is not.
+					const own = conn.ownDomain ? `own:${conn.community ?? ''}\u0000` : '';
+					const key = hashKey(`${conn.did}\u0000${own}${where}${subscriptionKey({ view: spec.view, args })}`);
 					const chars = (args as readonly unknown[]).reduce<number>((n, a) => n + (typeof a === 'string' ? a.length : 8), 0);
 					sub = { id, view: spec.view, args, users: null, key, chars, scope: null, hash: null, fresh: true, stale: false, settle: null };
 				}
@@ -526,6 +603,10 @@ export class Fanout {
 	/** Why `sub` may not join `conn`, or null. */
 	private refusal(conn: Connection, sub: Sub): string | null {
 		if (conn.keys.has(sub.key)) return 'That is already live on this connection.';
+		if (conn.ownDomain && sub.view) {
+			const refused = viewRefusal(sub.view, sub.args, this.insideOf(conn));
+			if (refused) return refused;
+		}
 		if (sub.users && conn.people + sub.users.length > this.limits.usersPerConnection) {
 			return `At most ${this.limits.usersPerConnection} people can be live on one connection.`;
 		}
@@ -656,7 +737,12 @@ export class Fanout {
 				const hit =
 					sub.fresh ||
 					sub.stale ||
-					changes.some((c) => (sub.users ? mightAffectUsers(c, sub.users) : affects(c, sub.view!, sub.args, conn.did, sub.scope, conn.community)));
+					changes.some(
+						(c) =>
+							(sub.users ? mightAffectUsers(c, sub.users) : affects(c, sub.view!, sub.args, conn.did, sub.scope, conn.community)) ||
+							// A group joined or left the community: what an own-domain stream may see moved, whatever the view.
+							(conn.ownDomain && !sub.users && c.table === 'community' && c.communityId === conn.community)
+					);
 				if (!hit) continue;
 				const work = works.get(sub.key);
 				if (work) work.targets.push({ conn, sub });
@@ -665,6 +751,7 @@ export class Fanout {
 						owner: conn.did,
 						did: conn.did,
 						community: conn.community,
+						ownDomain: conn.ownDomain,
 						view: sub.view,
 						args: sub.args,
 						users: sub.users,
@@ -685,10 +772,33 @@ export class Fanout {
 		return plan.deferred.length > 0;
 	}
 
-	private run(tx: Db, w: Work): Promise<ViewResult> {
+	private async run(tx: Db, w: Work): Promise<ViewResult> {
 		if (w.users) return runUsers(tx, w.users);
+		if (w.ownDomain) {
+			// Every run, not only the first: a group may have left the community since.
+			const own = this.ownGroups(w.community, w.did);
+			const result = await runView(tx, w.view!, w.args as never, w.did, LISTING_VIEWS.has(w.view!) ? own : null);
+			return { ...result, rows: withinRows(w.view!, result.rows, (g) => own.includes(g)) };
+		}
 		const lens = this.lensOf && LISTING_VIEWS.has(w.view!) ? this.lensOf(w.community, w.did) : null;
 		return runView(tx, w.view!, w.args as never, w.did, lens);
+	}
+
+	/** A community's own groups, for a stream on its own domain. None without a lens: nothing is shown rather than everything. */
+	private ownGroups(community: string | null, did: string): readonly string[] {
+		return (this.lensOf && community ? this.lensOf(community, did, true) : null) ?? [];
+	}
+
+	/** The groups an own-domain connection may touch. */
+	ownGroupsOf(conn: Pick<Connection, 'community' | 'did'>): readonly string[] {
+		return this.ownGroups(conn.community, conn.did);
+	}
+
+	/** Whether a group is one a connection may see: any for most, its community's own on its own domain. */
+	insideOf(conn: Pick<Connection, 'ownDomain' | 'community' | 'did'>): (groupDid: string) => boolean {
+		if (!conn.ownDomain) return () => true;
+		const own = this.ownGroups(conn.community, conn.did);
+		return (g) => own.includes(g);
 	}
 
 	/**

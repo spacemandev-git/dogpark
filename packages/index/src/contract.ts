@@ -100,7 +100,11 @@ export interface Views {
   /** My tickets: the QR code text for each event I am going to. */
   my_tickets: { args: []; row: TicketRow };
 
-  /** My newest `limit` notifications. */
+  /**
+   * My newest `limit` notifications, of those about something I may still read: the access
+   * `NOTIFICATION_ACCESS` in `@dogpark/shared` names for each kind. Removed from a group, or from a
+   * channel's roles, I no longer see what I was told of it.
+   */
   my_notifications: { args: [limit: number]; row: NotificationRow };
   /** My notification settings for groups, chats and events. Set through `PUT /api/notify-settings`. */
   my_notify_settings: { args: []; row: NotifySettingRow };
@@ -164,7 +168,9 @@ export interface ClientReducers {
   leave_chat: { chatId: string };
   /**
    * A new key for the same people, by any member of any chat: for a chat someone left, or to
-   * re-seal a chat for a member who replaced their own key. `title` is re-encrypted under it.
+   * re-seal a chat for a member who replaced their own key. From an owner or admin, `title` is
+   * re-encrypted under it; from anyone else it is ignored, and the title stays as it was under the
+   * key it was written with (`ChatRow.titleEpoch`).
    */
   rekey_chat: { chatId: string; newEpoch: number; title: string; keys: WrappedKeyInput[] };
   /** Renames a group chat, by an owner or admin. `title` is encrypted under the current epoch. */

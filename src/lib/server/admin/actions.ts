@@ -13,7 +13,7 @@ import { deleteAccountSessions } from '../core/sessions.ts';
 import type { Account } from '../core/types.ts';
 import { endOAuthSession, type RevokeOAuth } from '../atproto/end.ts';
 import { PdsAdminError, type PdsAdmin } from '../atproto/pds-admin.ts';
-import { signedOut } from '../social/identity/signed-out.ts';
+import { signedOut, suspensionChanged } from '../social/identity/signed-out.ts';
 
 export type AdminActionErrorCode = 'not_found' | 'invalid' | 'no_change' | 'self' | 'is_admin' | 'pds';
 
@@ -90,12 +90,13 @@ export async function suspendAccount(
 		return { account: updated, sessionsEnded };
 	});
 	await endEverywhere(db, result.account.did, options);
+	suspensionChanged();
 	return result;
 }
 
 export async function restoreAccount(db: Db, input: { actorId: string; accountId: string; reason?: string | null }): Promise<Account> {
 	const reason = cleanReason(input.reason, false);
-	return inTransaction(db, async (tx) => {
+	const restored = await inTransaction(db, async (tx) => {
 		const account = await lockAccount(tx, input.accountId);
 		if (!account.isSuspended) throw new AdminActionError('no_change', 'That account is not suspended.');
 		const [updated] = await tx<Account[]>`
@@ -106,6 +107,8 @@ export async function restoreAccount(db: Db, input: { actorId: string; accountId
 		await recordAudit(tx, { actorId: input.actorId, action: 'account.restore', targetAccountId: account.id, detail: { reason } });
 		return updated;
 	});
+	suspensionChanged();
+	return restored;
 }
 
 /** Ends every session of an account, on the platform and in every community, and its OAuth session. */

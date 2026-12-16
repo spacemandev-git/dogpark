@@ -72,7 +72,7 @@ async function refreshCertificates(): Promise<void> {
 function jobs(): Job[] {
 	const list: Job[] = [
 		{ name: 'provisioning', everyMs: MINUTE, firstAfterMs: 15_000, run: sweepProvisioning },
-		{ name: 'housekeeping', everyMs: 60 * MINUTE, firstAfterMs: 2 * MINUTE, run: () => Promise.all([deleteExpired(sql), deleteOldRequests(sql)]).then(() => {}) },
+		{ name: 'housekeeping', everyMs: 60 * MINUTE, firstAfterMs: 2 * MINUTE, run: async () => void (await Promise.all([deleteExpired(sql), deleteOldRequests(sql), (await communitiesReady()).forgetOldMakers()])) },
 		{ name: 'stats', everyMs: 60 * MINUTE, firstAfterMs: MINUTE, run: async () => recordStats(sql, (await communitiesReady()).all()) },
 		// A member handle is a member's: someone who left loses theirs after a grace period (`releaseFormerMembersHandles`).
 		{ name: 'member-handles', everyMs: 10 * MINUTE, firstAfterMs: 5 * MINUTE, run: async () => void (await communitiesReady()).releaseFormerMembersHandles() }

@@ -19,9 +19,11 @@
     isEventAdmin: boolean;
     ondecide: (attendeeDid: string, accept: boolean) => void;
     onundocheckin: (attendeeDid: string) => void;
+    /** Takes a guest off the list; the share link changes, so they cannot come back by it. */
+    onremoveguest: (attendeeDid: string) => void;
   }
 
-  let { event, group, attendees, isEventAdmin, ondecide, onundocheckin }: Props = $props();
+  let { event, group, attendees, isEventAdmin, ondecide, onundocheckin, onremoveguest }: Props = $props();
   type Filter = 'all' | RsvpStatus | 'checkedIn';
   let filter = $state<Filter>('all');
   const count = (f: Filter) => attendees.filter((a) => match(a, f)).length;
@@ -97,6 +99,7 @@
               {#if a.checkedInAt}<Tag tone="success" icon="check">In at {timeOfDay(a.checkedInAt)}</Tag>{/if}
             </span>
             {#if a.checkedInAt}<Button size="sm" variant="ghost" onclick={() => onundocheckin(a.user.did)}>Undo</Button>{/if}
+            {#if a.isGuest}<Button size="sm" variant="ghost" onclick={() => onremoveguest(a.user.did)}>Remove</Button>{/if}
           </li>
         {/each}
       </ul>

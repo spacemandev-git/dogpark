@@ -93,6 +93,32 @@ function mediaRef(raw: unknown): EncryptedMediaRef {
   return ref;
 }
 
+/**
+ * The types a decrypted chat file may be shown as, in a tab of its own: raster pictures and video,
+ * which a browser shows without running anything. The type is the sender's word, so any other
+ * (a page, an SVG, a PDF) is saved as plain bytes instead of opened on the app's origin. The
+ * payload still accepts any type, so older messages keep their files.
+ */
+const OPENABLE = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/ogg',
+]);
+
+/** How a device opens a decrypted chat file: in a tab, as `type`, or (`tab` false) as a download. */
+export function chatFileOpening(ref: Pick<EncryptedMediaRef, 'kind' | 'mime'>): { tab: boolean; type: string } {
+  const mime = ref.mime.toLowerCase();
+  const tab = (ref.kind === 'image' || ref.kind === 'video') && OPENABLE.has(mime) && mime.startsWith(`${ref.kind}/`);
+  return tab ? { tab, type: mime } : { tab, type: 'application/octet-stream' };
+}
+
 function embed(raw: unknown): Embed {
   if (!isRecord(raw)) fail('The link preview is invalid.');
   if (!isHttpUrl(raw.url)) fail('The link preview URL is invalid.');

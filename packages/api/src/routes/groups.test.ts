@@ -322,12 +322,189 @@ describe('member lists', () => {
     expect((await asOutsider(`/api/groups/${secret}/members`, {})).body.members).toEqual([]);
     expect((await asOutsider(`/api/groups/${secret}/members`, { q: 'member' })).body.members).toEqual([]);
     expect((await asOutsider('/api/users/search', { q: 'member', groupDid: secret })).body.users).toEqual([]);
-    // Leaving the group's members out of a search would name them by their absence.
+    // Leaving the group's members out of a search would name them by their absence. (Found through a
+    // group the outsider may read: a private group's members are found by none.)
+    await h.join(member, await h.group(owner, { visibility: 'public' }));
     const plain = (await asOutsider('/api/users/search', { q: 'member' })).body.users;
     expect(plain.map((u: { did: string }) => u.did)).toContain(member.did);
     expect((await asOutsider('/api/users/search', { q: 'member', notMemberOf: secret })).body.users).toEqual(plain);
     // Its own admin, inviting, does get them left out.
     const inviting = await h.request('GET', '/api/users/search', { token: owner.token, query: { q: 'member', notMemberOf: secret } });
     expect(inviting.body.users.map((u: { did: string }) => u.did)).not.toContain(member.did);
+  });
+});
+
+/**
+ * Holds the next call of a gateway method (the first one `when` accepts) after it has done its
+ * work, as a slow host does before it answers. Answers when the call got there, and how to let it go.
+ */
+function holdGateway<K extends keyof Harness['gateway']>(h: Harness, method: K, when: (input: never) => boolean = () => true) {
+  const real = (h.gateway[method] as (input: never) => Promise<unknown>).bind(h.gateway);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let arrived!: () => void;
+  const reached = new Promise<void>((resolve) => (arrived = resolve));
+  let held = false;
+  (h.gateway as unknown as Record<string, unknown>)[method as string] = async (input: never) => {
+    const out = await real(input);
+    if (!held && when(input)) {
+      held = true;
+      arrived();
+      await gate;
+    }
+    return out;
+  };
+  return { reached, release: () => release() };
+}
+
+describe('a change on its way is not undone by what it read before', () => {
+  test('a slow rename does not make public again a group made private meanwhile', async () => {
+    const { h, owner, member, outsider } = await setup();
+    const did = await h.group(owner, { visibility: 'public' });
+    await h.join(member, did);
+    await giveRole(h, owner, did, member, ['admin']);
+    const hold = holdGateway(h, 'updateGroup', (x: { name?: string }) => x.name === 'New name');
+    const rename = h.request('PATCH', `/api/groups/${did}`, { token: member.token, body: { name: 'New name' } });
+    await hold.reached;
+    expect((await h.request('PATCH', `/api/groups/${did}`, { token: owner.token, body: { visibility: 'private', listed: false } })).status).toBe(200);
+    hold.release();
+    expect((await rename).status).toBe(200);
+    expect(h.index.getGroup(did)).toMatchObject({ name: 'New name', visibility: 'private', listed: false });
+    expect((await h.request('GET', `/api/groups/${did}/members`, { token: outsider.token })).body.members).toEqual([]);
+  });
+
+  test('a role change on its way does not bring back a member removed meanwhile', async () => {
+    const { h, owner, member } = await setup();
+    const did = await h.group(owner, { visibility: 'private', joinPolicy: 'invite', listed: false });
+    await h.join(member, did, owner);
+    await h.request('PUT', `/api/groups/${did}/roles`, { token: owner.token, body: role('Helpers', []) });
+    const hold = holdGateway(h, 'setMemberRoles');
+    const change = h.request('PUT', `/api/groups/${did}/members/roles`, { token: owner.token, body: { memberDid: member.did, roles: ['helpers'] } });
+    await hold.reached;
+    expect((await h.request('DELETE', `/api/groups/${did}/members`, { token: owner.token, query: { memberDid: member.did } })).status).toBe(200);
+    hold.release();
+    await change;
+    expect(h.index.getMembership(did, member.did)).toBeUndefined();
+    expect((await h.request('GET', `/api/groups/${did}`, { token: member.token })).status).toBe(404);
+  });
+});
+
+describe('rules a group keeps', () => {
+  test('the only admin cannot take the admin role from themselves, nor have it taken', async () => {
+    const { h, owner, member } = await setup();
+    const did = await h.group(owner);
+    await h.join(member, did);
+    const self = await h.request('PUT', `/api/groups/${did}/members/roles`, { token: owner.token, body: { memberDid: owner.did, roles: [] } });
+    expect(self.status).toBe(409);
+    expect(self.body.message).toBe('You are the only admin. Make someone else an admin first.');
+    expect(JSON.parse(h.index.getMembership(did, owner.did)!.roles)).toContain('admin');
+    // With a second admin, either may step down.
+    await giveRole(h, owner, did, member, ['admin']);
+    await giveRole(h, owner, did, owner, []);
+    expect(JSON.parse(h.index.getMembership(did, owner.did)!.roles)).not.toContain('admin');
+  });
+
+  test('asking to join a hidden group tells a stranger nothing, the group’s name least of all', async () => {
+    const { h, owner, outsider } = await setup();
+    for (const joinPolicy of ['approval', 'invite'] as const) {
+      const did = await h.group(owner, { visibility: 'private', listed: false, joinPolicy });
+      const join = await h.request('POST', `/api/groups/${did}/join`, { token: outsider.token, body: {} });
+      expect(join.status).toBe(404);
+      expect(join.body.message).toBe((await h.request('POST', '/api/groups/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/join', { token: outsider.token, body: {} })).body.message);
+      expect((await h.request('GET', `/api/groups/${did}`, { token: outsider.token })).status).toBe(404);
+      expect(h.index.getJoinRequest(did, outsider.did)).toBeUndefined();
+    }
+    // A listed one still takes requests.
+    const listed = await h.group(owner, { visibility: 'private', listed: true, joinPolicy: 'approval' });
+    expect((await h.request('POST', `/api/groups/${listed}/join`, { token: outsider.token, body: {} })).body).toEqual({ status: 'pending' });
+  });
+
+  test('an invite past its time is not accepted, nor shown as one, whatever the group host keeps', async () => {
+    const { h, owner, member } = await setup();
+    const did = await h.group(owner, { visibility: 'private', joinPolicy: 'invite', listed: false });
+    await h.request('POST', `/api/groups/${did}/invites`, { token: owner.token, body: { did: member.did } });
+    h.clock.now += 31 * 24 * 60 * 60 * 1000;
+    expect((await h.request('GET', `/api/groups/${did}`, { token: member.token })).status).toBe(404);
+    expect((await h.request('POST', '/api/invites/respond', { token: member.token, body: { groupDid: did, accept: true } })).status).toBe(404);
+    expect(h.index.getMembership(did, member.did)).toBeUndefined();
+    // Declining it is still fine.
+    expect((await h.request('POST', '/api/invites/respond', { token: member.token, body: { groupDid: did, accept: false } })).status).toBe(200);
+  });
+
+  test('deleting a role needs every power it carries, as editing them away does', async () => {
+    const { h, owner, member, outsider } = await setup();
+    const did = await h.group(owner);
+    await h.join(member, did);
+    await h.join(outsider, did);
+    await h.request('PUT', `/api/groups/${did}/roles`, { token: owner.token, body: role('Editors', ['manageGroup']) });
+    await h.request('PUT', `/api/groups/${did}/roles`, { token: owner.token, body: role('Safety', ['moderate']) });
+    await giveRole(h, owner, did, member, ['editors']);
+    await giveRole(h, owner, did, outsider, ['safety']);
+    const del = await h.request('DELETE', `/api/groups/${did}/roles`, { token: member.token, query: { roleId: 'safety' } });
+    expect(del.status).toBe(403);
+    expect(del.body.message).toBe('You cannot delete a role with powers you do not have.');
+    expect(JSON.parse(h.index.getMembership(did, outsider.did)!.roles)).toContain('safety');
+    expect((await h.request('DELETE', `/api/groups/${did}/roles`, { token: owner.token, query: { roleId: 'safety' } })).status).toBe(200);
+  });
+
+  test('a channel’s readers are changed only by someone who can read it', async () => {
+    const { h, owner, member, outsider } = await setup();
+    const did = await h.group(owner);
+    await h.join(member, did);
+    await h.join(outsider, did);
+    await h.request('PUT', `/api/groups/${did}/roles`, { token: owner.token, body: role('Crew', ['manageChannels']) });
+    await h.request('PUT', `/api/groups/${did}/roles`, { token: owner.token, body: role('Board', []) });
+    await giveRole(h, owner, did, member, ['crew']);
+    await giveRole(h, owner, did, outsider, ['board']);
+    const { channelId } = (await h.request('POST', '/api/channels', { token: owner.token, body: { groupDid: did, name: 'board', readRoles: ['board'] } })).body;
+    const open = await h.request('PATCH', '/api/channels', { token: member.token, body: { channelId, readRoles: [] } });
+    expect(open.status).toBe(403);
+    expect(JSON.parse(h.index.getChannel(channelId)!.readRoles)).toEqual(['board']);
+    expect((await h.request('POST', '/api/channels/messages', { token: member.token, body: { channelId, text: 'hi' } })).status).toBe(403);
+    // Its name they may still change; and a reader with the power changes who reads it.
+    expect((await h.request('PATCH', '/api/channels', { token: member.token, body: { channelId, name: 'board room' } })).status).toBe(200);
+    expect((await h.request('PATCH', '/api/channels', { token: owner.token, body: { channelId, readRoles: [] } })).status).toBe(200);
+  });
+
+  test('removing a member gives the group’s shared events new links', async () => {
+    const { h, owner, member } = await setup();
+    const did = await h.group(owner, { visibility: 'private', joinPolicy: 'invite', listed: false });
+    await h.join(member, did, owner);
+    const startsAt = new Date(h.clock.now + 86_400_000).toISOString();
+    const event = (await h.request('POST', '/api/events', { token: owner.token, body: { groupDid: did, name: 'Dinner', startsAt, timezone: 'UTC', showAttendees: true, shareable: true } })).body.uri;
+    const token = h.index.getEvent(event)!.shareToken;
+    await h.request('DELETE', `/api/groups/${did}/members`, { token: owner.token, query: { memberDid: member.did } });
+    expect(h.index.getEvent(event)!.shareToken).not.toBe(token);
+    expect((await h.request('POST', '/api/events/rsvp', { token: member.token, body: { shareToken: token, status: 'interested' } })).status).toBe(404);
+    expect(h.index.getRsvp(event, member.did)).toBeUndefined();
+  });
+});
+
+describe('a suspended community’s groups', () => {
+  test('are closed from every community’s app, except to leave; restoring opens them as they were', async () => {
+    const { h, owner, member, outsider } = await setup();
+    h.communities.add({ id: 'other', name: 'Other' });
+    const did = await h.group(owner, { visibility: 'public' });
+    await h.join(member, did);
+    const post = (await h.request('POST', '/api/posts', { token: member.token, body: { groupDid: did, text: 'before' } })).body.uri;
+    expect(post).toBeString();
+    h.communities.setStatus('test', 'suspended');
+    for (const community of ['test', 'other']) {
+      for (const user of [owner, member, outsider]) {
+        expect((await h.request('GET', `/api/groups/${did}`, { token: user.token, community })).status).toBe(404);
+        expect((await h.request('GET', `/api/groups/${did}/members`, { token: user.token, community })).status).toBe(404);
+      }
+    }
+    expect((await h.request('POST', '/api/posts', { token: member.token, community: 'other', body: { groupDid: did, text: 'during' } })).status).toBe(404);
+    expect((await h.request('PATCH', `/api/groups/${did}`, { token: owner.token, community: 'other', body: { name: 'Taken over' } })).status).toBe(404);
+    expect((await h.request('POST', `/api/groups/${did}/join`, { token: outsider.token, community: 'other', body: {} })).status).toBe(404);
+    // Nothing is deleted, and leaving still works.
+    expect(await h.index.getPost(post)).toBeDefined();
+    expect((await h.request('POST', `/api/groups/${did}/leave`, { token: member.token, community: 'other' })).status).toBe(200);
+    expect(h.index.getMembership(did, member.did)).toBeUndefined();
+
+    h.communities.setStatus('test', 'active');
+    expect((await h.request('GET', `/api/groups/${did}`, { token: owner.token })).body.viewer.status).toBe('member');
+    expect((await h.request('POST', '/api/posts', { token: owner.token, body: { groupDid: did, text: 'after' } })).status).toBe(200);
   });
 });

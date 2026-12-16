@@ -10,7 +10,8 @@ export function safeReturnTo(value: string | null | undefined, fallback = '/'): 
 	}
 	try {
 		const url = new URL(value, 'http://site.invalid');
-		if (url.origin !== 'http://site.invalid') return fallback;
+		// `/.//evil.example` resolves to the path `//evil.example`, which a browser reads as another host.
+		if (url.origin !== 'http://site.invalid' || url.pathname.startsWith('//')) return fallback;
 		return url.pathname + url.search;
 	} catch {
 		return fallback;

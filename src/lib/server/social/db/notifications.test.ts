@@ -1,10 +1,11 @@
 /**
  * Storing a notification: the recipient's setting decides (off / app / push), nobody hears of
- * their own doing, and a person keeps their newest 500.
+ * their own doing or of what they may not read, a person keeps their newest 500, and no one person
+ * or group can flood them.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { notifySettingsJson, GROUP_NOTIFY_DEFAULTS, EVENT_NOTIFY_DEFAULTS, type NotificationKind } from '@dogpark/shared';
+import { notifySettingsJson, GROUP_NOTIFY_DEFAULTS, EVENT_NOTIFY_DEFAULTS, NOTIFY_BOUNDS, type NotificationKind } from '@dogpark/shared';
 import type { NotificationInput } from '@dogpark/index';
 import { createTestDb, type TestDb } from '../../db/testing.ts';
 import { noopSink, recordingSink, withChanges } from './changes.ts';
@@ -13,7 +14,17 @@ import { addNotification, NOTIFICATIONS_KEPT } from './notifications.ts';
 let t: TestDb;
 beforeAll(async () => {
 	t = await createTestDb('social_notify');
+	// The recipients below are members of the groups they hear of: a notification reaches only
+	// someone who may read what it is about (tested on its own further down).
+	await t.sql`INSERT INTO social_groups (did, visibility) VALUES ('g', 'private'), ('g-other', 'private')`;
+	for (const who of ['r', 'settings', 'defaults', 'always', 'event', 'busy', 'busy-p', 'busy-q']) await member(`did:plc:${who}`, 'g');
+	await member('did:plc:settings', 'g-other');
 });
+
+async function member(did: string, groupDid: string, roles: string[] = []) {
+	await t.sql`INSERT INTO social_memberships (group_did, member_did, roles) VALUES (${groupDid}, ${did}, ${JSON.stringify(roles)})
+	            ON CONFLICT (group_did, member_did) DO UPDATE SET roles = EXCLUDED.roles`;
+}
 afterAll(() => t?.drop());
 
 const store = (item: NotificationInput) => withChanges(t.sql, noopSink, (tx, changes) => addNotification(tx, changes, item));
@@ -140,5 +151,84 @@ describe('addNotification', () => {
 			await store(item({ recipientDid: who, createdAt: 60_000 }));
 			expect(await countFor(who)).toBe(NOTIFICATIONS_KEPT);
 		}
+	});
+});
+
+describe('only to someone who may read what it is about', () => {
+	const board = 'at:space/gp/space.dogpark.board/self/did:plc:a/space.dogpark.post/1';
+	const inChannel = (skey: string) => `at:space/gp/space.dogpark.channel/${skey}/did:plc:a/space.dogpark.message/1`;
+
+	beforeAll(async () => {
+		await t.sql`INSERT INTO social_groups (did, visibility) VALUES ('gp', 'private'), ('gpub', 'public')`;
+		await t.sql`INSERT INTO social_channels (id, group_did, read_roles) VALUES
+			('at:space/gp/space.dogpark.channel/open', 'gp', '[]'), ('at:space/gp/space.dogpark.channel/core', 'gp', '["core"]')`;
+		await t.sql`INSERT INTO social_events (uri, group_did) VALUES ('at://e/gp', 'gp')`;
+		await member('did:plc:in', 'gp');
+		await member('did:plc:core', 'gp', ['core']);
+	});
+
+	test('a private group: members only; a public one: its readers; invites and admissions: anyone', async () => {
+		const at = (recipientDid: string, over: Partial<NotificationInput>) => store(item({ recipientDid, groupDid: 'gp', subjectUri: board, ...over }));
+		expect(await at('did:plc:in', { kind: 'reply' })).not.toBeNull();
+		expect(await at('did:plc:gone', { kind: 'reply' })).toBeNull();
+		expect(await at('did:plc:gone', { kind: 'mention' })).toBeNull();
+		expect(await at('did:plc:gone', { kind: 'eventRsvp', subjectUri: 'at://e/gp' })).toBeNull();
+		expect(await at('did:plc:gone', { kind: 'joinRequest' })).toBeNull();
+		expect(await at('did:plc:gone', { kind: 'invite', subjectUri: 'gp' })).not.toBeNull();
+		expect(await at('did:plc:gone', { kind: 'joinApproved', subjectUri: 'gp' })).not.toBeNull();
+		expect(await at('did:plc:gone', { kind: 'chatAdded', groupDid: '' })).not.toBeNull();
+		expect(await at('did:plc:gone', { kind: 'mention', groupDid: 'gpub', subjectUri: 'at:space/gpub/space.dogpark.board/self/x/y/1' })).not.toBeNull();
+	});
+
+	test('a channel message: only those its roles let in', async () => {
+		const at = (recipientDid: string, skey: string) => store(item({ recipientDid, kind: 'reply', groupDid: 'gp', subjectUri: inChannel(skey) }));
+		expect(await at('did:plc:in', 'open')).not.toBeNull();
+		expect(await at('did:plc:in', 'core')).toBeNull();
+		expect(await at('did:plc:core', 'core')).not.toBeNull();
+		expect(await at('did:plc:in', 'deleted')).toBeNull();
+	});
+
+	test('event news: members, and guests who answered', async () => {
+		const at = (recipientDid: string) => store(item({ recipientDid, kind: 'eventUpdated', groupDid: 'gp', subjectUri: 'at://e/gp' }));
+		expect(await at('did:plc:guest')).toBeNull();
+		await t.sql`INSERT INTO social_rsvps (event_uri, attendee_did, status, is_guest) VALUES ('at://e/gp', 'did:plc:guest', 'going', true)`;
+		expect(await at('did:plc:guest')).not.toBeNull();
+		expect(await at('did:plc:in')).not.toBeNull();
+	});
+});
+
+describe('nobody can flood someone’s notifications', () => {
+	test('the same notice again while unread replaces the first, without another push', async () => {
+		const who = 'did:plc:r';
+		const again = item({ recipientDid: who, kind: 'joinRequest', subjectUri: 'g', actorDid: 'did:plc:asker', preview: 'Let me in' });
+		const before = await countFor(who);
+		expect((await store(again))?.push).toBe(true);
+		const second = await store({ ...again, preview: 'Please' });
+		expect(second?.push).toBe(false);
+		expect(await countFor(who)).toBe(before + 1);
+		await t.sql`UPDATE social_notifications SET read_at = 1 WHERE id = ${second!.row.id}`;
+		expect((await store(again))?.push).toBe(true);
+	});
+
+	test(`one actor keeps at most ${NOTIFY_BOUNDS.keptPerActor} and one group ${NOTIFY_BOUNDS.keptPerGroup} of someone’s notifications`, async () => {
+		const who = 'did:plc:busy';
+		await t.sql`DELETE FROM social_notifications WHERE recipient_did = ${who}`;
+		await store(item({ recipientDid: who, actorDid: 'did:plc:friend', subjectUri: 'at://c/friend' }));
+		for (let i = 0; i < NOTIFY_BOUNDS.keptPerActor + 5; i++) await store(item({ recipientDid: who, actorDid: 'did:plc:loud', subjectUri: `at://c/loud-${i}` }));
+		const [loud] = await t.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM social_notifications WHERE recipient_did = ${who} AND actor_did = 'did:plc:loud'`;
+		expect(loud!.n).toBe(NOTIFY_BOUNDS.keptPerActor);
+		for (let i = 0; i < NOTIFY_BOUNDS.keptPerGroup; i++) await store(item({ recipientDid: who, actorDid: `did:plc:alt-${i % 40}`, subjectUri: `at://c/alt-${i}` }));
+		expect(await countFor(who)).toBe(NOTIFY_BOUNDS.keptPerGroup);
+		// Someone else's in another group is still there.
+		await store(item({ recipientDid: who, groupDid: '', kind: 'chatAdded', subjectUri: 'chat-1' }));
+		expect(await countFor(who)).toBe(NOTIFY_BOUNDS.keptPerGroup + 1);
+	});
+
+	test(`one person tells another of at most ${NOTIFY_BOUNDS.mentionsPerWindow} mentions in a window`, async () => {
+		const who = 'did:plc:defaults';
+		const mention = (i: number, createdAt: number) => store(item({ recipientDid: who, kind: 'mention', actorDid: 'did:plc:pest', subjectUri: `at://m/${i}`, createdAt }));
+		for (let i = 0; i < NOTIFY_BOUNDS.mentionsPerWindow; i++) expect(await mention(i, 10_000 + i)).not.toBeNull();
+		expect(await mention(99, 10_100)).toBeNull();
+		expect(await mention(100, 10_100 + NOTIFY_BOUNDS.mentionWindowMs)).not.toBeNull();
 	});
 });

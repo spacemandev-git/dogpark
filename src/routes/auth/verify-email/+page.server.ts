@@ -10,10 +10,10 @@
  * offers "check again" (/account's `recheck`).
  */
 
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { PDS_URL } from '$app/env/private';
 import { signInPolicy } from '#lib/server/config.ts';
-import { completeSignIn, normalizeOrigin } from '#lib/server/core/signin.ts';
+import { BlockedError, completeSignIn, normalizeOrigin } from '#lib/server/core/signin.ts';
 import { sql } from '#lib/server/db/index.ts';
 import { requirePlatform, requireUser, safeReturnTo } from '#lib/server/guards.ts';
 import {
@@ -101,7 +101,12 @@ export const actions: Actions = {
 
 		// Read it back rather than assume: completeSignIn decides from what the PDS now says.
 		const { identity } = await describeAccount(oauth, session);
-		await completeSignIn(sql, identity, signInPolicy);
+		try {
+			await completeSignIn(sql, identity, signInPolicy);
+		} catch (err) {
+			if (err instanceof BlockedError) error(403, err.message);
+			throw err;
+		}
 		redirect(303, safeReturnTo(String(form.get('returnTo') ?? ''), '/account'));
 	}
 };

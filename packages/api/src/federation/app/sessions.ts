@@ -10,11 +10,11 @@
  * Signing out here, or a ban, forgets the sessions and ends their streams.
  */
 
-import { FEDERATION_NSID, FEDERATION_VERSION, type CreateFederationSessionRequest, type FederationTerms } from '@dogpark/shared';
+import { FEDERATION_NSID, FEDERATION_VERSION, serviceDidOf, type CreateFederationSessionRequest, type FederationTerms } from '@dogpark/shared';
 import type { Gateway } from '../../atproto/gateway.ts';
 import type { Logger, Secrets } from '../../context.ts';
 import { ApiError } from '../../errors.ts';
-import { unreachable, type HomeClient } from './client.ts';
+import { misbehaved, unreachable, type HomeClient } from './client.ts';
 
 export interface Member {
   did: string;
@@ -68,10 +68,16 @@ export function createHomeSessions(deps: SessionsDeps) {
   const keyOf = (member: Member, home: string) => `${member.did}\n${member.sessionId}\n${home}`;
 
   async function create(member: Member, home: string): Promise<Held> {
-    const { service } = await client.describe(home);
+    // The token is for the host we meant to call, never for whatever deployment its answer names: a
+    // home that later describes itself as another deployment (this one included) would otherwise be
+    // handed a token it could use there as the member.
+    const aud = serviceDidOf(home);
+    if (aud === deps.app) throw unreachable(home);
+    const { home: described, service } = await client.describe(home);
+    if (described !== home || service.service !== aud) throw misbehaved(home, 'it says it is another deployment');
     const terms = service.terms ? await deps.termsOf(member.did, home) : null;
     if (service.terms && terms !== service.terms.version) throw new TermsNeeded(home, service.terms);
-    const vouch = await deps.gateway.serviceAuth({ actor: member.did, aud: service.service, lxm: FEDERATION_NSID.createSession });
+    const vouch = await deps.gateway.serviceAuth({ actor: member.did, aud, lxm: FEDERATION_NSID.createSession });
     const profile = deps.profileOf(member.did);
     const body: CreateFederationSessionRequest = {
       version: FEDERATION_VERSION,

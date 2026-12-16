@@ -8,6 +8,7 @@
  * counted across everyone as they land, and image and ffmpeg work run in short queues.
  */
 
+import { canReadGroup, canUseChannel, hasPowerIn, isClosed } from '../domain/access.ts';
 import { limitReached, requireFileRoom } from '../domain/community.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ import {
   type MediaRef,
   type MediaStatus,
 } from '@dogpark/shared';
-import type { MediaRow } from '@dogpark/index';
+import type { MediaCarrier, MediaRow } from '@dogpark/index';
 import type { Deps, MediaScope, MediaService } from '../context.ts';
 import { ApiError, forbidden, invalid, notFound } from '../errors.ts';
 import { stopReading } from '../http/streams.ts';
@@ -49,19 +50,38 @@ export interface MediaOptions {
 export const encryptedMaxBytes = (attachmentMax: number): number => attachmentMax + 1 + 16 * (Math.ceil(attachmentMax / 65536) + 1);
 
 const TEXT_FIELD_MAX = 2048;
+/**
+ * The text fields an upload form may have, each at most once. Anything else is refused as it
+ * arrives: the fields are kept in memory, so their number and total are bounded, not only each one.
+ */
+const TEXT_FIELDS = new Set(['scopeKind', 'scopeId', 'alt']);
+/** Bytes of all the text fields together: alt text at its longest, in any script, and the rest. */
+const TEXT_FIELDS_MAX_BYTES = 8 * 1024;
 const NAME_MAX = 200;
+/** Files whose carrier is remembered (`carrierOf`), and how long "carried by nothing" is. */
+const CARRIERS_KEPT = 20_000;
+const CARRIER_UNKNOWN_MS = 60_000;
 
 export interface MediaCore {
   readonly deps: MediaBase;
   readonly storage: MediaStorage;
   readonly limits: { attachment: number; hard: number; encrypted: number };
-  canRead(row: MediaRow, did: string): boolean;
+  /** Whether `did` may read the file: its scope, and for a group's file the post, comment or message that carries it. */
+  canRead(row: MediaRow, did: string): Promise<boolean>;
   sharedBanner(row: MediaRow, token: string): boolean;
   info(row: MediaRow): MediaInfo;
   /** `onReceived` is called once the whole file has arrived, before the work on it starts. */
-  upload(did: string, body: ReadableStream<Uint8Array>, boundary: string, onReceived?: () => void): Promise<MediaInfo>;
+  upload(did: string, body: ReadableStream<Uint8Array>, boundary: string, onReceived?: () => void, options?: UploadOptions): Promise<MediaInfo>;
   uploadEncrypted(did: string, chatId: string, kind: string, body: ReadableStream<Uint8Array>): Promise<{ id: string }>;
   service: MediaService;
+}
+
+export interface UploadOptions {
+  /**
+   * Whether the `profile` scope may be used. False for a member of another deployment: their
+   * profile is at their own app, and a profile file here would be storage nobody counts.
+   */
+  profile?: boolean;
 }
 
 /** Media services made here carry their core, so the routes reuse the same storage and queue. */
@@ -121,13 +141,57 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
     }
   }
 
-  function canRead(row: MediaRow, did: string): boolean {
+  /**
+   * Which post, comment or channel message carries a group's file. Found once and kept: content
+   * never moves, and a file goes when what carried it does. Not found is kept a minute only, since
+   * content can reach the index after a file is first asked for.
+   */
+  const carriers = new Map<string, { carrier: MediaCarrier | null; at: number }>();
+  async function carrierOf(row: MediaRow): Promise<MediaCarrier | null> {
+    const known = carriers.get(row.id);
+    if (known && (known.carrier || now() - known.at < CARRIER_UNKNOWN_MS)) return known.carrier;
+    const carrier = (await index.findMediaCarrier(row.scopeId, row.ownerDid, row.id)) ?? null;
+    if (carriers.size >= CARRIERS_KEPT) carriers.delete(carriers.keys().next().value!);
+    carriers.set(row.id, { carrier, at: now() });
+    return carrier;
+  }
+
+  /** Whether `did` may see the content carrying a file: not hidden from them, and in a channel they may read. */
+  async function mayReadCarrier(row: MediaRow, did: string): Promise<boolean> {
+    const group = index.getGroup(row.scopeId);
+    const url = RAW_PATHS.media(row.id);
+    // A group's own pictures and its events' banners are not in any post.
+    if (group && (group.avatarUrl === url || group.bannerUrl === url)) return true;
+    if (index.listEvents(row.scopeId).some((event) => event.bannerUrl === url)) return true;
+    const carrier = await carrierOf(row);
+    if (!carrier) return true;
+    // As the views show content: a hidden one only to its author (the file's owner) and to moderators.
+    const moderator = () => hasPowerIn(index, row.scopeId, did, 'moderate');
+    if (carrier.kind === 'post') {
+      const post = await index.getPost(carrier.uri);
+      return !post?.hidden || moderator();
+    }
+    if (carrier.kind === 'comment') {
+      const comment = await index.getComment(carrier.uri);
+      const post = comment ? await index.getPost(comment.postUri) : undefined;
+      return !(comment?.hidden || post?.hidden) || moderator();
+    }
+    const message = await index.getChannelMessage(carrier.uri);
+    if (!message) return true;
+    const channel = index.getChannel(message.channelId);
+    if (!channel || !canUseChannel(index, channel, did)) return false;
+    return !message.hidden || moderator();
+  }
+
+  async function canRead(row: MediaRow, did: string): Promise<boolean> {
     if (row.ownerDid === did) return true;
     if (row.scopeKind === 'profile') return true;
     if (row.scopeKind === 'chat') return index.getChatMember(row.scopeId, did) !== undefined;
     if (row.scopeKind === 'group') {
-      if (index.getMembership(row.scopeId, did)) return true;
-      if (index.getGroup(row.scopeId)?.visibility === 'public') return true;
+      // A suspended community's groups are closed, files included.
+      if (isClosed(index, row.scopeId)) return false;
+      const group = index.getGroup(row.scopeId);
+      if (group && canReadGroup(index, group, did)) return mayReadCarrier(row, did);
       // Someone who came to one of the group's events by its share link sees that event's banner,
       // and nothing else of the group's.
       const url = RAW_PATHS.media(row.id);
@@ -140,7 +204,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
   function sharedBanner(row: MediaRow, token: string): boolean {
     if (!token || token.length > 128 || row.scopeKind !== 'group') return false;
     const event = index.getEventByShareToken(token);
-    return !!event && event.shareable && event.bannerUrl === RAW_PATHS.media(row.id);
+    return !!event && event.shareable && event.bannerUrl === RAW_PATHS.media(row.id) && !isClosed(index, event.groupDid);
   }
 
   function info(row: MediaRow): MediaInfo {
@@ -175,15 +239,18 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
     return hasher.digest('hex');
   }
 
-  function authorizeUpload(did: string, scopeKind: string, scopeId: string): { kind: 'group' | 'profile'; id: string } {
+  function authorizeUpload(did: string, scopeKind: string, scopeId: string, profile: boolean): { kind: 'group' | 'profile'; id: string } {
     if (scopeKind === 'chat') {
       throw invalid('Files in encrypted chats are encrypted on your device and sent through the encrypted upload.');
     }
-    if (scopeKind === 'profile') return { kind: 'profile', id: '' };
+    if (scopeKind === 'profile') {
+      if (!profile) throw forbidden('Files for your profile go to your own app, not to this one.');
+      return { kind: 'profile', id: '' };
+    }
     if (scopeKind !== 'group') throw invalid('Say where this file will be posted: a group or your profile.');
     if (!scopeId || scopeId.length > 256) throw invalid('Say which group this file is for.');
     if (!index.getGroup(scopeId)) throw notFound('That group');
-    if (!index.getMembership(scopeId, did)) throw forbidden('Only members of this group can attach files to it.');
+    if (!index.getMembership(scopeId, did) || isClosed(index, scopeId)) throw forbidden('Only members of this group can attach files to it.');
     return { kind: 'group', id: scopeId };
   }
 
@@ -211,14 +278,16 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
     throw new ApiError('UnsupportedMedia', 'This kind of file cannot be attached, or its contents could not be recognised.');
   }
 
-  const upload: MediaCore['upload'] = (did, body, boundary, onReceived) => underway(did, (take) => receive(did, body, boundary, take, onReceived));
+  const upload: MediaCore['upload'] = (did, body, boundary, onReceived, options) =>
+    underway(did, (take) => receive(did, body, boundary, take, onReceived, options?.profile ?? true));
 
   async function receive(
     did: string,
     body: ReadableStream<Uint8Array>,
     boundary: string,
     take: (bytes: number) => void,
-    onReceived?: () => void,
+    onReceived: (() => void) | undefined,
+    profile: boolean,
   ): Promise<MediaInfo> {
     const work = await mkdtemp(join(tmpRoot, 'dogpark-upload-'));
     try {
@@ -227,6 +296,8 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
       let file: { name: string; contentType: string; size: number } | null = null;
       let place: ReturnType<typeof authorizeUpload> | null = null;
       let sink: ReturnType<ReturnType<typeof Bun.file>['writer']> | null = null;
+      const seen = new Set<string>();
+      let textBytes = 0;
 
       try {
         await readMultipart(body, boundary, (part): PartSink => {
@@ -234,7 +305,7 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
           if (file) throw invalid('Attach one file per upload.');
           // Where the file goes comes before the file in the form, and is checked before a byte
           // of it is kept: someone who may not post there does not get to fill the disk first.
-          place = authorizeUpload(did, fields.scopeKind ?? '', fields.scopeId ?? '');
+          place = authorizeUpload(did, fields.scopeKind ?? '', fields.scopeId ?? '', profile);
           const current = { name: part.filename, contentType: part.contentType, size: 0 };
           file = current;
           const groupDid = place.kind === 'group' ? place.id : null;
@@ -268,10 +339,15 @@ export function createMediaCore(deps: MediaBase, options: MediaOptions = {}): Me
           };
         }
         const name = part.name;
+        if (part.name === 'file') throw invalid('Choose a file to upload.');
+        if (!TEXT_FIELDS.has(name) || seen.has(name)) throw invalid('The upload form has fields it should not have. Try again.');
+        seen.add(name);
         const decoder = new TextDecoder();
         let value = '';
         return {
           write(chunk) {
+            textBytes += chunk.length;
+            if (textBytes > TEXT_FIELDS_MAX_BYTES) throw invalid('The upload form is too long.');
             value += decoder.decode(chunk, { stream: true });
             if (value.length > TEXT_FIELD_MAX) throw invalid(`The ${name || 'form'} field is too long.`);
           },

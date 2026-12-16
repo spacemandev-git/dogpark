@@ -5,6 +5,7 @@
  * PNG becomes WebP. Same bounds as account pictures (`account/avatar.ts`).
  */
 
+import { imageQueue } from '@dogpark/api';
 import sharp from 'sharp';
 import type { IconInput } from '@dogpark/communities';
 
@@ -19,6 +20,12 @@ export class IconError extends Error {}
 export async function processIcon(input: Uint8Array): Promise<IconInput> {
 	if (input.byteLength === 0) throw new IconError('Choose an image to upload.');
 	if (input.byteLength > ICON_MAX_UPLOAD) throw new IconError('That image is over 5 MB. Choose a smaller one.');
+	// Decoding takes memory in proportion to the picture, so it waits its turn with every other picture the server decodes.
+	if (!imageQueue.canAccept()) throw new IconError('Lots of pictures are being processed right now. Try again in a minute.');
+	return imageQueue.run(() => decode(input));
+}
+
+async function decode(input: Uint8Array): Promise<IconInput> {
 	const options = { limitInputPixels: 50_000_000, failOn: 'error' as const };
 	let format: string | undefined;
 	try {

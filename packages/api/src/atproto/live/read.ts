@@ -17,12 +17,15 @@ import {
 import { createDidResolver } from '@atproto/oauth-client';
 import { BUILTIN_ROLES, isDid, JOIN_POLICIES, NSID, SELF, spaceUri, type JoinPolicy, type SpaceRef } from '@dogpark/shared';
 import type { GroupMemberState, GroupRoleState, GroupState, SpaceRecord } from '../gateway.ts';
+import type { Logger } from '../../context.ts';
 import type { ActorAgent } from './agents.ts';
 import type { GroupHost } from './host.ts';
 import { isPublicRead, readRolesOf } from './policies.ts';
 import { isXrpcError } from './xrpc.ts';
 
 type SpaceRefString = Parameters<typeof SpaceReader.openSpace>[1];
+/** `listWriters` names a repo still in the space with this type, one removed with another. */
+const REPO_WRITE = 'com.atproto.space.defs#repoWrite';
 type DidResolver = NonNullable<Parameters<typeof buildSpaceCredentialProvider>[0]['didResolver']>;
 
 /** One `l.space` schema per space type: records are read raw and validated by the API itself. */
@@ -40,18 +43,45 @@ function schemaFor(ref: SpaceRef) {
 
 /** The most the group host lists of a writer log at once. */
 const WRITERS_PAGE = 1000;
+/** Writers' repos read at once. */
+const REPO_CONCURRENCY = 4;
+/**
+ * The most one member's repo in one space may weigh as it is sent (counted decompressed), and the
+ * most records it may hold (the group's own repo aside). Far past what a person writes in one group or channel in years; a
+ * repo past either is left unread (`records`), so its author's indexed rows stay as they are.
+ */
+export const REPO_MAX_BYTES = 16 * 1024 * 1024;
+export const REPO_MAX_RECORDS = 20_000;
+/** How long one writer's repo may take, from asking for it to its last byte. */
+const REPO_TIMEOUT_MS = 30_000;
+/** Errors meaning a member's repo holds no readable data: it is read as empty, as the library does. */
+const REPO_GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated'];
 
 export interface SpaceReading {
-  /** Every record in the space, across writers. */
-  records(space: SpaceRef): AsyncIterable<SpaceRecord>;
+  /**
+   * Every record in the space, across writers. Each writer's repo is read on its own: one that
+   * fails, takes too long or is too large is left out, its DID is added to `unread`, and the rest
+   * are read. Only the authority's own repo (the group's roles, memberships, labels and settings)
+   * failing fails the read, since without it nothing in the space can be told apart.
+   */
+  records(space: SpaceRef, unread?: Set<string>): AsyncIterable<SpaceRecord>;
   /** The space's revision after `since`; see `Gateway.spaceRevision`. */
   revision(space: SpaceRef, since: string | null): Promise<string | null>;
   /** Asks for a fresh credential that registers `notify` with the space's authority. */
   watch(space: SpaceRef, notify: NotifyRegistrationProvider): Promise<void>;
 }
 
-/** `outward` is the `fetch` for every member's PDS, which their DID document names: see `guardedFetch`. */
-export function createSpaceReading(service: ActorAgent, plcUrl: string, allowHttp: boolean, outward: typeof fetch): SpaceReading {
+/**
+ * `outward` is the `fetch` for every member's PDS, which their DID document names: see
+ * `guardedFetch`. It must bound each answer (`REPO_MAX_BYTES`); the deadline here bounds each repo.
+ */
+export function createSpaceReading(
+  service: ActorAgent,
+  plcUrl: string,
+  allowHttp: boolean,
+  outward: typeof fetch,
+  log?: Pick<Logger, 'info'>,
+): SpaceReading {
   const didResolver = createDidResolver({ plcDirectoryUrl: plcUrl, allowHttp, fetch: outward }) as unknown as DidResolver;
   const delegationTokenProvider = delegationTokenProviderFor(service as Parameters<typeof delegationTokenProviderFor>[0]);
   // One credential per space, reused until it nears its end, so a sweep does not ask anew each read.
@@ -60,23 +90,49 @@ export function createSpaceReading(service: ActorAgent, plcUrl: string, allowHtt
   ).getCredential;
 
   return {
-    async *records(space) {
+    async *records(space, unread) {
       // The reader resolves the authority's DID itself too; without our resolver it would ask plc.directory.
       const reader = SpaceReader.openSpace(schemaFor(space), spaceUri(space) as SpaceRefString, { credentialProvider: credentials, didResolver, fetch: outward });
+      // The writer set, from the authority's host. A repo listed again was updated meanwhile: its last entry is current.
+      const writers = new Map<string, boolean>();
       try {
-        for await (const item of reader.allRecords({ concurrency: 4 })) {
-          const ref = { ...space, repo: item.repo, collection: item.collection, rkey: item.rkey };
-          yield {
-            ref,
-            uri: `${spaceUri(space)}/${item.repo}/${item.collection}/${item.rkey}`,
-            cid: item.cid.toString(),
-            value: item.record,
-          };
-        }
+        for await (const entry of reader.writers()) writers.set(entry.repo, entry.$type === REPO_WRITE);
       } catch (e) {
         // A space never made, or deleted, holds no records.
         if (isXrpcError(e, 'SpaceNotFound', 'SpaceDeleted')) return;
         throw e;
+      }
+      const queue = [...writers].filter(([, writes]) => writes).map(([repo]) => repo);
+      const readRepo = async (repo: string): Promise<SpaceReader.RepoRecord[] | null> => {
+        try {
+          const { records } = await reader.getRepoSnapshot({ repo: repo as Parameters<typeof reader.getRepoSnapshot>[0]['repo'], signal: AbortSignal.timeout(REPO_TIMEOUT_MS) });
+          // The group's own repo holds a membership per member, and members have no limit.
+          if (records.length <= REPO_MAX_RECORDS || repo === space.authority) return records;
+          log?.info('space read: a writer holds too many records', { space: spaceUri(space), repo, records: records.length });
+        } catch (e) {
+          if (isXrpcError(e, ...REPO_GONE)) return [];
+          if (repo === space.authority) throw e;
+          // Their server failed, is slow or sent too much. That says nothing of what they wrote.
+          log?.info('space read: a writer could not be read', { space: spaceUri(space), repo, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e) });
+        }
+        unread?.add(repo);
+        return null;
+      };
+      while (queue.length) {
+        const batch = queue.splice(0, REPO_CONCURRENCY);
+        const repos = await Promise.all(batch.map(readRepo));
+        for (const [i, records] of repos.entries()) {
+          const repo = batch[i]!;
+          for (const item of records ?? []) {
+            const ref = { ...space, repo, collection: item.collection, rkey: item.rkey };
+            yield {
+              ref,
+              uri: `${spaceUri(space)}/${repo}/${item.collection}/${item.rkey}`,
+              cid: item.cid.toString(),
+              value: item.record,
+            };
+          }
+        }
       }
     },
     async revision(space, since) {
@@ -168,7 +224,9 @@ export async function readGroupView(
   const roles = new Map<string, GroupRoleState>();
   const memberships = new Map<string, { roles: string[]; joinedAt: number }>();
   const confirmed = new Set<string>();
-  for await (const rec of reading.records({ authority: groupDid, type: NSID.atgrpMembers, skey: SELF })) {
+  // A member whose own server failed has an unknown confirmation, not a withdrawn one.
+  const unread = new Set<string>();
+  for await (const rec of reading.records({ authority: groupDid, type: NSID.atgrpMembers, skey: SELF }, unread)) {
     const value = obj(rec.value);
     if (rec.ref.repo === groupDid && rec.ref.collection === NSID.atgrpRole) {
       roles.set(rec.ref.rkey, {
@@ -219,6 +277,7 @@ export async function readGroupView(
     roles: [...roles.values()],
     members,
     channels,
+    ...(unread.size > 0 ? { unreadWriters: [...unread] } : {}),
   };
   return { state, policies };
 }

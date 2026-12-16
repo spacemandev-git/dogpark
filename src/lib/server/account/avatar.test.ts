@@ -5,8 +5,10 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { imageQueue } from '@dogpark/api';
+import sharp from 'sharp';
 import { createTestDb, type TestDb } from '../db/testing.ts';
-import { publicAvatar, removeAvatar, storeAvatar } from './avatar.ts';
+import { processAvatar, publicAvatar, removeAvatar, storeAvatar } from './avatar.ts';
 
 let t: TestDb;
 beforeAll(async () => {
@@ -32,4 +34,15 @@ test("a suspended account's picture is not served, and comes back when it is res
 
 	await removeAvatar(t.sql, id);
 	expect(await publicAvatar(t.sql, id)).toBeNull();
+});
+
+test('a picture waits in the queue every decoded picture shares, and is refused when it is full', async () => {
+	const png = new Uint8Array(await sharp({ create: { width: 64, height: 48, channels: 3, background: '#88ccaa' } }).png().toBuffer());
+	const release = Promise.withResolvers<void>();
+	const held: Promise<void>[] = [];
+	while (imageQueue.canAccept()) held.push(imageQueue.run(() => release.promise));
+	await expect(processAvatar(png)).rejects.toThrow('Lots of photos are being processed');
+	release.resolve();
+	await Promise.all(held);
+	expect(await processAvatar(png)).toMatchObject({ contentType: 'image/webp', width: 512, height: 512 });
 });

@@ -161,4 +161,18 @@ describe('people search', () => {
     // Still shown where they take part.
     expect((await h.request('GET', `/api/users/${anabel.did}/profile`, { token: ben.token, community: id })).status).toBe(200);
   });
+
+  test('a private community’s members are found only by its members', async () => {
+    const h = await createHarness();
+    const runner = await h.user('runner');
+    const amal = await h.user('amal');
+    const stranger = await h.user('stranger');
+    const { id, homeGroupDid } = await h.community('refuge', { owner: runner, joinPolicy: 'invite' });
+    expect((await h.request('PATCH', `/api/groups/${homeGroupDid}`, { token: runner.token, community: id, body: { visibility: 'private', listed: false } })).status).toBe(200);
+    await h.join(amal, homeGroupDid!, runner);
+    const found = async (who: typeof stranger) =>
+      ((await h.request('GET', '/api/users/search', { token: who.token, community: id, query: { q: 'r' } })).body.users as { did: string }[]).map((u) => u.did);
+    expect(await found(stranger)).toEqual([]);
+    expect(await found(amal)).toEqual([runner.did]);
+  });
 });

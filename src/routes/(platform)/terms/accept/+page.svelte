@@ -23,6 +23,12 @@
 			{#if data.community}{data.community.name} is on Dog Park, which is provided by {data.operator.name}, a nonprofit.{:else}Dog Park is provided by {data.operator.name}, a nonprofit.{/if}
 			{data.changed ? 'Please read the new terms and agree to them to keep using it.' : 'It is free, and these are the terms for using it.'}
 		</p>
+		{#if data.community?.ownDomain}
+			<p class="muted">
+				You go on to <strong class="mono">{data.community.host}</strong>, {data.community.name}’s own domain. Its owner runs that
+				address, not Dog Park.
+			</p>
+		{/if}
 	</header>
 
 	<form method="POST" class="panel stack" style="--gap: 18px">

@@ -17,8 +17,15 @@ describe('slugs', () => {
     ['pds', 'reserved'],
     ['groups', 'reserved'],
     ['pack', 'reserved'],
+    ['mta-sts', 'reserved'],
     ['sup-port', 'reserved'],
     ['the-dogpark-team', 'reserved'],
+    ['do-g-park-help', 'reserved'],
+    ['oniondao', 'reserved'],
+    ['onion-dao', 'reserved'],
+    ['oniondao-support', 'reserved'],
+    ['onion-dao-help', 'reserved'],
+    ['onion-rings', null],
     ['_dmarc', 'characters']
   ] as const)('%p -> %p', (slug, problem) => {
     expect(slugProblem(slug)).toBe(problem);

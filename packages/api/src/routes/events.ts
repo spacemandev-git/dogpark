@@ -123,6 +123,19 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     if (event.capacity > 0 && goingOthers(event, did) >= event.capacity) throw conflict('This event is full.');
   };
 
+  /**
+   * `index.setRsvp`, with the index's own capacity check (made under the event's lock, so that
+   * many answers at once cannot pass it together) told as the route's.
+   */
+  const setRsvp = (input: Parameters<typeof index.setRsvp>[0]) =>
+    index.setRsvp(input).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'This event is full.') throw conflict('This event is full.');
+      throw error;
+    });
+
+  /** A new share link for an event, so that the one handed out before opens nothing. */
+  const newShareToken = (event: EventRow) => index.updateEvent(event.uri, { shareToken: secrets.randomToken(18) });
+
   // ----- Create and edit ------------------------------------------------------------------------
 
   interface EventFields {
@@ -299,11 +312,20 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const event = eventByUri(body.string('uri', { max: 1024 }));
     requirePower(index, event.groupDid, actor, 'manageEvents');
     if (event.cancelled) throw conflict('This event was cancelled and can no longer be changed.');
-    const fields = readEventFields(body, event.groupDid, actor, fieldsOf(event));
+    const base = fieldsOf(event);
+    const fields = readEventFields(body, event.groupDid, actor, base);
     const ref = parseRecordUri(event.uri)!;
     await gateway.putEvent({ actor, groupDid: event.groupDid, rkey: ref.rkey, record: recordOf(fields, event.createdAt, false) });
-    const { goingCount: _g, ...rest } = event;
-    await index.putEvent({ ...rest, ...rowColumns(fields), updatedAt: now() });
+    // Cancelled while this edit was on its way: the record says so again, and the edit does not undo it.
+    if (index.getEvent(event.uri)?.cancelled) {
+      await gateway.putEvent({ actor, groupDid: event.groupDid, rkey: ref.rkey, record: recordOf(fields, event.createdAt, true) });
+    }
+    // Only the columns this edit changed: the row read above is never written back whole.
+    const before = rowColumns(base);
+    const changes = Object.fromEntries(Object.entries(rowColumns(fields)).filter(([key, value]) => before[key as keyof typeof before] !== value));
+    // Sharing turned back on gets a new link: whoever had the old one was meant to lose it.
+    const reshared = fields.shareable && !base.shareable;
+    await index.updateEvent(event.uri, { ...changes, ...(reshared ? { shareToken: secrets.randomToken(18) } : {}), updatedAt: now() });
     await notifyAttendees({ ...event, name: fields.name }, 'eventUpdated', actor);
     return c.json({ ok: true as const });
   });
@@ -316,8 +338,7 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     // Cancelling keeps the record (and every RSVP) so attendees still see the event, marked cancelled.
     const ref = parseRecordUri(event.uri)!;
     await gateway.putEvent({ actor, groupDid: event.groupDid, rkey: ref.rkey, record: recordOf(fieldsOf(event), event.createdAt, true) });
-    const { goingCount: _g, ...rest } = event;
-    await index.putEvent({ ...rest, cancelled: true, updatedAt: now() });
+    await index.updateEvent(event.uri, { cancelled: true, updatedAt: now() });
     await notifyAttendees(event, 'eventCancelled', actor);
     return c.json({ ok: true as const });
   });
@@ -385,7 +406,7 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
         requireRoom(event, did);
       }
     }
-    await index.setRsvp({
+    await setRsvp({
       eventUri: event.uri,
       attendeeDid: did,
       status: next,
@@ -423,7 +444,7 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
     const rsvp = index.getRsvp(event.uri, attendeeDid);
     if (!rsvp || rsvp.status !== 'requested') throw notFound('A request to attend from them');
     if (accept) requireRoom(event, attendeeDid);
-    await index.setRsvp({
+    await setRsvp({
       eventUri: event.uri,
       attendeeDid,
       status: accept ? 'going' : 'declined',
@@ -442,6 +463,21 @@ export function eventRoutes(deps: Deps, auth: AuthMiddleware): Hono<AppEnv> {
         createdAt: now(),
       },
     ]);
+    return c.json({ ok: true as const });
+  });
+
+  // A host can take any guest off the list. The link they came in by then opens nothing, so they
+  // cannot come back by it; the hosts' own members share the new one.
+  app.post('/api/events/rsvp/remove', auth.requireOnboarded, async (c) => {
+    const body = await readJson(c);
+    const actor = c.var.viewer.did;
+    const event = eventByUri(body.string('eventUri', { max: 1024 }));
+    const attendeeDid = body.did('attendeeDid');
+    if (!isEventAdmin(index, event, actor)) throw forbidden('Only the event hosts can remove guests.');
+    const rsvp = index.getRsvp(event.uri, attendeeDid);
+    if (!rsvp || !rsvp.isGuest) throw notFound('A guest by that name');
+    await index.deleteRsvp(event.uri, attendeeDid);
+    if (event.shareToken) await newShareToken(event);
     return c.json({ ok: true as const });
   });
 

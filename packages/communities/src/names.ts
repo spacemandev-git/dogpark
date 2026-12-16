@@ -28,7 +28,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'community', 'communities', 'members', 'member', 'people', 'users', 'user', 'profile', 'profiles',
   'download', 'downloads', 'install', 'store', 'shop', 'market', 'marketplace', 'domains', 'domain',
   'dns', 'ns', 'ns1', 'ns2', 'ns3', 'ns4', 'whois', 'ftp', 'sftp', 'ssh', 'vpn', 'remote', 'web',
-  'webmail', 'autoconfig', 'autodiscover', 'wpad', 'isatap', 'acme', 'acme-challenge', 'well-known',
+  'webmail', 'mta-sts', 'autoconfig', 'autodiscover', 'wpad', 'isatap', 'acme', 'acme-challenge', 'well-known',
   'certs', 'cert', 'ssl', 'tls', 'ca', 'pki', 'ocsp', 'crl', 'calendar', 'cal', 'chat', 'chats',
   'messages', 'inbox', 'notifications', 'notify', 'm', 'mobile', 'beacon', 'track', 'tracking',
   'analytics', 'stats', 'ads', 'ad', 'go', 'link', 'links', 'url', 'short', 'redirect', 'null',
@@ -41,11 +41,16 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'verified', 'verification', 'recovery', 'reset', 'password', 'passwords', 'secure', 'service',
   'services', 'feedback', 'careers', 'jobs', 'hiring', 'sales', 'marketing', 'partners', 'investors',
   'bonfire-support', 'dogpark-support', 'dogpark-help', 'dogpark-team', 'dogpark-official',
-  'dogparkhq', 'dogpark-hq', 'hq'
+  'dogparkhq', 'dogpark-hq', 'hq',
+  // The operator, Onion DAO (`src/lib/platform/operator.ts`)
+  'oniondao', 'onion-dao', 'onion'
 ]);
 
-/** Fragments that make a slug look like Dog Park's own, wherever they appear in it. */
-const IMPERSONATING_FRAGMENTS = ['dogpark', 'dog-park'];
+/**
+ * Fragments that make a slug look like Dog Park's or its operator's own, wherever they appear in it.
+ * Looked for with the hyphens taken out, so `do-g-park-help` and `onion-dao` are caught too.
+ */
+const IMPERSONATING_FRAGMENTS = ['dogpark', 'oniondao'];
 
 export type SlugProblem = 'length' | 'characters' | 'hyphens' | 'reserved';
 
@@ -56,7 +61,8 @@ export function slugProblem(slug: string): SlugProblem | null {
   // Inner hyphens only, and never two together: `xn--` is how DNS spells an encoded name.
   if (slug.startsWith('-') || slug.endsWith('-') || slug.includes('--')) return 'hyphens';
   if (RESERVED_SLUGS.has(slug) || RESERVED_SLUGS.has(slug.replaceAll('-', ''))) return 'reserved';
-  if (IMPERSONATING_FRAGMENTS.some((f) => slug.includes(f))) return 'reserved';
+  const joined = slug.replaceAll('-', '');
+  if (IMPERSONATING_FRAGMENTS.some((f) => joined.includes(f))) return 'reserved';
   return null;
 }
 
@@ -131,7 +137,7 @@ export function checkDomain(
 export function handleLabelProblem(label: string): 'invalid' | 'reserved' | null {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) || label.includes('--')) return 'invalid';
   // `www` would shadow the community's own site; the rest have meaning to mail, DNS and TLS.
-  if (['www', '_atproto', 'mail', 'smtp', 'mx', 'autoconfig', 'autodiscover', 'admin', 'support', 'help'].includes(label)) {
+  if (['www', '_atproto', 'mail', 'smtp', 'mx', 'mta-sts', 'autoconfig', 'autodiscover', 'admin', 'support', 'help'].includes(label)) {
     return 'reserved';
   }
   return null;

@@ -175,10 +175,18 @@ export async function proxyRemote(deps: ProxyDeps, { member, request }: RemoteRe
   const path = parts[2]!;
   const match: MatchedRoute | null = matchFederatedRoute(request.method, path);
   if (!home || home === deps.own || !match) throw notFound('That page');
+  // A HEAD would hold a stream at the home that nobody reads (the home refuses it too).
+  if (match.route === STREAM_ROUTE && request.method !== 'GET') throw invalid('Open the live stream with GET.');
 
   // A home of one of their groups, or one they are looking at whose terms they accepted (or that has none).
   const homes = await store.homesOf(member.did);
   if (!homes.includes(home)) {
+    // A session there tells the home who the member is. For a home they have no group of, that
+    // happens only from this app's own pages, never because they followed a link from elsewhere
+    // or opened one in a new tab.
+    if (request.headers.get('sec-fetch-site') !== 'same-origin' || request.headers.get('sec-fetch-mode') === 'navigate') {
+      throw new ApiError('Forbidden', `Open ${home} from this app, by looking it up or adding one of its groups.`);
+    }
     deps.browsing(member.did);
     const { home: described, service } = await client.describe(home);
     if (described !== home) throw notFound('That page');
@@ -339,6 +347,12 @@ export async function proxyRemote(deps: ProxyDeps, { member, request }: RemoteRe
     if (res.status === 401) {
       // The renewed session was refused too: our sign-in is fine, theirs is not.
       throw new ApiError('UpstreamFailure', `The server at ${home} did not accept your session. Try again.`);
+    }
+    const code = object(json)?.error;
+    if (code === 'SocialUnsupported' || code === 'SocialConsentNeeded') {
+      // These speak of the member's sign-in here, which only this app decides: the browser would
+      // close its whole session screen on a home's word.
+      throw new ApiError('UpstreamFailure', `The server at ${home} could not answer just now (${res.status}).`);
     }
     out.set('content-type', 'application/json; charset=utf-8');
     const status = res.status >= 200 && res.status <= 599 && res.status !== WRITE_WANTED_STATUS ? res.status : 502;

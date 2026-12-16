@@ -20,14 +20,24 @@
  *    someone who was in the chat can have made it;
  * 3. to start from nothing (a new device, a chat just joined), it is the chat's current key, made
  *    for exactly the people the chat shows, by one of them; and the same is checked of the
- *    current key before every send;
+ *    current key before every send. A device that has held a key of the chat starts again without
+ *    the link (it missed some, being out of the chat for a while) only from someone the last key
+ *    it trusts was made for; from anyone else, only once the person using it says so
+ *    (`acceptNewKey`);
  * 4. it is not older than a key this device has already used in that chat.
+ *
+ * And this device makes a key only for people it has reason to: the people the current key was
+ * made for, people the person using it chose to add, or, when the chat has no current key (someone
+ * left, or the key it was given does not open), people the last key it trusts was made for. Each
+ * trusted key keeps that list, checked against the digest sealed into it, so a member list of the
+ * server's making is never sealed to.
  *
  * A direct message goes further: its ID is worked out from its two members, so this device knows
  * who it is between without asking, and uses no key made by or for anyone else.
  *
  * What is left to the server is refusing service, and showing a new device a group chat's member
- * list of its own making, which the people in the chat can see.
+ * list of its own making, which the people in the chat can see. A device that already holds the
+ * chat's key cannot be made to give it to anyone the server adds, nor to take a key from them.
  */
 
 import { derived, readable, writable, type Readable } from 'svelte/store';
@@ -174,6 +184,17 @@ export interface ChatSummary {
    * nothing is sealed to it and nothing sealed with it is opened.
    */
   changedKeys: Person[];
+  /**
+   * Why this device will not send in the chat or give it a new key, for the person, when it
+   * refuses what the server shows (someone in the chat its last key was not made for, say).
+   */
+  keyProblem: string | null;
+  /**
+   * The chat's current key when nothing vouches for it and this device held the chat's key before:
+   * made by someone the last trusted key was not made for. Unused until the person accepts it
+   * (`acceptNewKey`).
+   */
+  unknownKey: { epoch: number; from: Person } | null;
   keyEpoch: number;
   messageSeq: number;
   lastMessageAt: number;
@@ -257,6 +278,11 @@ interface PendingMessage {
 interface HeldKey extends OpenedKey {
   /** DID of whoever sealed it. */
   by: string;
+  /**
+   * The people it was made for, once this device has seen a list whose digest is `members`. What
+   * a key with no current key after it may be built on (`nextFrom`).
+   */
+  dids?: readonly string[];
 }
 
 /** A key opened from a `chat_key` row and not yet trusted. */
@@ -272,6 +298,8 @@ interface KeptKey {
   sealed: string;
   /** DID of whoever sealed it for me in the first place. */
   by: string;
+  /** The people it was made for, when known; trusted only while its digest is the key's `members`. */
+  dids?: readonly string[];
 }
 
 /** Chat keys this device has trusted before. See `ChatEngine.keep`. */
@@ -291,22 +319,37 @@ interface KeyRing {
   failed: ReadonlySet<string>;
   /** `chatId#epoch` of keys sealed to me that may yet be usable: something they depend on has not arrived. */
   waiting: ReadonlySet<string>;
+  /** chatId → its current key, when only the person using this device can say whether to trust it. */
+  unvouched: ReadonlyMap<string, Candidate & { epoch: number }>;
   locked: boolean;
+}
+
+/** What every standing a chat's next key can be built on carries. */
+interface Footing {
+  chat: ChatRow;
+  /** The key the chat's title is under, if this device holds it. */
+  titleKey: HeldKey | null;
+  /** Whether I am the chat's owner or an admin (only they name it). */
+  manager: boolean;
 }
 
 /** Where a chat stands for sending in it or changing it. See `ChatEngine.standing`. */
 type Standing =
   | { status: 'wait'; epoch: number | null; mismatch: boolean }
-  | { status: 'ok'; epoch: number; chat: ChatRow; key: HeldKey; members: string[] }
-  /** Someone left and nobody has supplied the next key yet; `previous` is the chat's last key, of `previousEpoch`. */
-  | { status: 'keyless'; epoch: number; chat: ChatRow; previous: HeldKey; previousEpoch: number; members: string[] }
-  | { status: 'refused'; epoch: number | null; error: ChatError };
+  | ({ status: 'ok'; epoch: number; key: HeldKey; members: string[] } & Footing)
+  /**
+   * No key this device can send under: someone left and nobody has supplied the next key yet, or
+   * (for an owner or admin) the current key does not open. `previous` is the newest key this
+   * device trusts, of `previousEpoch`, and `members` the people shown, checked against it.
+   */
+  | ({ status: 'keyless'; epoch: number; previous: HeldKey; previousEpoch: number; members: string[] } & Footing)
+  /** `unknown`: the key the person may accept to go on (`acceptNewKey`). */
+  | { status: 'refused'; epoch: number | null; error: ChatError; unknown?: Candidate & { epoch: number } };
 
 /** What a chat's next key is built on. */
-interface Basis {
-  chat: ChatRow;
+interface Basis extends Footing {
   members: string[];
-  /** The chat's last key, which the next one links to and the title is still under. */
+  /** The chat's last key, which the next one links to. */
   previous: HeldKey;
   previousEpoch: number;
   /** Whether the chat's current epoch has a key (false after someone left). */
@@ -316,6 +359,11 @@ interface Basis {
 /** The newest epoch of a chat that has a key (see `ChatRow.keyedEpoch`). */
 function keyedEpochOf(chat: ChatRow): number {
   return chat.keyedEpoch || chat.keyEpoch;
+}
+
+/** The epoch whose key a chat's title is under (see `ChatRow.titleEpoch`). */
+function titleEpochOf(chat: ChatRow): number {
+  return chat.titleEpoch || keyedEpochOf(chat);
 }
 
 interface DecryptEntry {
@@ -722,14 +770,15 @@ export class ChatEngine {
     const keys = new Map<string, Map<number, HeldKey>>();
     const failed = new Set<string>();
     const waiting = new Set<string>();
-    if (!identity) return { keys, failed, waiting, locked: true };
+    const unvouched = new Map<string, Candidate & { epoch: number }>();
+    if (!identity) return { keys, failed, waiting, unvouched, locked: true };
     if (this.keptLoadingFor !== identity.did) void this.loadKept(identity.did);
     const mine = input.rows.filter((row) => row.recipientDid === identity.did);
     // Until this device's kept keys and pins have been read, nothing can be judged, and nothing is
     // written over them.
     if (input.kept.did !== identity.did || input.pins.did !== identity.did) {
       for (const row of mine) waiting.add(`${row.chatId}#${row.epoch}`);
-      return { keys, failed, waiting, locked: false };
+      return { keys, failed, waiting, unvouched, locked: false };
     }
     const pins = input.pins.keys;
     const self = this.selfOf(identity);
@@ -757,7 +806,9 @@ export class ChatEngine {
       for (const [epoch, value] of keptByChat.get(chatId) ?? []) {
         const id = `${chatId}#${epoch}`;
         const opened = this.unwrapCached(`kept:${self.publicKey}:${id}:${value.sealed}`, value.sealed, identity, self, { chatId, epoch });
-        if (opened) held.set(epoch, { ...opened, by: value.by });
+        if (!opened) continue;
+        const dids = value.dids && this.digestOf(value.dids) === opened.members ? value.dids : undefined;
+        held.set(epoch, dids ? { ...opened, by: value.by, dids } : { ...opened, by: value.by });
       }
       const candidates = new Map<number, Candidate>();
       for (const row of rows) {
@@ -793,10 +844,15 @@ export class ChatEngine {
         if (candidate.firstUse) this.notePin(candidate.key.by, candidate.sealerKey);
         this.keep(identity, self, `${chatId}#${epoch}`, { chatId, epoch }, candidate.key);
       });
-      for (const [epoch, verdict] of undecided) (verdict === 'wait' ? waiting : failed).add(`${chatId}#${epoch}`);
+      for (const [epoch, verdict] of undecided) {
+        if (verdict === 'wait') waiting.add(`${chatId}#${epoch}`);
+        else if (verdict === 'refuse') failed.add(`${chatId}#${epoch}`);
+        else unvouched.set(chatId, { ...verdict, epoch });
+      }
+      this.learnLists(identity, chatId, held, shown, input.kept);
       if (held.size > 0) keys.set(chatId, held);
     }
-    return { keys, failed, waiting, locked: false };
+    return { keys, failed, waiting, unvouched, locked: false };
   }
 
   /**
@@ -808,10 +864,14 @@ export class ChatEngine {
    *   older than one this device trusts is trusted when the nearest trusted key above links to
    *   it; a newer one, when it links to the nearest trusted key below. (Not every epoch has a
    *   key: one that someone left is skipped.)
-   * - a key in the epoch right next to a trusted one, and not linked with it, is not of this line;
-   * - a key with nothing to link to must be the chat's current key, newer than any this device
-   *   holds, made for exactly the people the chat shows, by one of them. That is how a new device,
-   *   or someone just added, starts; the keys before it then follow by their links.
+   * - a key not linked must be the chat's current key, newer than any this device holds, made for
+   *   exactly the people the chat shows, by one of them. On a device that holds none, that is how
+   *   a new device, or someone just added, starts; the keys before it then follow by their links.
+   *   On a device that does, its maker must also be someone the newest trusted key was made for:
+   *   they brought me back to the chat, or started it again after a key that did not open. Made
+   *   by anyone else it may be the server's own account, put in the list and given an epoch out of
+   *   order so that no link is missed, so it is left to the person (`Candidate` in the answer);
+   * - any other key in the epoch right next to a trusted one is not of this line.
    *
    * The current key must be for the people shown however it arrived. One that is not waits (the
    * member list may be a moment behind) and is never used meanwhile.
@@ -823,8 +883,8 @@ export class ChatEngine {
     currentEpoch: number | null,
     shown: readonly string[],
     admitted: (epoch: number, candidate: Candidate) => void,
-  ): Map<number, 'wait' | 'refuse'> {
-    const out = new Map<number, 'wait' | 'refuse'>();
+  ): Map<number, 'wait' | 'refuse' | Candidate> {
+    const out = new Map<number, 'wait' | 'refuse' | Candidate>();
     const forShown = (key: HeldKey) => shown.includes(key.by) && key.members === this.digestOf(shown);
     let moved = true;
     while (moved && candidates.size > 0) {
@@ -842,15 +902,19 @@ export class ChatEngine {
           above < Infinity
             ? this.crypto.linksTo(held.get(above)!.link, key.key, { chatId, epoch: above })
             : below > 0 && this.crypto.linksTo(key.link, held.get(below)!.key, { chatId, epoch });
-        let verdict: 'admit' | 'wait' | 'refuse';
+        // Whether it may start the line again without a link: by its maker, not by what is shown.
+        const newest = above === Infinity ? held.get(below) : undefined;
+        const starts = above === Infinity && (!newest || (!candidate.firstUse && !!this.listOf(newest, held, shown)?.includes(key.by)));
+        let verdict: 'admit' | 'wait' | 'refuse' | 'ask';
         if (linked) verdict = current && !forShown(key) ? 'wait' : 'admit';
-        else if (above === epoch + 1 || (above === Infinity && below > 0 && below === epoch - 1)) verdict = 'refuse';
-        else verdict = current && above === Infinity && forShown(key) ? 'admit' : 'wait';
+        else if (starts) verdict = current && forShown(key) ? 'admit' : 'wait';
+        else if (above === epoch + 1 || (newest && below === epoch - 1)) verdict = 'refuse';
+        else verdict = newest && current && forShown(key) ? 'ask' : 'wait';
         if (verdict === 'wait') continue;
         candidates.delete(epoch);
         moved = true;
-        if (verdict === 'refuse') {
-          out.set(epoch, 'refuse');
+        if (verdict === 'refuse' || verdict === 'ask') {
+          out.set(epoch, verdict === 'ask' ? candidate : 'refuse');
           continue;
         }
         held.set(epoch, key);
@@ -895,6 +959,66 @@ export class ChatEngine {
     return digest;
   }
 
+  /**
+   * Gives each trusted key of a chat the list of people it was made for, when one is at hand whose
+   * digest is the one sealed into it, and keeps that list with the key on this device. The people
+   * shown are tried for every key; for the newest, also lists put together with the people other
+   * keys were made for (`listOf`). Keys kept before lists were kept get theirs this way.
+   */
+  private learnLists(identity: Identity, chatId: string, held: Map<number, HeldKey>, shown: readonly string[], kept: KeptKeys): void {
+    if (held.size === 0) return;
+    const newest = Math.max(...held.keys());
+    const matchesShown = (key: HeldKey) => shown.length > 0 && this.digestOf(shown) === key.members;
+    for (const [epoch, key] of held) {
+      if (key.dids) continue;
+      const dids = epoch === newest ? this.listOf(key, held, shown) : matchesShown(key) ? [...shown] : null;
+      if (!dids) continue;
+      held.set(epoch, { ...key, dids });
+      const id = `${chatId}#${epoch}`;
+      const entry = this.unkept.get(id) ?? kept.sealed.get(id);
+      if (!entry || entry.dids) continue;
+      this.unkept.set(id, { ...entry, dids });
+      void Promise.resolve().then(() => this.flushKept(identity.did));
+    }
+  }
+
+  /**
+   * The people `key` was made for: its own list, or one put together from the people shown and
+   * those the chat's other keys were made for, whose digest is the one sealed into `key`. Whoever
+   * supplied the names, a list with that digest is the true one. Null when nothing at hand matches.
+   */
+  private listOf(key: HeldKey, held: ReadonlyMap<number, HeldKey>, shown: readonly string[]): readonly string[] | null {
+    if (key.dids) return key.dids;
+    const known = new Set<string>();
+    for (const other of held.values()) for (const did of other.dids ?? []) if (!shown.includes(did)) known.add(did);
+    const extra = [...known];
+    for (const dids of [shown, ...extra.map((did) => [...shown, did]), [...shown, ...extra]]) {
+      if (dids.length > 0 && this.digestOf(dids) === key.members) return [...dids];
+    }
+    return null;
+  }
+
+  /**
+   * Who a chat's next key may be sealed to when it is built on `previous`, the newest key this
+   * device trusts, and not on a current key made for the people shown: the people shown, if every
+   * one of them was among those `previous` was made for (and, in a direct message, if they are its
+   * pair). Anyone else in the list is someone this device has no reason to give the key to: the
+   * server can put a name in the list, but only a person in the chat can add one to a key.
+   */
+  private nextFrom(chatId: string, previous: HeldKey, held: ReadonlyMap<number, HeldKey>, shown: string[]): string[] | ChatError {
+    if (chatId.startsWith(DM_PREFIX) && !this.isPair(chatId, shown, this.session.myDid ?? '')) {
+      return new ChatError('untrusted', 'This chat is shown with people it is not between, so this device will not give it a new key. Nothing was sent.');
+    }
+    const before = this.listOf(previous, held, shown);
+    if (!before) {
+      return new ChatError('untrusted', "This device cannot tell who this chat's last key was made for, so it will not make the next one. Someone else in the chat can. Nothing was sent.");
+    }
+    if (shown.some((did) => !before.includes(did))) {
+      return new ChatError('untrusted', 'Someone is shown in this chat who was not in it when its key last changed, so this device will not give them the key. Nothing was sent.');
+    }
+    return [...shown];
+  }
+
   private unwrapCached(cacheKey: string, wrapped: string, me: Identity, wrapper: PublicIdentity, ctx: EpochContext): OpenedKey | null {
     let key = this.unwrapCache.get(cacheKey);
     if (key === undefined) {
@@ -932,7 +1056,7 @@ export class ChatEngine {
       return;
     }
     this.unwrapCache.set(`kept:${self.publicKey}:${id}:${sealed}`, { key: key.key, members: key.members, link: key.link });
-    this.unkept.set(id, { sealed, by: key.by });
+    this.unkept.set(id, key.dids ? { sealed, by: key.by, dids: key.dids } : { sealed, by: key.by });
     // After the store computation this was called from, not inside it.
     void Promise.resolve().then(() => this.flushKept(identity.did));
   }
@@ -943,7 +1067,7 @@ export class ChatEngine {
     const sealed = new Map([...current.sealed, ...this.unkept]);
     this.unkept = new Map();
     this.kept.set({ did, sealed });
-    const json = JSON.stringify(Object.fromEntries([...sealed].map(([id, value]) => [id, { s: value.sealed, by: value.by }])));
+    const json = JSON.stringify(Object.fromEntries([...sealed].map(([id, value]) => [id, { s: value.sealed, by: value.by, ...(value.dids ? { m: value.dids } : {}) }])));
     // One write at a time, in order, so an older snapshot never lands on top of a newer one.
     this.keptWrite = this.keptWrite
       .then(() => this.platform.storage.set(keptChatKeysName(did), json))
@@ -958,8 +1082,10 @@ export class ChatEngine {
       if (parsed && typeof parsed === 'object') {
         for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
           if (!value || typeof value !== 'object') continue;
-          const { s, by } = value as { s?: unknown; by?: unknown };
-          if (typeof s === 'string' && typeof by === 'string') sealed.set(id, { sealed: s, by });
+          const { s, by, m } = value as { s?: unknown; by?: unknown; m?: unknown };
+          if (typeof s !== 'string' || typeof by !== 'string') continue;
+          const dids = Array.isArray(m) && m.every((did) => typeof did === 'string') ? (m as string[]) : undefined;
+          sealed.set(id, dids ? { sealed: s, by, dids } : { sealed: s, by });
         }
       }
     } catch {
@@ -1029,9 +1155,9 @@ export class ChatEngine {
     let titleStatus: TitleStatus = 'none';
     let title = '';
     if (kind === 'group' && chat.title) {
-      // After someone leaves, the chat is at an epoch with no key yet and the name is still under
-      // the last one it had.
-      const titleEpoch = keyedEpochOf(chat);
+      // After someone leaves, the chat is at an epoch with no key yet, and after an ordinary member
+      // supplies one the name stays under the key it was written with.
+      const titleEpoch = titleEpochOf(chat);
       const cacheKey = `${chat.id}#${titleEpoch}#${chat.title}`;
       const key = ring.keys.get(chat.id)?.get(titleEpoch)?.key;
       const cached = this.titleCache.get(cacheKey);
@@ -1077,6 +1203,11 @@ export class ChatEngine {
         else if (trusted !== person.e2eePublicKey) changedKeys.push(person);
       }
     }
+    // Said in the chat, not only when a send fails: a device also refuses on its own, unasked, when
+    // it would otherwise supply a key someone left behind.
+    const standing = ringReady && !ring.locked ? this.standingOf(chat, allMembers, ring) : null;
+    const keyProblem = standing?.status === 'refused' ? standing.error.message.replace(/ Nothing was sent\.$/, '') : null;
+    const unknown = standing?.status === 'refused' ? standing.unknown : undefined;
     return {
       id: chat.id,
       kind,
@@ -1087,6 +1218,8 @@ export class ChatEngine {
       myRole,
       canManage: kind === 'group' && (myRole === 'owner' || myRole === 'admin'),
       changedKeys,
+      keyProblem,
+      unknownKey: unknown ? { epoch: unknown.epoch, from: personFrom(unknown.key.by, users.get(unknown.key.by)) } : null,
       keyEpoch: chat.keyEpoch,
       messageSeq: chat.messageSeq,
       lastMessageAt: chat.lastMessageAt,
@@ -1225,12 +1358,16 @@ export class ChatEngine {
       if (only === 'group' && chat.kind !== 'group') throw new ChatError('notAllowed', 'People can be added to or removed from group chats only.');
       if (only === 'keyless' && basis.keyed) return;
       const next = [...new Set(nextMembers(basis.members))];
-      let title = '';
-      if (chat.title) {
+      // Only an owner or admin names a chat; from anyone else the server keeps the title as it is.
+      // A name that does not decrypt is dropped rather than block the change (removing whoever
+      // made it unreadable, say): an owner or admin can name the chat again.
+      let title: string | null = null;
+      const titleKey = chat.title && basis.manager ? (basis.titleKey ?? (await this.arriving(chatId, titleEpochOf(chat)))) : null;
+      if (titleKey) {
         try {
-          title = this.crypto.decryptTitle(chat.title, previous.key, { chatId, epoch: basis.previousEpoch });
+          title = this.crypto.decryptTitle(chat.title, titleKey.key, { chatId, epoch: titleEpochOf(chat) });
         } catch {
-          throw new ChatError('keyUnavailable', 'The chat name could not be decrypted, so the chat cannot be changed from this device.');
+          title = null;
         }
       }
       const identities = await this.publicIdentities(next);
@@ -1240,7 +1377,7 @@ export class ChatEngine {
       const call = {
         chatId,
         newEpoch,
-        title: chat.title ? this.crypto.encryptTitle(title, newKey, newCtx) : '',
+        title: title ? this.crypto.encryptTitle(title, newKey, newCtx) : '',
         keys: this.crypto.wrapForMembers(newKey, me, identities, newCtx, previous.key),
       };
       try {
@@ -1251,6 +1388,12 @@ export class ChatEngine {
       }
     }
     throw new ChatError('conflict', 'The chat kept changing. Try again.');
+  }
+
+  /** An older key this device does not hold, after a moment for it to arrive if it still may (a new device). */
+  private async arriving(chatId: string, epoch: number): Promise<HeldKey | null> {
+    const ring = await waitFor(this.keyRing, (s) => s.status === 'ready' && !s.data.waiting.has(`${chatId}#${epoch}`), KEY_WAIT_MS).catch(() => null);
+    return ring?.data.keys.get(chatId)?.get(epoch) ?? null;
   }
 
   /**
@@ -1336,26 +1479,71 @@ export class ChatEngine {
       if (chats.status === 'loading') return { status: 'wait', epoch: null, mismatch: false };
       const chat = chats.data.find((c) => c.id === chatId);
       if (!chat) return { status: 'refused', epoch: null, error: new ChatError('notAllowed', 'You are not in this chat.') };
-      const epoch = chat.keyEpoch;
-      if (ring.status !== 'ready' || members.status !== 'ready') return { status: 'wait', epoch, mismatch: false };
-      const held = ring.data.keys.get(chatId);
-      const newest = held ? Math.max(0, ...held.keys()) : 0;
-      const keyed = keyedEpochOf(chat);
-      if (keyed < newest || keyed > epoch) {
-        // Whoever was removed since still holds the older key: going back to it lets them read on.
-        return { status: 'refused', epoch, error: new ChatError('untrusted', 'This chat is being offered an older key than this device has already used. Nothing was sent.') };
-      }
-      const key = held?.get(keyed);
-      if (!key) {
-        if (!ring.data.failed.has(`${chatId}#${keyed}`)) return { status: 'wait', epoch, mismatch: false };
-        return { status: 'refused', epoch, error: new ChatError('keyUnavailable', 'The key for this chat could not be opened on this device, or is not one it can trust.') };
-      }
-      const shown = members.data.filter((m) => m.chatId === chatId).map((m) => m.memberDid);
-      if (keyed < epoch) return { status: 'keyless', epoch, chat, previous: key, previousEpoch: keyed, members: shown };
-      // Checked again here, not only when the key was first trusted: the list may have changed since.
-      if (!shown.includes(key.by) || key.members !== this.digestOf(shown)) return { status: 'wait', epoch, mismatch: true };
-      return { status: 'ok', epoch, chat, key, members: shown };
+      if (ring.status !== 'ready' || members.status !== 'ready') return { status: 'wait', epoch: chat.keyEpoch, mismatch: false };
+      return this.standingOf(chat, members.data, ring.data);
     });
+  }
+
+  /** `standing`, once the chat, its members and the key ring have all arrived. */
+  private standingOf(chat: ChatRow, allMembers: readonly ChatMemberRow[], ring: KeyRing): Standing {
+    const chatId = chat.id;
+    const epoch = chat.keyEpoch;
+    const held = ring.keys.get(chatId) ?? new Map<number, HeldKey>();
+    const newest = Math.max(0, ...held.keys());
+    const keyed = keyedEpochOf(chat);
+    if (keyed < newest || keyed > epoch) {
+      // Whoever was removed since still holds the older key: going back to it lets them read on.
+      return { status: 'refused', epoch, error: new ChatError('untrusted', 'This chat is being offered an older key than this device has already used. Nothing was sent.') };
+    }
+    const shownRows = allMembers.filter((m) => m.chatId === chatId);
+    const shown = shownRows.map((m) => m.memberDid);
+    const role = shownRows.find((m) => m.memberDid === this.session.myDid)?.role;
+    const footing: Footing = { chat, titleKey: held.get(titleEpochOf(chat)) ?? null, manager: chat.kind === 'group' && (role === 'owner' || role === 'admin') };
+    const fromNewest = (previous: HeldKey, previousEpoch: number): Standing => {
+      const next = this.nextFrom(chatId, previous, held, shown);
+      if (next instanceof ChatError) return { status: 'refused', epoch, error: next };
+      return { status: 'keyless', epoch, previous, previousEpoch, members: next, ...footing };
+    };
+    const key = held.get(keyed);
+    if (!key) {
+      const unvouched = ring.unvouched.get(chatId);
+      const unknown = unvouched?.epoch === keyed ? unvouched : undefined;
+      if (!unknown && !ring.failed.has(`${chatId}#${keyed}`)) return { status: 'wait', epoch, mismatch: false };
+      // A key that does not open was given by someone in the chat (the server cannot make one), and
+      // would otherwise leave it unusable for good. Its owner and admins start again from the
+      // newest key they trust, for the people it was made for, and can then remove whoever did it.
+      const again = footing.manager && newest > 0 ? fromNewest(held.get(newest)!, newest) : null;
+      if (again && (again.status !== 'refused' || !unknown)) return again;
+      if (unknown) {
+        const error = new ChatError(
+          'untrusted',
+          'This chat has a new key from someone who was not in it when this device last had its key. That is expected if they added you back. If not, ask the others about them before you use it. Nothing was sent.',
+        );
+        return { status: 'refused', epoch, error, unknown };
+      }
+      return {
+        status: 'refused',
+        epoch,
+        error: new ChatError('keyUnavailable', "The key for this chat could not be opened on this device, or is not one it can trust. The chat's owner or an admin can give it a new one by sending a message."),
+      };
+    }
+    if (keyed < epoch) return fromNewest(key, keyed);
+    // Checked again here, not only when the key was first trusted: the list may have changed since.
+    if (!shown.includes(key.by) || key.members !== this.digestOf(shown)) return { status: 'wait', epoch, mismatch: true };
+    return { status: 'ok', epoch, key, members: shown, ...footing };
+  }
+
+  /**
+   * Takes the key of `ChatSummary.unknownKey`, on the word of the person using this device: they
+   * know who made it. `epoch` is the one they were shown, so what they accept is what they saw.
+   */
+  async acceptNewKey(chatId: string, epoch: number, from: string): Promise<void> {
+    const identity = this.keys.requireIdentity();
+    const ring = await waitFor(this.keyRing, (s) => s.status === 'ready' && !s.data.locked, KEY_WAIT_MS);
+    const asked = ring.data.unvouched.get(chatId);
+    if (!asked || asked.epoch !== epoch || asked.key.by !== from) throw new ChatError('conflict', 'This chat has changed since. Look again before you use its key.');
+    if (asked.firstUse) this.notePin(asked.key.by, asked.sealerKey);
+    this.keep(identity, this.selfOf(identity), `${chatId}#${epoch}`, { chatId, epoch }, asked.key);
   }
 
   /** The chat's current key, once this device may send under it. Supplies the key if someone leaving left the chat without one. */
@@ -1376,8 +1564,9 @@ export class ChatEngine {
     this.keys.requireIdentity();
     const standing = this.standing(chatId);
     const now = await this.settled(standing);
-    if (now.status === 'ok') return { chat: now.chat, members: now.members, previous: now.key, previousEpoch: now.epoch, keyed: true };
-    if (now.status === 'keyless') return { chat: now.chat, members: now.members, previous: now.previous, previousEpoch: now.previousEpoch, keyed: false };
+    const footing = (s: Footing): Footing => ({ chat: s.chat, titleKey: s.titleKey, manager: s.manager });
+    if (now.status === 'ok') return { ...footing(now), members: now.members, previous: now.key, previousEpoch: now.epoch, keyed: true };
+    if (now.status === 'keyless') return { ...footing(now), members: now.members, previous: now.previous, previousEpoch: now.previousEpoch, keyed: false };
     throw this.unsettled(now);
   }
 

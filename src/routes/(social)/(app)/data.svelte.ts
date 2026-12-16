@@ -4,6 +4,7 @@ import { social, live } from '#lib/social/data/client.ts';
 import { clock } from '#lib/social/data/clock.svelte.ts';
 import { retry } from '#lib/social/data/retry.ts';
 import { session } from '#lib/social/data/session.svelte.ts';
+import { currentCommunity } from '#lib/social/community.svelte.ts';
 import type { LoadStatus } from '#lib/social/types.ts';
 
 const groups = live(social.groups.mine);
@@ -15,13 +16,14 @@ const unread = live(social.notifications.unreadCount);
 export function inboxData() {
   return {
     get chats() {
-      return chats.current.data.map(chatPreview);
+      // On a community's own domain chats are refused (they are at its platform address), so none are listed.
+      return currentCommunity()?.elsewhere ? [] : chats.current.data.map(chatPreview);
     },
     get channels() {
       return channelPreviews(channels.current.data);
     },
     get status(): LoadStatus {
-      const c = chats.current.status;
+      const c = currentCommunity()?.elsewhere ? 'ready' : chats.current.status;
       const ch = channels.current.status;
       return c === 'error' || ch === 'error' ? 'error' : c === 'loading' || ch === 'loading' ? 'loading' : 'ready';
     },
